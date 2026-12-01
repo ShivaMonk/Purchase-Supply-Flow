@@ -1,0 +1,95 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --bg-canvas: #f4f1ea;
+    --bg-surface: #ffffff;
+    --bg-surface-subtle: #f9f7f2;
+    --bg-table-head: #ece7dc;
+    --bg-sidebar: #1b2a41;
+    --bg-sidebar-active: #273c5a;
+    --border-hairline: #d5cebe;
+    --border-strong: #b8ae9a;
+    --text-ink: #1c242b;
+    --text-muted: #5c584f;
+    --accent-primary: #1b365d;
+    --accent-primary-hover: #132744;
+    --accent-brass: #b08d47;
+  }
+
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-ink);
+    font-family: 'Segoe UI', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: 'Georgia', 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', 'Songti SC', 'SimSun', 'Noto Serif SC', serif;
+    letter-spacing: -0.01em;
+    color: var(--text-ink);
+  }
+
+  /* Classic crisp form controls & focus rings */
+  input, select, textarea {
+    border-radius: 3px;
+    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible,
+  button:focus-visible,
+  a:focus-visible {
+    outline: 2px solid var(--accent-primary);
+    outline-offset: 1px;
+  }
+
+  /* Classic merchant ledger table discipline */
+  table thead {
+    background-color: var(--bg-table-head);
+    border-bottom: 2px solid var(--border-strong);
+  }
+
+  table th {
+    font-family: 'Georgia', 'Times New Roman', 'Songti SC', serif;
+    letter-spacing: 0.015em;
+    color: #3d3932;
+  }
+
+  table tbody tr {
+    border-color: #e6e0d4;
+  }
+
+  table tbody tr:hover {
+    background-color: #faf8f3;
+  }
+}
+
+.font-classic-serif {
+  font-family: 'Georgia', 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', 'Songti SC', 'SimSun', 'Noto Serif SC', serif;
+}
+
+.font-mono-tabular {
+  font-family: 'Consolas', 'SFMono-Regular', Menlo, Monaco, ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Classic theme harmony layer for cards, borders, and crisp corners across all views */
+.classic-shell .rounded-2xl,
+.classic-shell .rounded-xl {
+  border-radius: 4px;
+}
+
+.classic-shell .rounded-lg {
+  border-radius: 3px;
+}
+
+.classic-shell .rounded-md {
+  border-radius: 2px;
+}
