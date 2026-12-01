@@ -1,0 +1,26 @@
+# SupplyFlow V2.2 — Firestore Security Specification (Phase 0 TDD)
+
+## 1. Data Invariants
+1. **Admin-Approved Profile Gate**: No authenticated user may read or write any business collection (`suppliers`, `products`, `price_history`, `records`, `allocations`, `custom_docs`, `payment_installments`, `alerts`, `messages`, `activity`) unless they hold an approved `profiles/{uid}` document (`approval_status == 'approved'`) with a verified email (`email_verified == true`), or are the bootstrapped verified Importer Administrator (`patelbiren131095@gmail.com`).
+2. **Zero Self-Assigned Role or Supplier ID**: Non-admin users are strictly forbidden from creating, updating, or deleting any document in `profiles/{uid}`. They may only submit a pending `access_requests/{uid}` document (which contains no `role` or `supplier_id` fields) and cannot change `status` from `'pending'`.
+3. **Strict Supplier Isolation**: Every document in `records`, `products`, `price_history`, `allocations`, `custom_docs`, `payment_installments`, `alerts`, `messages`, and `activity` carries a `supplier_id` field. An approved `supplier` user can only `get`, `list`, or perform permitted writes on documents where `resource.data.supplier_id == myProfile().supplier_id` (and on creates/updates `request.resource.data.supplier_id == myProfile().supplier_id`).
+4. **Role & Permission Enforcement**:
+   - Suppliers can never create/edit `suppliers`, `products`, `price_history`, `PO`s, or `Payment` records, nor approve `RFQ` lines or review customs docs.
+   - Suppliers may only perform supplier-scoped updates on their own `supplier_id` documents: quoting `RFQ` lines (`quote`), confirming `PO` lines (`confirm`), updating/confirming `Shipment` logistics (`shipping`/`confirm`), raising/updating `Claim`s (`claims`), uploading `custom_docs` (`customs`), confirming receipt on `payment_installments` (`payment_confirm`), posting `messages` (`chat`), creating/marking `alerts`, and appending `activity` entries with `actor_id == request.auth.uid`.
+5. **Immutable & Server-Validated Fields**: `createdAt` is validated against `request.time` on create and immutable on update; `updatedAt` is validated against `request.time` on write; `supplier_id` and `kind` on `records` are immutable after creation (except admin override); `activity` is append-only (no non-admin update/delete).
+6. **PII Isolation**: `profiles` and `access_requests` cannot be read or listed by other non-admin users. Only the owner (`uid == request.auth.uid`) or Importer Admin may `get` them, and only Importer Admin may `list` them.
+7. **Schema & Size Guarding**: Every write validates document ID regex (`^[a-zA-Z0-9_\-]+$`), exact allowed/required keys (`hasAll` + `hasOnly`), field types, string `.size()` caps, and list `.size()` caps.
+
+## 2. The "Dirty Dozen" Adversarial Payloads (Must All Return PERMISSION_DENIED)
+1. **Self-Assigned Admin Role (`profiles/{attackerUid}` create)**: `{ "id": "attacker", "role": "importer", "team_role": "admin", "approval_status": "approved", ... }` -> Denied because non-admins cannot write `profiles`.
+2. **Self-Assigned Supplier ID (`profiles/{attackerUid}` update)**: `{ "supplier_id": "sup-pacific-rim" }` -> Denied because non-admins cannot update `profiles`.
+3. **Self-Approve Access Request (`access_requests/{attackerUid}` create/update)**: `{ "uid": "attacker", "status": "approved", ... }` -> Denied because user creates/updates must keep `status == 'pending'`.
+4. **Unapproved User Reading Records (`records` list/get)**: Signed-in Google user without `profiles/{uid}` querying `/records` -> Denied by `isApprovedUser()`.
+5. **Cross-Supplier Record Read (`records/rec-rfq-3` get)**: Approved user for `sup-pacific-rim` attempting to read `sup-ningbo-oceanic` RFQ -> Denied because `resource.data.supplier_id != myProfile().supplier_id`.
+6. **Unfiltered Supplier List Query (`records` list without where clause)**: Approved supplier running `getDocs(collection(db, 'records'))` -> Denied because `allow list` enforces `resource.data.supplier_id == myProfile().supplier_id`.
+7. **Supplier Cross-Tenant Spoofed Write (`records/rec-clm-evil` create)**: Supplier for `sup-pacific-rim` creating a Claim with `supplier_id: "sup-ningbo-oceanic"` -> Denied because `incoming().supplier_id != myProfile().supplier_id`.
+8. **Supplier Privilege Escalation Creating a PO (`records/rec-po-evil` create)**: Approved supplier attempting to create `kind: "PO"` -> Denied because suppliers may only create `kind == 'Claim'`.
+9. **Supplier Modifying Payment Amount (`payment_installments/payi-1` update)**: Supplier updating `amount` instead of only `supplier_confirmed*` -> Denied by `affectedKeys().hasOnly(['supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at', 'updatedAt'])`.
+10. **Shadow / Ghost Field Injection (`suppliers/sup-evil` create)**: Admin/staff payload containing extra ghost key `"isVerified": true` -> Denied by `data.keys().hasOnly(...)`.
+11. **Unverified Admin Email Spoof**: Token with `email == 'patelbiren131095@gmail.com'` and `email_verified == false` -> Denied by `request.auth.token.email_verified == true`.
+12. **Resource / ID Poisoning (`records/{1500-char-id}` or oversized string)**: Document ID > 128 chars or containing invalid characters -> Denied by `isValidId(id)` and string `.size()` caps.

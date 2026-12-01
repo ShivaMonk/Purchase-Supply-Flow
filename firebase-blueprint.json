@@ -1,0 +1,340 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Administrator-approved user profile defining role, team role, optional supplier scope, and granular permissions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["importer", "employee", "supplier"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "team_role": { "type": "string", "enum": ["admin", "purchasing", "accounts", "sales", "logistics"] },
+        "permissions": { "type": "object" },
+        "approval_status": { "type": "string", "enum": ["approved", "rejected"] },
+        "country": { "type": "string", "maxLength": 80 },
+        "timezone": { "type": "string", "maxLength": 80 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "role", "name", "email", "team_role", "permissions", "approval_status", "country", "timezone", "updated_at", "createdAt", "updatedAt"]
+    },
+    "AccessRequest": {
+      "title": "AccessRequest",
+      "description": "Self-submitted Google user request awaiting Importer Administration review; never grants roles or supplier_id.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "maxLength": 200 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "requested_side": { "type": "string", "enum": ["importer", "supplier"] },
+        "company_note": { "type": "string", "maxLength": 200 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "timezone": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "review_note": { "type": "string", "maxLength": 300 },
+        "reviewed_by": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "requested_side", "company_note", "country", "timezone", "status", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Exporter or factory supplier organization record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "country": { "type": "string", "maxLength": 80 },
+        "email": { "type": "string", "maxLength": 200 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "country", "email", "updated_at", "createdAt", "updatedAt"]
+    },
+    "CatalogueProduct": {
+      "title": "CatalogueProduct",
+      "description": "Master product catalogue item with dual SKUs and carton dimensions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "internal_sku": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "supplier_sku": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "default_currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "last_unit_price": { "type": "string", "maxLength": 32 },
+        "last_price_source": { "type": "string", "maxLength": 80 },
+        "last_price_date": { "type": "string", "maxLength": 40 },
+        "units_per_carton": { "type": "number" },
+        "carton_cbm": { "type": "string", "maxLength": 32 },
+        "carton_gross_kg": { "type": "string", "maxLength": 32 },
+        "carton_net_kg": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Active", "Inactive"] },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "internal_sku", "supplier_sku", "name", "supplier_id", "unit", "default_currency", "last_unit_price", "units_per_carton", "carton_cbm", "carton_gross_kg", "carton_net_kg", "status", "created_at", "updated_at", "createdAt", "updatedAt"]
+    },
+    "PriceHistoryEntry": {
+      "title": "PriceHistoryEntry",
+      "description": "Historical unit price audit entry tied to a SKU and supplier.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "product_id": { "type": "string", "maxLength": 128 },
+        "internal_sku": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "supplier_sku": { "type": "string", "maxLength": 80 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "unit_price": { "type": "string", "maxLength": 32 },
+        "source_type": { "type": "string", "enum": ["Catalogue", "RFQ", "PO"] },
+        "source_ref": { "type": "string", "maxLength": 120 },
+        "recorded_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "internal_sku", "supplier_id", "currency", "unit_price", "source_type", "source_ref", "recorded_at", "createdAt"]
+    },
+    "SFRecord": {
+      "title": "SFRecord",
+      "description": "Operational purchasing workflow record (RFQ, PO, Shipment, Payment, Claim) strictly scoped by supplier_id.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "type": "string", "enum": ["PO", "RFQ", "Shipment", "Payment", "Claim", "Product"] },
+        "reference": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "status": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "progress": { "type": "number" },
+        "amount": { "type": "string", "maxLength": 32 },
+        "due": { "type": "string", "maxLength": 40 },
+        "eta": { "type": "string", "maxLength": 40 },
+        "details": { "type": "string", "maxLength": 4000 },
+        "sf21_source": { "type": "string", "maxLength": 80 },
+        "sf21_purchase_order": { "type": "string", "maxLength": 128 },
+        "freight_mode": { "type": "string", "enum": ["Container", "Air Freight"] },
+        "carrier_name": { "type": "string", "maxLength": 120 },
+        "tracking_number": { "type": "string", "maxLength": 120 },
+        "flight_number": { "type": "string", "maxLength": 64 },
+        "incoterms": { "type": "string", "maxLength": 64 },
+        "vessel": { "type": "string", "maxLength": 120 },
+        "vessel_imo": { "type": "string", "maxLength": 32 },
+        "vessel_mmsi": { "type": "string", "maxLength": 32 },
+        "voyage": { "type": "string", "maxLength": 64 },
+        "pol": { "type": "string", "maxLength": 120 },
+        "pod": { "type": "string", "maxLength": 120 },
+        "consignee": { "type": "string", "maxLength": 160 },
+        "notify_party": { "type": "string", "maxLength": 200 },
+        "importer_confirmed": { "type": "boolean" },
+        "importer_confirmed_by": { "type": "string", "maxLength": 120 },
+        "importer_confirmed_at": { "type": "string", "maxLength": 64 },
+        "supplier_confirmed": { "type": "boolean" },
+        "supplier_confirmed_by": { "type": "string", "maxLength": 120 },
+        "supplier_confirmed_at": { "type": "string", "maxLength": 64 },
+        "draft_bl_number": { "type": "string", "maxLength": 120 },
+        "draft_bl_generated_at": { "type": "string", "maxLength": 64 },
+        "claim_category": { "type": "string", "maxLength": 80 },
+        "priority": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+        "claim_attachments": { "type": "array" },
+        "rfq_lines": { "type": "array" },
+        "po_lines": { "type": "array" },
+        "containers": { "type": "array" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "kind", "reference", "title", "supplier_id", "status", "currency", "progress", "amount", "created_at", "updated_at", "createdAt", "updatedAt"]
+    },
+    "ShipmentAllocation": {
+      "title": "ShipmentAllocation",
+      "description": "PO line freight allocation linking PO quantities and automatic cargo metrics to a sea container or air freight shipment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "shipment_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "freight_mode": { "type": "string", "enum": ["Container", "Air Freight"] },
+        "container_id": { "type": "string", "maxLength": 128 },
+        "po_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "po_line_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "allocated_qty": { "type": "string", "maxLength": 32 },
+        "cartons": { "type": "number" },
+        "cbm": { "type": "string", "maxLength": 32 },
+        "gross_kg": { "type": "string", "maxLength": 32 },
+        "net_kg": { "type": "string", "maxLength": 32 },
+        "created_by": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "shipment_id", "supplier_id", "po_id", "po_line_id", "allocated_qty", "cartons", "cbm", "gross_kg", "net_kg", "created_by", "created_at", "createdAt"]
+    },
+    "CustomDocument": {
+      "title": "CustomDocument",
+      "description": "Customs clearance document (Draft B/L, Packing List, Commercial Invoice, COO, etc.) with review status and correction notes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "doc_category": { "type": "string", "maxLength": 80 },
+        "doc_title": { "type": "string", "maxLength": 200 },
+        "filename": { "type": "string", "maxLength": 200 },
+        "mime_type": { "type": "string", "maxLength": 120 },
+        "size_bytes": { "type": "number" },
+        "data_url": { "type": "string", "maxLength": 600000 },
+        "uploaded_by": { "type": "string", "maxLength": 120 },
+        "uploaded_role": { "type": "string", "maxLength": 80 },
+        "uploaded_at": { "type": "string", "maxLength": 64 },
+        "review_status": { "type": "string", "enum": ["Uploaded", "Under Review", "Approved", "Corrections Requested"] },
+        "review_notes": { "type": "string", "maxLength": 1000 },
+        "auto_generated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "record_id", "supplier_id", "doc_category", "doc_title", "filename", "mime_type", "size_bytes", "uploaded_by", "uploaded_role", "uploaded_at", "review_status", "createdAt", "updatedAt"]
+    },
+    "PaymentInstallment": {
+      "title": "PaymentInstallment",
+      "description": "Payment remittance installment with bank transfer slip attachments and supplier receipt confirmation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "payment_record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "po_id": { "type": "string", "maxLength": 128 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "payment_ref": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "paid_on": { "type": "string", "maxLength": 40 },
+        "method": { "type": "string", "maxLength": 80 },
+        "currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "amount": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "confirmation_images": { "type": "array" },
+        "recorded_by": { "type": "string", "maxLength": 120 },
+        "recorded_at": { "type": "string", "maxLength": 64 },
+        "supplier_confirmed": { "type": "boolean" },
+        "supplier_confirmed_by": { "type": "string", "maxLength": 120 },
+        "supplier_confirmed_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "payment_record_id", "supplier_id", "payment_ref", "paid_on", "method", "currency", "amount", "confirmation_images", "recorded_by", "recorded_at", "createdAt", "updatedAt"]
+    },
+    "AlertItem": {
+      "title": "AlertItem",
+      "description": "Workflow notification scoped by supplier_id.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "user_id": { "type": "string", "maxLength": 128 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "seen": { "type": "boolean" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "record_id", "supplier_id", "user_id", "body", "seen", "created_at", "createdAt"]
+    },
+    "MessageItem": {
+      "title": "MessageItem",
+      "description": "Record-linked collaboration message scoped by supplier_id.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "record_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "author_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "author_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "body": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "attachments": { "type": "array" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "record_id", "supplier_id", "author_id", "author_name", "body", "created_at", "createdAt"]
+    },
+    "ActivityEntry": {
+      "title": "ActivityEntry",
+      "description": "Immutable user activity log entry stamped with actor name, country, timezone, and local datetime.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "happened_at": { "type": "string", "maxLength": 64 },
+        "actor_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actor_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "actor_role": { "type": "string", "maxLength": 80 },
+        "actor_country": { "type": "string", "maxLength": 80 },
+        "actor_timezone": { "type": "string", "maxLength": 80 },
+        "actor_local_datetime": { "type": "string", "maxLength": 80 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "entity_type": { "type": "string", "enum": ["Catalogue", "RFQ", "PO", "Shipment", "Document", "Payment", "Claim", "Team"] },
+        "entity_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "entity_ref": { "type": "string", "maxLength": 160 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "summary": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "happened_at", "actor_id", "actor_name", "actor_role", "supplier_id", "entity_type", "entity_id", "entity_ref", "action", "summary", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Administrator-approved user profiles governing RBAC and supplier scope. Strictly writable only by Importer Administration."
+    },
+    "/access_requests/{uid}": {
+      "schema": { "$ref": "#/entities/AccessRequest" },
+      "description": "Pending Google account access requests awaiting Importer Administration review."
+    },
+    "/suppliers/{supplierId}": {
+      "schema": { "$ref": "#/entities/Supplier" },
+      "description": "Exporter / supplier company directory; suppliers may read only their own assigned supplier document."
+    },
+    "/products/{productId}": {
+      "schema": { "$ref": "#/entities/CatalogueProduct" },
+      "description": "Master product catalogue; suppliers may read only products linked to their own supplier_id."
+    },
+    "/price_history/{entryId}": {
+      "schema": { "$ref": "#/entities/PriceHistoryEntry" },
+      "description": "Unit price history ledger; suppliers may read only entries linked to their own supplier_id."
+    },
+    "/records/{recordId}": {
+      "schema": { "$ref": "#/entities/SFRecord" },
+      "description": "RFQs, Purchase Orders, Shipments, Payments, and Claims strictly isolated per supplier_id."
+    },
+    "/allocations/{allocationId}": {
+      "schema": { "$ref": "#/entities/ShipmentAllocation" },
+      "description": "PO-to-Container and Air Freight cargo allocations strictly isolated per supplier_id."
+    },
+    "/custom_docs/{docId}": {
+      "schema": { "$ref": "#/entities/CustomDocument" },
+      "description": "Customs documents and Draft Excel B/L records strictly isolated per supplier_id."
+    },
+    "/payment_installments/{installmentId}": {
+      "schema": { "$ref": "#/entities/PaymentInstallment" },
+      "description": "Payment remittance installments and supplier receipt confirmations isolated per supplier_id."
+    },
+    "/alerts/{alertId}": {
+      "schema": { "$ref": "#/entities/AlertItem" },
+      "description": "Operational notifications scoped by supplier_id."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/MessageItem" },
+      "description": "Record-level messages scoped by supplier_id."
+    },
+    "/activity/{activityId}": {
+      "schema": { "$ref": "#/entities/ActivityEntry" },
+      "description": "Immutable country-stamped activity audit log scoped by supplier_id."
+    }
+  }
+}

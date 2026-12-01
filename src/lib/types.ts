@@ -152,9 +152,23 @@ export interface ContainerRecord {
   supplier_confirmed?: boolean;
 }
 
+export interface AccessRequest {
+  uid: string;
+  email: string;
+  name: string;
+  requested_side: 'importer' | 'supplier';
+  company_note: string;
+  country: string;
+  timezone: string;
+  status: 'pending' | 'approved' | 'rejected';
+  review_note?: string;
+  reviewed_by?: string;
+}
+
 export interface ShipmentAllocation {
   id: string;
   shipment_id: string;
+  supplier_id?: string;
   freight_mode?: FreightMode;
   container_id?: string | null;
   po_id: string;
@@ -177,6 +191,7 @@ export interface ActivityEntry {
   actor_country?: string;
   actor_timezone?: string;
   actor_local_datetime?: string;
+  supplier_id?: string;
   entity_type: 'Catalogue' | 'RFQ' | 'PO' | 'Shipment' | 'Document' | 'Payment' | 'Claim' | 'Team';
   entity_id: string;
   entity_ref: string;
@@ -291,6 +306,7 @@ export interface SFRecord {
 export interface AlertItem {
   id: string;
   record_id: string;
+  supplier_id?: string;
   user_id: string;
   body: string;
   seen: boolean;
@@ -300,6 +316,7 @@ export interface AlertItem {
 export interface MessageItem {
   id: string;
   record_id: string;
+  supplier_id?: string;
   author_id: string;
   author_name: string;
   body: string;

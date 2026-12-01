@@ -1,0 +1,965 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL AUTH, IDENTITY, SCHEMA & PERMISSION HELPERS
+    // =========================================================================
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isEmailVerified() && request.auth.uid == uid;
+    }
+
+    // Bootstrapped Importer Administration account (requires verified email)
+    function isBootstrapAdmin() {
+      return isEmailVerified() && request.auth.token.email == 'patelbiren131095@gmail.com';
+    }
+
+    function hasProfile() {
+      return isEmailVerified() && exists(/databases/$(database)/documents/profiles/$(request.auth.uid));
+    }
+
+    function myProfile() {
+      return get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data;
+    }
+
+    function isApprovedUser() {
+      return hasProfile() && myProfile().approval_status == 'approved';
+    }
+
+    function isImporterAdmin() {
+      return isBootstrapAdmin() || (
+        isApprovedUser() &&
+        myProfile().role == 'importer' &&
+        myProfile().team_role == 'admin'
+      );
+    }
+
+    function isStaffUser() {
+      return isBootstrapAdmin() || (
+        isApprovedUser() &&
+        (myProfile().role == 'importer' || myProfile().role == 'employee')
+      );
+    }
+
+    function isApprovedSupplier() {
+      return isApprovedUser() &&
+        myProfile().role == 'supplier' &&
+        myProfile().supplier_id is string &&
+        myProfile().supplier_id.size() >= 1;
+    }
+
+    function isOwnSupplier(supplierId) {
+      return isApprovedSupplier() &&
+        supplierId is string &&
+        supplierId == myProfile().supplier_id;
+    }
+
+    function permTrue(perm) {
+      return hasProfile() &&
+        myProfile().permissions is map &&
+        (perm in myProfile().permissions) &&
+        myProfile().permissions[perm] == true;
+    }
+
+    function permFalse(perm) {
+      return hasProfile() &&
+        myProfile().permissions is map &&
+        (perm in myProfile().permissions) &&
+        myProfile().permissions[perm] == false;
+    }
+
+    function staffHasPerm(perm, allowedTeamRoles) {
+      return isImporterAdmin() || (
+        isStaffUser() &&
+        !permFalse(perm) &&
+        (myProfile().team_role in allowedTeamRoles || permTrue(perm))
+      );
+    }
+
+    function supplierHasPerm(perm, allowedTeamRoles) {
+      return isApprovedSupplier() &&
+        !permFalse(perm) &&
+        (myProfile().team_role in allowedTeamRoles || permTrue(perm));
+    }
+
+    function isReqStr(data, field, minLen, maxLen) {
+      return (field in data) &&
+        data[field] is string &&
+        data[field].size() >= minLen &&
+        data[field].size() <= maxLen;
+    }
+
+    function isOptStr(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isOptMapList(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (
+          data[field] is list &&
+          data[field].size() <= maxLen &&
+          (data[field].size() == 0 || data[field][0] is map)
+        );
+    }
+
+    // =========================================================================
+    // ENTITY VALIDATION BLUEPRINTS (STATIC ONLY - NO resource / diff / get)
+    // =========================================================================
+
+    function isValidProfile(data, uid) {
+      return data.keys().hasAll([
+          'id', 'role', 'name', 'email', 'team_role', 'permissions',
+          'approval_status', 'country', 'timezone', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'role', 'name', 'email', 'supplier_id', 'team_role', 'permissions',
+          'approval_status', 'country', 'timezone', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == uid &&
+        data.role in ['importer', 'employee', 'supplier'] &&
+        isReqStr(data, 'name', 1, 120) &&
+        isReqStr(data, 'email', 3, 200) &&
+        data.team_role in ['admin', 'purchasing', 'accounts', 'sales', 'logistics'] &&
+        data.permissions is map &&
+        data.permissions.size() <= 24 &&
+        data.approval_status in ['approved', 'rejected'] &&
+        isReqStr(data, 'country', 1, 80) &&
+        isReqStr(data, 'timezone', 1, 80) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        (
+          (data.role == 'supplier' && isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id)) ||
+          (data.role != 'supplier' && (!('supplier_id' in data) || data.supplier_id == null || data.supplier_id == ''))
+        );
+    }
+
+    function isValidAccessRequest(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'email', 'name', 'requested_side', 'company_note',
+          'country', 'timezone', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'name', 'requested_side', 'company_note',
+          'country', 'timezone', 'status', 'review_note', 'reviewed_by',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == uid &&
+        isReqStr(data, 'email', 3, 200) &&
+        isReqStr(data, 'name', 1, 120) &&
+        data.requested_side in ['importer', 'supplier'] &&
+        isReqStr(data, 'company_note', 0, 200) &&
+        isReqStr(data, 'country', 1, 80) &&
+        isReqStr(data, 'timezone', 1, 80) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        isOptStr(data, 'review_note', 300) &&
+        isOptStr(data, 'reviewed_by', 120) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplier(data, supplierId) {
+      return data.keys().hasAll(['id', 'name', 'country', 'email', 'updated_at', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'name', 'country', 'email', 'updated_at', 'createdAt', 'updatedAt']) &&
+        data.id == supplierId &&
+        isReqStr(data, 'name', 1, 160) &&
+        isReqStr(data, 'country', 0, 80) &&
+        isReqStr(data, 'email', 0, 200) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProduct(data, productId) {
+      return data.keys().hasAll([
+          'id', 'internal_sku', 'supplier_sku', 'name', 'supplier_id', 'unit',
+          'default_currency', 'last_unit_price', 'units_per_carton', 'carton_cbm',
+          'carton_gross_kg', 'carton_net_kg', 'status', 'created_at', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'internal_sku', 'supplier_sku', 'name', 'description', 'supplier_id',
+          'unit', 'default_currency', 'last_unit_price', 'last_price_source',
+          'last_price_date', 'units_per_carton', 'carton_cbm', 'carton_gross_kg',
+          'carton_net_kg', 'status', 'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == productId &&
+        isReqStr(data, 'internal_sku', 1, 80) &&
+        isReqStr(data, 'supplier_sku', 0, 80) &&
+        isReqStr(data, 'name', 1, 200) &&
+        isOptStr(data, 'description', 1000) &&
+        (data.supplier_id == null || (data.supplier_id is string && data.supplier_id.size() <= 128)) &&
+        isReqStr(data, 'unit', 1, 32) &&
+        data.default_currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'last_unit_price', 1, 32) &&
+        isOptStr(data, 'last_price_source', 80) &&
+        isOptStr(data, 'last_price_date', 40) &&
+        data.units_per_carton is number && data.units_per_carton >= 1 && data.units_per_carton <= 1000000 &&
+        isReqStr(data, 'carton_cbm', 1, 32) &&
+        isReqStr(data, 'carton_gross_kg', 1, 32) &&
+        isReqStr(data, 'carton_net_kg', 1, 32) &&
+        data.status in ['Active', 'Inactive'] &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPriceHistory(data, entryId) {
+      return data.keys().hasAll([
+          'id', 'internal_sku', 'supplier_id', 'currency', 'unit_price',
+          'source_type', 'source_ref', 'recorded_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'product_id', 'internal_sku', 'supplier_sku', 'supplier_id',
+          'currency', 'unit_price', 'source_type', 'source_ref', 'recorded_at', 'createdAt'
+        ]) &&
+        data.id == entryId &&
+        isOptStr(data, 'product_id', 128) &&
+        isReqStr(data, 'internal_sku', 1, 80) &&
+        isOptStr(data, 'supplier_sku', 80) &&
+        (data.supplier_id == null || (data.supplier_id is string && data.supplier_id.size() <= 128)) &&
+        data.currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'unit_price', 1, 32) &&
+        data.source_type in ['Catalogue', 'RFQ', 'PO'] &&
+        isReqStr(data, 'source_ref', 1, 120) &&
+        isReqStr(data, 'recorded_at', 1, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRecord(data, recordId) {
+      return data.keys().hasAll([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status',
+          'currency', 'progress', 'amount', 'created_at', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_source',
+          'sf21_purchase_order', 'freight_mode', 'carrier_name', 'tracking_number',
+          'flight_number', 'incoterms', 'vessel', 'vessel_imo', 'vessel_mmsi',
+          'voyage', 'pol', 'pod', 'consignee', 'notify_party', 'importer_confirmed',
+          'importer_confirmed_by', 'importer_confirmed_at', 'supplier_confirmed',
+          'supplier_confirmed_by', 'supplier_confirmed_at', 'draft_bl_number',
+          'draft_bl_generated_at', 'claim_category', 'priority', 'claim_attachments',
+          'rfq_lines', 'po_lines', 'containers', 'created_at', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == recordId &&
+        data.kind in ['PO', 'RFQ', 'Shipment', 'Payment', 'Claim', 'Product'] &&
+        isReqStr(data, 'reference', 1, 120) &&
+        isReqStr(data, 'title', 1, 240) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isReqStr(data, 'status', 1, 64) &&
+        data.currency in ['USD', 'NZD', 'CNY'] &&
+        data.progress is number && data.progress >= 0 && data.progress <= 100 &&
+        isReqStr(data, 'amount', 1, 32) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'details', 4000) &&
+        isOptStr(data, 'sf21_source', 80) &&
+        isOptStr(data, 'sf21_purchase_order', 128) &&
+        (!('freight_mode' in data) || data.freight_mode == null || data.freight_mode in ['Container', 'Air Freight']) &&
+        isOptStr(data, 'carrier_name', 120) &&
+        isOptStr(data, 'tracking_number', 120) &&
+        isOptStr(data, 'flight_number', 64) &&
+        isOptStr(data, 'incoterms', 64) &&
+        isOptStr(data, 'vessel', 120) &&
+        isOptStr(data, 'vessel_imo', 32) &&
+        isOptStr(data, 'vessel_mmsi', 32) &&
+        isOptStr(data, 'voyage', 64) &&
+        isOptStr(data, 'pol', 120) &&
+        isOptStr(data, 'pod', 120) &&
+        isOptStr(data, 'consignee', 160) &&
+        isOptStr(data, 'notify_party', 200) &&
+        isOptBool(data, 'importer_confirmed') &&
+        isOptStr(data, 'importer_confirmed_by', 120) &&
+        isOptStr(data, 'importer_confirmed_at', 64) &&
+        isOptBool(data, 'supplier_confirmed') &&
+        isOptStr(data, 'supplier_confirmed_by', 120) &&
+        isOptStr(data, 'supplier_confirmed_at', 64) &&
+        isOptStr(data, 'draft_bl_number', 120) &&
+        isOptStr(data, 'draft_bl_generated_at', 64) &&
+        isOptStr(data, 'claim_category', 80) &&
+        (!('priority' in data) || data.priority == null || data.priority in ['Low', 'Medium', 'High', 'Critical']) &&
+        isOptMapList(data, 'claim_attachments', 20) &&
+        isOptMapList(data, 'rfq_lines', 250) &&
+        isOptMapList(data, 'po_lines', 500) &&
+        isOptMapList(data, 'containers', 50) &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAllocation(data, allocationId) {
+      return data.keys().hasAll([
+          'id', 'shipment_id', 'supplier_id', 'po_id', 'po_line_id',
+          'allocated_qty', 'cartons', 'cbm', 'gross_kg', 'net_kg',
+          'created_by', 'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'shipment_id', 'supplier_id', 'freight_mode', 'container_id',
+          'po_id', 'po_line_id', 'allocated_qty', 'cartons', 'cbm',
+          'gross_kg', 'net_kg', 'created_by', 'created_at', 'createdAt'
+        ]) &&
+        data.id == allocationId &&
+        isReqStr(data, 'shipment_id', 1, 128) && isValidId(data.shipment_id) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        (!('freight_mode' in data) || data.freight_mode == null || data.freight_mode in ['Container', 'Air Freight']) &&
+        isOptStr(data, 'container_id', 128) &&
+        isReqStr(data, 'po_id', 1, 128) && isValidId(data.po_id) &&
+        isReqStr(data, 'po_line_id', 1, 128) &&
+        isReqStr(data, 'allocated_qty', 1, 32) &&
+        data.cartons is number && data.cartons >= 0 && data.cartons <= 1000000 &&
+        isReqStr(data, 'cbm', 1, 32) &&
+        isReqStr(data, 'gross_kg', 1, 32) &&
+        isReqStr(data, 'net_kg', 1, 32) &&
+        isReqStr(data, 'created_by', 1, 120) &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCustomDoc(data, docId) {
+      return data.keys().hasAll([
+          'id', 'record_id', 'supplier_id', 'doc_category', 'doc_title',
+          'filename', 'mime_type', 'size_bytes', 'uploaded_by', 'uploaded_role',
+          'uploaded_at', 'review_status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'record_id', 'supplier_id', 'doc_category', 'doc_title',
+          'filename', 'mime_type', 'size_bytes', 'data_url', 'uploaded_by',
+          'uploaded_role', 'uploaded_at', 'review_status', 'review_notes',
+          'auto_generated', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == docId &&
+        isReqStr(data, 'record_id', 1, 128) && isValidId(data.record_id) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isReqStr(data, 'doc_category', 1, 80) &&
+        isReqStr(data, 'doc_title', 1, 200) &&
+        isReqStr(data, 'filename', 1, 200) &&
+        isReqStr(data, 'mime_type', 1, 120) &&
+        data.size_bytes is number && data.size_bytes >= 0 && data.size_bytes <= 10000000 &&
+        isOptStr(data, 'data_url', 600000) &&
+        isReqStr(data, 'uploaded_by', 1, 120) &&
+        isReqStr(data, 'uploaded_role', 1, 80) &&
+        isReqStr(data, 'uploaded_at', 1, 64) &&
+        data.review_status in ['Uploaded', 'Under Review', 'Approved', 'Corrections Requested'] &&
+        isOptStr(data, 'review_notes', 1000) &&
+        isOptBool(data, 'auto_generated') &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentInstallment(data, installmentId) {
+      return data.keys().hasAll([
+          'id', 'payment_record_id', 'supplier_id', 'payment_ref', 'paid_on',
+          'method', 'currency', 'amount', 'confirmation_images', 'recorded_by',
+          'recorded_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'payment_record_id', 'po_id', 'supplier_id', 'payment_ref',
+          'paid_on', 'method', 'currency', 'amount', 'notes', 'confirmation_images',
+          'recorded_by', 'recorded_at', 'supplier_confirmed', 'supplier_confirmed_by',
+          'supplier_confirmed_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == installmentId &&
+        isReqStr(data, 'payment_record_id', 1, 128) && isValidId(data.payment_record_id) &&
+        isOptStr(data, 'po_id', 128) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isReqStr(data, 'payment_ref', 1, 120) &&
+        isReqStr(data, 'paid_on', 1, 40) &&
+        isReqStr(data, 'method', 1, 80) &&
+        data.currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'amount', 1, 32) &&
+        isOptStr(data, 'notes', 1000) &&
+        isOptMapList(data, 'confirmation_images', 10) &&
+        isReqStr(data, 'recorded_by', 1, 120) &&
+        isReqStr(data, 'recorded_at', 1, 64) &&
+        isOptBool(data, 'supplier_confirmed') &&
+        isOptStr(data, 'supplier_confirmed_by', 120) &&
+        isOptStr(data, 'supplier_confirmed_at', 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAlert(data, alertId) {
+      return data.keys().hasAll([
+          'id', 'record_id', 'supplier_id', 'user_id', 'body', 'seen',
+          'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'record_id', 'supplier_id', 'user_id', 'body', 'seen',
+          'created_at', 'createdAt'
+        ]) &&
+        data.id == alertId &&
+        isReqStr(data, 'record_id', 1, 128) && isValidId(data.record_id) &&
+        isReqStr(data, 'supplier_id', 0, 128) &&
+        isReqStr(data, 'user_id', 1, 128) &&
+        isReqStr(data, 'body', 1, 500) &&
+        data.seen is bool &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidMessage(data, messageId) {
+      return data.keys().hasAll([
+          'id', 'record_id', 'supplier_id', 'author_id', 'author_name',
+          'body', 'created_at', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'record_id', 'supplier_id', 'author_id', 'author_name',
+          'body', 'attachments', 'created_at', 'createdAt'
+        ]) &&
+        data.id == messageId &&
+        isReqStr(data, 'record_id', 1, 128) && isValidId(data.record_id) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isReqStr(data, 'author_id', 1, 128) &&
+        isReqStr(data, 'author_name', 1, 120) &&
+        isReqStr(data, 'body', 1, 2000) &&
+        isOptMapList(data, 'attachments', 10) &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidActivity(data, activityId) {
+      return data.keys().hasAll([
+          'id', 'happened_at', 'actor_id', 'actor_name', 'actor_role',
+          'supplier_id', 'entity_type', 'entity_id', 'entity_ref',
+          'action', 'summary', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'happened_at', 'actor_id', 'actor_name', 'actor_role',
+          'actor_country', 'actor_timezone', 'actor_local_datetime',
+          'supplier_id', 'entity_type', 'entity_id', 'entity_ref',
+          'action', 'summary', 'createdAt'
+        ]) &&
+        data.id == activityId &&
+        isReqStr(data, 'happened_at', 1, 64) &&
+        isReqStr(data, 'actor_id', 1, 128) &&
+        isReqStr(data, 'actor_name', 1, 120) &&
+        isReqStr(data, 'actor_role', 1, 80) &&
+        isOptStr(data, 'actor_country', 80) &&
+        isOptStr(data, 'actor_timezone', 80) &&
+        isOptStr(data, 'actor_local_datetime', 80) &&
+        isReqStr(data, 'supplier_id', 0, 128) &&
+        data.entity_type in ['Catalogue', 'RFQ', 'PO', 'Shipment', 'Document', 'Payment', 'Claim', 'Team'] &&
+        isReqStr(data, 'entity_id', 1, 128) &&
+        isReqStr(data, 'entity_ref', 0, 160) &&
+        isReqStr(data, 'action', 1, 80) &&
+        isReqStr(data, 'summary', 1, 1000) &&
+        data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. PROFILES (STRICTLY ADMIN-MANAGED - ZERO SELF-ASSIGNED ROLE/SUPPLIER_ID)
+    // =========================================================================
+
+    match /profiles/{uid} {
+      allow get: if isEmailVerified() && isValidId(uid) && (isOwner(uid) || isImporterAdmin());
+      allow list: if isImporterAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(uid) &&
+        isValidProfile(incoming(), uid) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isImporterAdmin() &&
+            (
+              incoming().role != 'supplier' ||
+              existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
+            )
+          ) ||
+          (
+            isBootstrapAdmin() &&
+            uid == request.auth.uid &&
+            incoming().role == 'importer' &&
+            incoming().team_role == 'admin' &&
+            incoming().approval_status == 'approved' &&
+            (!('supplier_id' in incoming()) || incoming().supplier_id == null || incoming().supplier_id == '')
+          )
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(uid) &&
+        isValidProfile(incoming(), uid) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isImporterAdmin() &&
+        (
+          incoming().role != 'supplier' ||
+          existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(uid) && isImporterAdmin() && uid != request.auth.uid;
+    }
+
+    // =========================================================================
+    // 2. ACCESS REQUESTS (PENDING GOOGLE ACCOUNT REQUESTS - NO ROLE AUTHORITY)
+    // =========================================================================
+
+    match /access_requests/{uid} {
+      allow get: if isEmailVerified() && isValidId(uid) && (isOwner(uid) || isImporterAdmin());
+      allow list: if isImporterAdmin();
+
+      allow create: if isEmailVerified() &&
+        isValidId(uid) &&
+        isValidAccessRequest(incoming(), uid) &&
+        isOwner(uid) &&
+        incoming().uid == request.auth.uid &&
+        incoming().email == request.auth.token.email &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+
+      allow update: if isEmailVerified() &&
+        isValidId(uid) &&
+        isValidAccessRequest(incoming(), uid) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isImporterAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'review_note', 'reviewed_by', 'updatedAt'])
+          ) ||
+          (
+            isOwner(uid) &&
+            existing().status == 'pending' &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'requested_side', 'company_note', 'country', 'timezone', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(uid) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 3. SUPPLIERS DIRECTORY
+    // =========================================================================
+
+    match /suppliers/{supplierId} {
+      allow get: if isEmailVerified() && isValidId(supplierId) && (isStaffUser() || isOwnSupplier(supplierId));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(supplierId) &&
+        isValidSupplier(incoming(), supplierId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        staffHasPerm('suppliers', ['admin', 'purchasing']);
+
+      allow update: if isEmailVerified() &&
+        isValidId(supplierId) &&
+        isValidSupplier(incoming(), supplierId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        staffHasPerm('suppliers', ['admin', 'purchasing']) &&
+        (
+          isImporterAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'email', 'updated_at', 'updatedAt'])
+        );
+
+      allow delete: if isEmailVerified() && isValidId(supplierId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 4. MASTER PRODUCT CATALOGUE
+    // =========================================================================
+
+    match /products/{productId} {
+      allow get: if isEmailVerified() && isValidId(productId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(productId) &&
+        isValidProduct(incoming(), productId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        staffHasPerm('orders', ['admin', 'purchasing']) &&
+        (
+          incoming().supplier_id == null ||
+          incoming().supplier_id == '' ||
+          existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(productId) &&
+        isValidProduct(incoming(), productId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        staffHasPerm('orders', ['admin', 'purchasing']) &&
+        (
+          isImporterAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'internal_sku', 'supplier_sku', 'name', 'description', 'supplier_id',
+            'unit', 'default_currency', 'last_unit_price', 'last_price_source',
+            'last_price_date', 'units_per_carton', 'carton_cbm', 'carton_gross_kg',
+            'carton_net_kg', 'status', 'updated_at', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isEmailVerified() && isValidId(productId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 5. PRICE HISTORY LEDGER
+    // =========================================================================
+
+    match /price_history/{entryId} {
+      allow get: if isEmailVerified() && isValidId(entryId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(entryId) &&
+        isValidPriceHistory(incoming(), entryId) &&
+        incoming().createdAt == request.time &&
+        staffHasPerm('orders', ['admin', 'purchasing']);
+
+      allow update: if false;
+      allow delete: if isEmailVerified() && isValidId(entryId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 6. OPERATIONAL RECORDS (RFQ, PO, SHIPMENT, PAYMENT, CLAIM)
+    // =========================================================================
+
+    match /records/{recordId} {
+      allow get: if isEmailVerified() && isValidId(recordId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(recordId) &&
+        isValidRecord(incoming(), recordId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+        (
+          isImporterAdmin() ||
+          (incoming().kind == 'RFQ' && staffHasPerm('orders', ['admin', 'purchasing'])) ||
+          (incoming().kind == 'PO' && staffHasPerm('approve', ['admin', 'purchasing'])) ||
+          (incoming().kind == 'Shipment' && (staffHasPerm('shipping', ['admin', 'accounts']) || staffHasPerm('orders', ['admin', 'purchasing']))) ||
+          (incoming().kind == 'Payment' && staffHasPerm('payment_write', ['admin', 'purchasing', 'accounts'])) ||
+          (incoming().kind == 'Claim' && (staffHasPerm('claims', ['admin', 'purchasing', 'accounts']) || (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('claims', ['sales', 'logistics']))))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(recordId) &&
+        isValidRecord(incoming(), recordId) &&
+        incoming().id == existing().id &&
+        incoming().kind == existing().kind &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          // Importer Admin override
+          isImporterAdmin() ||
+          // Action: Staff updating RFQ (edit or approve/negotiate/consolidate link)
+          (
+            existing().kind == 'RFQ' &&
+            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('approve', ['admin', 'purchasing'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['reference', 'title', 'currency', 'due', 'details', 'status', 'amount', 'progress', 'rfq_lines', 'updated_at', 'updatedAt'])
+          ) ||
+          // Action: Supplier quoting their own RFQ
+          (
+            existing().kind == 'RFQ' &&
+            isOwnSupplier(existing().supplier_id) &&
+            supplierHasPerm('quote', ['sales']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['rfq_lines', 'amount', 'status', 'updated_at', 'updatedAt'])
+          ) ||
+          // Action: Staff updating PO lines / confirmation / status
+          (
+            existing().kind == 'PO' &&
+            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'updated_at', 'updatedAt'])
+          ) ||
+          // Action: Supplier confirming PO lines on their own PO
+          (
+            existing().kind == 'PO' &&
+            isOwnSupplier(existing().supplier_id) &&
+            supplierHasPerm('confirm', ['sales', 'logistics']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'updated_at', 'updatedAt'])
+          ) ||
+          // Action: Staff updating Shipment metadata, containers, confirmation, or Draft B/L
+          (
+            existing().kind == 'Shipment' &&
+            (staffHasPerm('shipping', ['admin', 'accounts']) || staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+              'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
+              'eta', 'status', 'progress', 'details', 'containers',
+              'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+              'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+            ])
+          ) ||
+          // Action: Supplier updating own Shipment logistics / supplier confirmation / Draft B/L
+          (
+            existing().kind == 'Shipment' &&
+            isOwnSupplier(existing().supplier_id) &&
+            (supplierHasPerm('shipping', ['logistics']) || supplierHasPerm('confirm', ['sales', 'logistics'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+              'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
+              'eta', 'status', 'containers',
+              'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+              'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+            ])
+          ) ||
+          // Action: Staff updating Payment record status/progress
+          (
+            existing().kind == 'Payment' &&
+            staffHasPerm('payment_write', ['admin', 'purchasing', 'accounts']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'amount', 'due', 'details', 'updated_at', 'updatedAt'])
+          ) ||
+          // Action: Staff or Own Supplier updating open Claim status (locked once Closed)
+          (
+            existing().kind == 'Claim' &&
+            existing().status != 'Closed' &&
+            (
+              staffHasPerm('claims', ['admin', 'purchasing', 'accounts']) ||
+              (isOwnSupplier(existing().supplier_id) && supplierHasPerm('claims', ['sales', 'logistics']))
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updated_at', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(recordId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 7. SHIPMENT ALLOCATIONS (CONTAINER / AIR FREIGHT CARGO MATH)
+    // =========================================================================
+
+    match /allocations/{allocationId} {
+      allow get: if isEmailVerified() && isValidId(allocationId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(allocationId) &&
+        isValidAllocation(incoming(), allocationId) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().po_id)) &&
+        (
+          staffHasPerm('shipping', ['admin', 'accounts']) ||
+          staffHasPerm('orders', ['admin', 'purchasing']) ||
+          (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('shipping', ['logistics']))
+        );
+
+      allow update: if false;
+      allow delete: if isEmailVerified() && isValidId(allocationId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 8. CUSTOMS DOCUMENTS & DRAFT BILL OF LADING
+    // =========================================================================
+
+    match /custom_docs/{docId} {
+      allow get: if isEmailVerified() && isValidId(docId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(docId) &&
+        isValidCustomDoc(incoming(), docId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().record_id)) &&
+        (
+          staffHasPerm('customs', ['admin', 'purchasing', 'accounts']) ||
+          staffHasPerm('shipping', ['admin', 'accounts']) ||
+          (
+            isOwnSupplier(incoming().supplier_id) &&
+            supplierHasPerm('customs', ['sales', 'logistics']) &&
+            (
+              incoming().review_status == 'Uploaded' ||
+              (incoming().review_status == 'Approved' && incoming().auto_generated == true)
+            )
+          )
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(docId) &&
+        isValidCustomDoc(incoming(), docId) &&
+        incoming().id == existing().id &&
+        incoming().record_id == existing().record_id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isImporterAdmin() ||
+          (
+            staffHasPerm('customs', ['admin', 'purchasing', 'accounts']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['review_status', 'review_notes', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(docId) && (
+        isImporterAdmin() ||
+        (staffHasPerm('shipping', ['admin', 'accounts']) && existing().auto_generated == true) ||
+        (isOwnSupplier(existing().supplier_id) && existing().auto_generated == true)
+      );
+    }
+
+    // =========================================================================
+    // 9. PAYMENT INSTALLMENTS & SUPPLIER RECEIPT CONFIRMATION
+    // =========================================================================
+
+    match /payment_installments/{installmentId} {
+      allow get: if isEmailVerified() && isValidId(installmentId) && (
+        staffHasPerm('payment_view', ['admin', 'purchasing', 'accounts']) ||
+        isOwnSupplier(existing().supplier_id)
+      );
+      allow list: if staffHasPerm('payment_view', ['admin', 'purchasing', 'accounts']) ||
+        (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(installmentId) &&
+        isValidPaymentInstallment(incoming(), installmentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().payment_record_id)) &&
+        staffHasPerm('payment_write', ['admin', 'purchasing', 'accounts']);
+
+      allow update: if isEmailVerified() &&
+        isValidId(installmentId) &&
+        isValidPaymentInstallment(incoming(), installmentId) &&
+        incoming().id == existing().id &&
+        incoming().payment_record_id == existing().payment_record_id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().amount == existing().amount &&
+        incoming().currency == existing().currency &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isImporterAdmin() ||
+          (
+            isOwnSupplier(existing().supplier_id) &&
+            supplierHasPerm('payment_confirm', ['sales']) &&
+            incoming().supplier_confirmed == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isEmailVerified() && isValidId(installmentId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 10. WORKFLOW ALERTS
+    // =========================================================================
+
+    match /alerts/{alertId} {
+      allow get: if isEmailVerified() && isValidId(alertId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(alertId) &&
+        isValidAlert(incoming(), alertId) &&
+        incoming().createdAt == request.time &&
+        (isStaffUser() || isOwnSupplier(incoming().supplier_id));
+
+      allow update: if isEmailVerified() &&
+        isValidId(alertId) &&
+        isValidAlert(incoming(), alertId) &&
+        incoming().id == existing().id &&
+        incoming().record_id == existing().record_id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        (isStaffUser() || isOwnSupplier(existing().supplier_id)) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['seen']);
+
+      allow delete: if isEmailVerified() && isValidId(alertId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 11. RECORD MESSAGES
+    // =========================================================================
+
+    match /messages/{messageId} {
+      allow get: if isEmailVerified() && isValidId(messageId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(messageId) &&
+        isValidMessage(incoming(), messageId) &&
+        incoming().createdAt == request.time &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().record_id)) &&
+        (
+          isImporterAdmin() ||
+          (
+            incoming().author_id == request.auth.uid &&
+            (
+              staffHasPerm('chat', ['admin', 'purchasing', 'accounts']) ||
+              (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('chat', ['sales', 'logistics']))
+            )
+          )
+        );
+
+      allow update: if false;
+      allow delete: if isEmailVerified() && isValidId(messageId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 12. IMMUTABLE COUNTRY-STAMPED ACTIVITY LOG
+    // =========================================================================
+
+    match /activity/{activityId} {
+      allow get: if isEmailVerified() && isValidId(activityId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(activityId) &&
+        isValidActivity(incoming(), activityId) &&
+        incoming().createdAt == request.time &&
+        (
+          isImporterAdmin() ||
+          (isStaffUser() && incoming().actor_id == request.auth.uid) ||
+          (isOwnSupplier(incoming().supplier_id) && incoming().actor_id == request.auth.uid)
+        );
+
+      allow update: if false;
+      allow delete: if isEmailVerified() && isValidId(activityId) && isImporterAdmin();
+    }
+  }
+}

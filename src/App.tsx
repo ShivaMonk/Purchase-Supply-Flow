@@ -1,26 +1,45 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  onAuthStateChanged,
+  signInWithPopup,
+  signOut,
+  type User as FirebaseUser,
+} from 'firebase/auth';
+import {
+  collection,
+  doc,
+  onSnapshot,
+  query,
+  where,
+  type Unsubscribe,
+} from 'firebase/firestore';
 import {
   Activity,
   Archive,
   Bell,
   Boxes,
+  CheckCircle2,
   ClipboardList,
   Clock,
+  Database,
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
   FolderUp,
   LayoutDashboard,
   Layers,
+  Lock,
   LogOut,
   MessageSquare,
   Plane,
   Plus,
   Search,
   Send,
+  ShieldCheck,
   Ship,
   Truck,
   Users,
+  XCircle,
 } from 'lucide-react';
 import { CatalogueView } from './components/CatalogueView';
 import { ClaimsView } from './components/ClaimsView';
@@ -42,6 +61,39 @@ import {
 } from './lib/calculations';
 import { buildDraftBillOfLadingXlsx } from './lib/excelBL';
 import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './lib/firebase';
+import {
+  approveAccessRequestInFirestore,
+  bootstrapAdminProfile,
+  confirmPaymentInstallmentInFirestore,
+  consolidateFreightBatchInFirestore,
+  createActivityInFirestore,
+  createAlertInFirestore,
+  createAllocationInFirestore,
+  createCustomDocInFirestore,
+  createMessageInFirestore,
+  createPaymentInstallmentInFirestore,
+  createPriceHistoryBatch,
+  createRecordInFirestore,
+  createSupplierInFirestore,
+  declineAccessRequestInFirestore,
+  deleteCustomDocInFirestore,
+  deleteProfileInFirestore,
+  markAlertsSeenInFirestore,
+  saveProductInFirestore,
+  seedSampleTestDataToFirestore,
+  submitAccessRequest,
+  updateCustomDocReviewInFirestore,
+  updateProfileInFirestore,
+  updateRecordInFirestore,
+} from './lib/firestoreStore';
+import {
   getAirFreightTrackingUrl,
   getMarineTrafficContainerUrl,
   getMarineTrafficVesselUrl,
@@ -49,7 +101,6 @@ import {
 import {
   canAccessRecord,
   canApproveLoginEmails,
-  getUserSeatUsage,
   isStaffRole,
   resolvePermissions,
   ROLE_NAMES,
@@ -62,23 +113,11 @@ import {
   resolveUserLocation,
   timezoneForCountry,
 } from './lib/timezone';
-import {
-  INITIAL_ACTIVITY,
-  INITIAL_ALERTS,
-  INITIAL_ALLOCATIONS,
-  INITIAL_CUSTOM_DOCS,
-  INITIAL_MESSAGES,
-  INITIAL_PAYMENT_INSTALLMENTS,
-  INITIAL_PRICE_HISTORY,
-  INITIAL_PRODUCTS,
-  INITIAL_RECORDS,
-  INITIAL_SUPPLIERS,
-  SANDBOX_PROFILES,
-} from './lib/seedData';
-import { getSupabaseClient } from './lib/supabaseClient';
 import type {
+  AccessRequest,
   ActivityEntry,
   AlertItem,
+  BaseRole,
   CatalogueProduct,
   ContainerRecord,
   CurrencyCode,
@@ -94,6 +133,7 @@ import type {
   SFRecord,
   ShipmentAllocation,
   Supplier,
+  TeamRole,
   UserProfile,
 } from './lib/types';
 
@@ -112,38 +152,49 @@ type NavPage =
   | 'Alerts'
   | 'Deliverables & Zip';
 
+function sortDescByIso<T>(items: T[], getKey: (item: T) => string | undefined): T[] {
+  return [...items].sort((a, b) => (getKey(b) || '').localeCompare(getKey(a) || ''));
+}
+
 export default function App() {
-  const [profiles, setProfiles] = useState<UserProfile[]>(SANDBOX_PROFILES);
-  const [signedInUserId, setSignedInUserId] = useState<string | null>(null);
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
-  const [loginMode, setLoginMode] = useState<'portal' | 'supabase'>('portal');
-  const [authTab, setAuthTab] = useState<'signin' | 'signup'>('signin');
-  const [signupName, setSignupName] = useState('');
-  const [signupEmail, setSignupEmail] = useState('');
-  const [signupPassword, setSignupPassword] = useState('');
-  const [signupConfirm, setSignupConfirm] = useState('');
-  const [signupSide, setSignupSide] = useState<'importer' | 'supplier'>('importer');
-  const [signupSupplierId, setSignupSupplierId] = useState(INITIAL_SUPPLIERS[0]?.id || '');
-  const [signupCountry, setSignupCountry] = useState('New Zealand');
-  const [loginError, setLoginError] = useState('');
-  const [loginBusy, setLoginBusy] = useState(false);
+  // Firebase Authentication & Admin-Approved Profile Gate State
+  const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [ownProfile, setOwnProfile] = useState<UserProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [ownRequest, setOwnRequest] = useState<AccessRequest | null>(null);
+  const [authError, setAuthError] = useState('');
+  const [authBusy, setAuthBusy] = useState(false);
+  const [fatalError, setFatalError] = useState<Error | null>(null);
+  const bootstrapAttemptedRef = useRef<string | null>(null);
 
-  const [suppliers, setSuppliers] = useState<Supplier[]>(INITIAL_SUPPLIERS);
-  const [products, setProducts] = useState<CatalogueProduct[]>(INITIAL_PRODUCTS);
-  const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>(INITIAL_PRICE_HISTORY);
-  const [records, setRecords] = useState<SFRecord[]>(INITIAL_RECORDS);
-  const [allocations, setAllocations] = useState<ShipmentAllocation[]>(INITIAL_ALLOCATIONS);
-  const [customDocs, setCustomDocs] = useState<CustomDocument[]>(INITIAL_CUSTOM_DOCS);
-  const [paymentInstallments, setPaymentInstallments] = useState<PaymentInstallment[]>(INITIAL_PAYMENT_INSTALLMENTS);
-  const [alerts, setAlerts] = useState<AlertItem[]>(INITIAL_ALERTS);
-  const [messages, setMessages] = useState<MessageItem[]>(INITIAL_MESSAGES);
-  const [activity, setActivity] = useState<ActivityEntry[]>(INITIAL_ACTIVITY);
+  // Pending Access Request Form State (self-submitted — never sets role or supplier_id)
+  const [reqName, setReqName] = useState('');
+  const [reqSide, setReqSide] = useState<'importer' | 'supplier'>('importer');
+  const [reqCompanyNote, setReqCompanyNote] = useState('');
+  const [reqCountry, setReqCountry] = useState('New Zealand');
+  const [reqSaving, setReqSaving] = useState(false);
 
+  // Live Firestore Collections
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
+  const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [products, setProducts] = useState<CatalogueProduct[]>([]);
+  const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
+  const [records, setRecords] = useState<SFRecord[]>([]);
+  const [allocations, setAllocations] = useState<ShipmentAllocation[]>([]);
+  const [customDocs, setCustomDocs] = useState<CustomDocument[]>([]);
+  const [paymentInstallments, setPaymentInstallments] = useState<PaymentInstallment[]>([]);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [seedingBusy, setSeedingBusy] = useState(false);
+
+  // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
   const [searchQuery, setSearchQuery] = useState('');
   const [toast, setToast] = useState('');
-  const [dashMsgRecordId, setDashMsgRecordId] = useState('rec-po-1');
+  const [dashMsgRecordId, setDashMsgRecordId] = useState('');
   const [dashMsgBody, setDashMsgBody] = useState('');
   const [clockNow, setClockNow] = useState(() => new Date());
 
@@ -160,18 +211,302 @@ export default function App() {
   const [showSupplierForm, setShowSupplierForm] = useState<Supplier | null | 'new'>(null);
   const [supForm, setSupForm] = useState({ name: '', country: '', email: '' });
 
+  // Surface captured Firestore errors cleanly to React ErrorBoundary
+  if (fatalError) {
+    throw fatalError;
+  }
+
+  const reportSnapshotError = (op: OperationType, path: string) => (error: unknown) => {
+    try {
+      handleFirestoreError(error, op, path);
+    } catch (wrapped) {
+      setFatalError(wrapped instanceof Error ? wrapped : new Error(String(wrapped)));
+    }
+  };
+
+  const notify = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 4500);
+  };
+
   useEffect(() => {
     const id = setInterval(() => setClockNow(new Date()), 30_000);
     return () => clearInterval(id);
   }, []);
 
+  // 1. Firebase Auth Listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setAuthUser(user);
+      setAuthReady(true);
+      setAuthError('');
+      if (!user) {
+        setOwnProfile(null);
+        setProfileLoaded(false);
+        setOwnRequest(null);
+        setProfiles([]);
+        setAccessRequests([]);
+        setSuppliers([]);
+        setProducts([]);
+        setPriceHistory([]);
+        setRecords([]);
+        setAllocations([]);
+        setCustomDocs([]);
+        setPaymentInstallments([]);
+        setAlerts([]);
+        setMessages([]);
+        setActivity([]);
+        bootstrapAttemptedRef.current = null;
+      } else {
+        setReqName(user.displayName || user.email?.split('@')[0] || '');
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // 2. Listen to Signed-In User's Own Profile & Access Request
+  useEffect(() => {
+    if (!authReady || !authUser) return;
+    setProfileLoaded(false);
+
+    const profilePath = `profiles/${authUser.uid}`;
+    const unsubProfile = onSnapshot(
+      doc(db, 'profiles', authUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          setOwnProfile(snap.data() as UserProfile);
+        } else {
+          setOwnProfile(null);
+        }
+        setProfileLoaded(true);
+      },
+      reportSnapshotError(OperationType.GET, profilePath),
+    );
+
+    const requestPath = `access_requests/${authUser.uid}`;
+    const unsubRequest = onSnapshot(
+      doc(db, 'access_requests', authUser.uid),
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data() as AccessRequest;
+          setOwnRequest(data);
+          setReqName(data.name || authUser.displayName || '');
+          setReqSide(data.requested_side || 'importer');
+          setReqCompanyNote(data.company_note || '');
+          setReqCountry(data.country || (data.requested_side === 'supplier' ? 'China (Yiwu)' : 'New Zealand'));
+        } else {
+          setOwnRequest(null);
+        }
+      },
+      reportSnapshotError(OperationType.GET, requestPath),
+    );
+
+    return () => {
+      unsubProfile();
+      unsubRequest();
+    };
+  }, [authReady, authUser]);
+
+  // 3. Auto-Bootstrap Default Importer Admin Profile for Project Owner
+  useEffect(() => {
+    if (!authReady || !authUser || !profileLoaded || ownProfile) return;
+    if (
+      authUser.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL &&
+      authUser.emailVerified &&
+      bootstrapAttemptedRef.current !== authUser.uid
+    ) {
+      bootstrapAttemptedRef.current = authUser.uid;
+      void bootstrapAdminProfile(
+        authUser.uid,
+        authUser.email,
+        authUser.displayName || 'Biren Patel',
+      ).catch((err) => {
+        setFatalError(err instanceof Error ? err : new Error(String(err)));
+      });
+    }
+  }, [authReady, authUser, profileLoaded, ownProfile]);
+
   const activeProfile = useMemo(
-    () => (signedInUserId ? profiles.find((p) => p.id === signedInUserId) || null : null),
-    [profiles, signedInUserId],
+    () => (ownProfile && ownProfile.approval_status === 'approved' ? ownProfile : null),
+    [ownProfile],
   );
   const permissions = useMemo(() => resolvePermissions(activeProfile), [activeProfile]);
   const isStaff = isStaffRole(activeProfile?.role);
+  const isImporterAdmin =
+    activeProfile?.role === 'importer' && activeProfile?.team_role === 'admin';
   const has = (cap: PermissionKey) => permissions.includes(cap);
+
+  // 4. Subscribe to Firestore Business Collections ONLY After Admin-Approved Profile Is Verified
+  const activeUid = activeProfile?.id || '';
+  const activeRole = activeProfile?.role || '';
+  const activeTeamRole = activeProfile?.team_role || '';
+  const activeSupplierId = activeProfile?.supplier_id || '';
+  const canViewPayments = has('payment_view');
+
+  useEffect(() => {
+    if (!authReady || !authUser || !activeUid || !activeRole) return;
+    const isStaffMode = activeRole === 'importer' || activeRole === 'employee';
+    const isAdminMode = activeRole === 'importer' && activeTeamRole === 'admin';
+
+    if (!isStaffMode && !activeSupplierId) return;
+
+    const unsubs: Unsubscribe[] = [];
+
+    // Suppliers
+    if (isStaffMode) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'suppliers'),
+          (snap) => {
+            const list = snap.docs.map((d) => d.data() as Supplier);
+            setSuppliers(list.sort((a, b) => a.name.localeCompare(b.name)));
+          },
+          reportSnapshotError(OperationType.LIST, 'suppliers'),
+        ),
+      );
+    } else {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'suppliers', activeSupplierId),
+          (snap) => {
+            setSuppliers(snap.exists() ? [snap.data() as Supplier] : []);
+          },
+          reportSnapshotError(OperationType.GET, `suppliers/${activeSupplierId}`),
+        ),
+      );
+    }
+
+    const scopedQuery = (colName: string) =>
+      isStaffMode
+        ? collection(db, colName)
+        : query(collection(db, colName), where('supplier_id', '==', activeSupplierId));
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('products'),
+        (snap) => {
+          setProducts(sortDescByIso(snap.docs.map((d) => d.data() as CatalogueProduct), (x) => x.updated_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'products'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('price_history'),
+        (snap) => {
+          setPriceHistory(sortDescByIso(snap.docs.map((d) => d.data() as PriceHistoryEntry), (x) => x.recorded_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'price_history'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('records'),
+        (snap) => {
+          setRecords(sortDescByIso(snap.docs.map((d) => d.data() as SFRecord), (x) => x.updated_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'records'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('allocations'),
+        (snap) => {
+          setAllocations(sortDescByIso(snap.docs.map((d) => d.data() as ShipmentAllocation), (x) => x.created_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'allocations'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('custom_docs'),
+        (snap) => {
+          setCustomDocs(sortDescByIso(snap.docs.map((d) => d.data() as CustomDocument), (x) => x.uploaded_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'custom_docs'),
+      ),
+    );
+
+    if (!isStaffMode || canViewPayments) {
+      unsubs.push(
+        onSnapshot(
+          scopedQuery('payment_installments'),
+          (snap) => {
+            setPaymentInstallments(
+              sortDescByIso(snap.docs.map((d) => d.data() as PaymentInstallment), (x) => x.recorded_at),
+            );
+          },
+          reportSnapshotError(OperationType.LIST, 'payment_installments'),
+        ),
+      );
+    } else {
+      setPaymentInstallments([]);
+    }
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('alerts'),
+        (snap) => {
+          setAlerts(sortDescByIso(snap.docs.map((d) => d.data() as AlertItem), (x) => x.created_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'alerts'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('messages'),
+        (snap) => {
+          const list = snap.docs.map((d) => d.data() as MessageItem);
+          setMessages(list.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')));
+        },
+        reportSnapshotError(OperationType.LIST, 'messages'),
+      ),
+    );
+
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('activity'),
+        (snap) => {
+          setActivity(sortDescByIso(snap.docs.map((d) => d.data() as ActivityEntry), (x) => x.happened_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'activity'),
+      ),
+    );
+
+    // Importer Admin Team & Approval Queue Subscriptions
+    if (isAdminMode) {
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'profiles'),
+          (snap) => {
+            setProfiles(sortDescByIso(snap.docs.map((d) => d.data() as UserProfile), (x) => x.updated_at));
+          },
+          reportSnapshotError(OperationType.LIST, 'profiles'),
+        ),
+      );
+      unsubs.push(
+        onSnapshot(
+          collection(db, 'access_requests'),
+          (snap) => {
+            setAccessRequests(snap.docs.map((d) => d.data() as AccessRequest));
+          },
+          reportSnapshotError(OperationType.LIST, 'access_requests'),
+        ),
+      );
+    } else {
+      setProfiles(activeProfile ? [activeProfile] : []);
+      setAccessRequests([]);
+    }
+
+    return () => {
+      for (const u of unsubs) u();
+    };
+  }, [authReady, authUser, activeUid, activeRole, activeTeamRole, activeSupplierId, canViewPayments]);
 
   const viewerLocation = useMemo(
     () => resolveUserLocation(activeProfile, suppliers),
@@ -184,9 +519,10 @@ export default function App() {
   const formatViewerTime = (val: string | undefined | null) =>
     formatDateTimeInTimezone(val, viewerLocation.timezone);
 
-  const notify = (msg: string) => {
-    setToast(msg);
-    setTimeout(() => setToast((cur) => (cur === msg ? '' : cur)), 4500);
+  const runAsync = (fn: () => Promise<void>) => {
+    void fn().catch((err) => {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    });
   };
 
   const logActivity = (
@@ -195,32 +531,40 @@ export default function App() {
     entityRef: string,
     action: string,
     summary: string,
+    explicitSupplierId?: string | null,
   ) => {
     if (!activeProfile) return;
     const nowIso = new Date().toISOString();
     const actorLoc = resolveUserLocation(activeProfile, suppliers);
     const localDt = formatDateTimeInTimezone(nowIso, actorLoc.timezone);
-    setActivity((prev) => [
-      {
-        id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        happened_at: nowIso,
-        actor_id: activeProfile.id,
-        actor_name: activeProfile.name,
-        actor_role: ROLE_NAMES[activeProfile.team_role],
-        actor_country: actorLoc.country,
-        actor_timezone: actorLoc.timezone,
-        actor_local_datetime: localDt,
-        entity_type: entityType,
-        entity_id: entityId,
-        entity_ref: entityRef,
-        action,
-        summary,
-      },
-      ...prev,
-    ]);
+    const derivedSupplierId =
+      explicitSupplierId !== undefined
+        ? explicitSupplierId || ''
+        : records.find((r) => r.id === entityId)?.supplier_id ||
+          products.find((p) => p.id === entityId)?.supplier_id ||
+          activeProfile.supplier_id ||
+          '';
+
+    const entry: ActivityEntry & { supplier_id: string } = {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      happened_at: nowIso,
+      actor_id: activeProfile.id,
+      actor_name: activeProfile.name,
+      actor_role: ROLE_NAMES[activeProfile.team_role],
+      actor_country: actorLoc.country,
+      actor_timezone: actorLoc.timezone,
+      actor_local_datetime: localDt,
+      supplier_id: derivedSupplierId,
+      entity_type: entityType,
+      entity_id: entityId,
+      entity_ref: entityRef,
+      action,
+      summary,
+    };
+    runAsync(() => createActivityInFirestore(entry));
   };
 
-  // Strict row-level access filtering mirroring Supabase RLS
+  // Defense-in-depth client filtering (mirrors server-enforced Firestore rules)
   const visibleRecords = useMemo(
     () => (activeProfile ? records.filter((r) => canAccessRecord(activeProfile, r.supplier_id)) : []),
     [records, activeProfile],
@@ -235,8 +579,11 @@ export default function App() {
   }, [suppliers, isStaff, activeProfile]);
   const visibleRecordIds = useMemo(() => new Set(visibleRecords.map((r) => r.id)), [visibleRecords]);
   const visibleAlerts = useMemo(
-    () => alerts.filter((a) => visibleRecordIds.has(a.record_id)),
-    [alerts, visibleRecordIds],
+    () =>
+      alerts.filter(
+        (a) => visibleRecordIds.has(a.record_id) || (activeProfile && canAccessRecord(activeProfile, a.supplier_id)),
+      ),
+    [alerts, visibleRecordIds, activeProfile],
   );
   const visibleMessages = useMemo(
     () => messages.filter((m) => visibleRecordIds.has(m.record_id)),
@@ -253,7 +600,12 @@ export default function App() {
   const visibleActivity = useMemo(() => {
     if (!activeProfile) return [];
     if (isStaff) return activity;
-    return activity.filter((a) => visibleRecordIds.has(a.entity_id) || a.actor_id === activeProfile.id);
+    return activity.filter(
+      (a) =>
+        a.supplier_id === activeProfile.supplier_id ||
+        visibleRecordIds.has(a.entity_id) ||
+        a.actor_id === activeProfile.id,
+    );
   }, [activity, isStaff, visibleRecordIds, activeProfile]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
@@ -262,448 +614,215 @@ export default function App() {
   const openRecordFromNotification = (recordId: string) => {
     const rec = recordById(recordId);
     if (!rec) return;
-    setAlerts((prev) => prev.map((a) => (a.record_id === recordId ? { ...a, seen: true } : a)));
+    const unseenIds = visibleAlerts.filter((a) => a.record_id === recordId && !a.seen).map((a) => a.id);
+    if (unseenIds.length) {
+      runAsync(() => markAlertsSeenInFirestore(unseenIds));
+    }
     if (rec.kind === 'RFQ') setActiveRFQ(rec);
     else if (rec.kind === 'PO') setActivePOId(rec.id);
     else if (rec.kind === 'Shipment') setActiveShipmentId(rec.id);
     else setPage(rec.kind === 'Payment' ? 'Payments' : 'Claims');
   };
 
-  // Login Handler
-  const handleLoginSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoginError('');
-    const emailClean = loginEmail.trim().toLowerCase();
+  // =========================================================================
+  // GOOGLE SIGN-IN & ACCESS REQUEST HANDLERS
+  // =========================================================================
 
-    if (loginMode === 'supabase') {
-      setLoginBusy(true);
-      try {
-        const db = getSupabaseClient();
-        const { data, error } = await db.auth.signInWithPassword({ email: emailClean, password: loginPassword });
-        if (error || !data.user) {
-          setLoginError(error?.message || 'Supabase sign-in failed.');
-          return;
-        }
-        const { data: liveProfile } = await db
-          .from('profiles')
-          .select('*')
-          .eq('id', data.user.id)
-          .maybeSingle();
-        if (!liveProfile) {
-          const { data: approvalRow } = await db
-            .from('sf22_account_approvals')
-            .select('approval_status, review_note')
-            .eq('user_id', data.user.id)
-            .maybeSingle();
-          await db.auth.signOut().catch(() => {});
-          if (approvalRow?.approval_status === 'rejected') {
-            setLoginError(
-              approvalRow.review_note
-                ? `Login email declined by Importer Administration: ${approvalRow.review_note}`
-                : 'Login email access was declined by Importer Administration.',
-            );
-          } else {
-            setLoginError('Your login email is awaiting approval from Importer Administration.');
-          }
-          return;
-        }
-        const matched = profiles.find((p) => p.email?.toLowerCase() === emailClean) || {
-          id: liveProfile.id,
-          role: liveProfile.role,
-          name: liveProfile.name,
-          email: emailClean,
-          supplier_id: liveProfile.supplier_id,
-          team_role: liveProfile.team_role,
-          permissions: liveProfile.permissions || {},
-          approval_status: 'approved' as const,
-        };
-        setSignedInUserId(matched.id);
-        setPage('Dashboard');
-        notify(`Signed in via Supabase as ${data.user.email}`);
-      } catch (err) {
-        setLoginError(err instanceof Error ? err.message : 'Unable to reach Supabase.');
-      } finally {
-        setLoginBusy(false);
+  const handleGoogleSignIn = async () => {
+    setAuthError('');
+    setAuthBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+      setPage('Dashboard');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Google Sign-In failed.';
+      if (!msg.includes('popup-closed-by-user')) {
+        setAuthError(msg);
       }
-      return;
+    } finally {
+      setAuthBusy(false);
     }
+  };
 
-    const matched = profiles.find((p) => p.email?.toLowerCase() === emailClean);
-    if (!matched) {
-      setLoginError('No account matched that email. Create or activate your account by email first.');
-      return;
-    }
-    if (matched.approval_status === 'pending_approval') {
-      setLoginError('Your login email is pending approval from Importer Administration.');
-      return;
-    }
-    if (matched.approval_status === 'rejected') {
-      setLoginError('Your login email access was declined by Importer Administration.');
-      return;
-    }
-    if (matched.password_set === false) {
-      setSignupEmail(matched.email || emailClean);
-      setSignupName(matched.name);
-      setAuthTab('signup');
-      setLoginError('This email was pre-approved by Importer Administration. Please create your own password below to activate it.');
-      return;
-    }
-    if (matched.user_password) {
-      if (loginPassword !== matched.user_password) {
-        setLoginError('Incorrect password for this account.');
-        return;
-      }
-    } else if (!loginPassword || loginPassword.length < 4) {
-      setLoginError('Enter your password (min 4 characters in sandbox mode).');
-      return;
-    }
-    setSignedInUserId(matched.id);
+  const handleLogout = async () => {
+    await signOut(auth).catch(() => {});
+    setActiveRFQ(null);
+    setActivePOId(null);
+    setActiveShipmentId(null);
     setPage('Dashboard');
-    notify(`Signed in as ${matched.name}`);
   };
 
-  const handleSignupSubmit = async (e: React.FormEvent) => {
+  const handleSubmitAccessRequest = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoginError('');
-    const emailClean = signupEmail.trim().toLowerCase();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailClean)) {
-      setLoginError('Enter a valid email address.');
+    if (!authUser || !authUser.email) return;
+    if (!reqName.trim()) {
+      setAuthError('Please enter your full name.');
       return;
     }
-    if (signupPassword.length < 8) {
-      setLoginError('Password must be at least 8 characters long.');
-      return;
+    setAuthError('');
+    setReqSaving(true);
+    try {
+      const tz = timezoneForCountry(reqCountry, reqSide === 'supplier' ? 'supplier' : 'employee');
+      await submitAccessRequest(
+        authUser.uid,
+        authUser.email,
+        {
+          name: reqName.trim(),
+          requested_side: reqSide,
+          company_note: reqCompanyNote.trim(),
+          country: reqCountry,
+          timezone: tz,
+        },
+        Boolean(ownRequest),
+      );
+      notify('Access request submitted to Importer Administration.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to submit access request.');
+    } finally {
+      setReqSaving(false);
     }
-    if (signupPassword !== signupConfirm) {
-      setLoginError('Password and confirmation do not match.');
-      return;
-    }
-
-    if (loginMode === 'supabase') {
-      setLoginBusy(true);
-      try {
-        const db = getSupabaseClient();
-        const { data: counts } = await db.rpc('sf22_user_seat_counts');
-        if (counts) {
-          if (signupSide === 'importer' && Number(counts.importer_count) >= 5) {
-            setLoginError('Maximum 5 importer side users reached.');
-            return;
-          }
-          if (signupSide === 'supplier' && Number(counts.supplier_count) >= 5) {
-            setLoginError('Maximum 5 exporter / supplier side users reached.');
-            return;
-          }
-        }
-        const { data, error } = await db.auth.signUp({
-          email: emailClean,
-          password: signupPassword,
-          options: {
-            data: {
-              name: signupName.trim() || emailClean,
-              side: signupSide,
-              supplier_id: signupSide === 'supplier' ? signupSupplierId : null,
-            },
-          },
-        });
-        if (error) {
-          setLoginError(error.message);
-          return;
-        }
-        if (data.session) {
-          await db.rpc('sf22_register_user_by_email', {
-            p_name: signupName.trim() || emailClean,
-            p_side: signupSide,
-            p_team_role: signupSide === 'importer' ? 'purchasing' : 'sales',
-            p_supplier_id: signupSide === 'supplier' ? signupSupplierId : null,
-            p_country: signupCountry,
-            p_timezone: timezoneForCountry(signupCountry, signupSide === 'supplier' ? 'supplier' : 'employee'),
-          });
-          await db.auth.signOut().catch(() => {});
-          notify(`Account submitted for ${emailClean}. Login email awaits approval from Importer Administration.`);
-        } else {
-          notify(`Verification email sent to ${emailClean}. After confirming email, Importer Administration will approve your login email.`);
-        }
-        setAuthTab('signin');
-        setLoginEmail(emailClean);
-        setSignupPassword('');
-        setSignupConfirm('');
-      } catch (err) {
-        setLoginError(err instanceof Error ? err.message : 'Unable to register account.');
-      } finally {
-        setLoginBusy(false);
-      }
-      return;
-    }
-
-    const existingAccount = profiles.find((p) => (p.email || '').trim().toLowerCase() === emailClean);
-    if (existingAccount) {
-      if (existingAccount.approval_status === 'pending_approval') {
-        setLoginError('This email is already registered and awaiting approval from Importer Administration.');
-        return;
-      }
-      if (existingAccount.approval_status !== 'rejected') {
-        if (existingAccount.password_set !== false) {
-          setLoginError('An active account with this email already exists. Please use Sign In.');
-          return;
-        }
-        const now = new Date().toISOString();
-        setProfiles((prev) =>
-          prev.map((p) =>
-            p.id === existingAccount.id
-              ? { ...p, password_set: true, user_password: signupPassword, approval_status: 'approved', updated_at: now }
-              : p,
-          ),
-        );
-        setSignedInUserId(existingAccount.id);
-        setPage('Dashboard');
-        setSignupPassword('');
-        setSignupConfirm('');
-        notify(`Password created! Welcome ${existingAccount.name}.`);
-        return;
-      }
-    }
-
-    const quotaCheck = validateUserSeatLimit(profiles, signupSide, emailClean);
-    if (!quotaCheck.ok) {
-      setLoginError(quotaCheck.error);
-      return;
-    }
-
-    if (!signupName.trim()) {
-      setLoginError('Enter your full name.');
-      return;
-    }
-
-    const now = new Date().toISOString();
-    const signupTz = timezoneForCountry(signupCountry, signupSide === 'supplier' ? 'supplier' : 'employee');
-    const newProfile: UserProfile = {
-      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: signupSide === 'importer' ? 'employee' : 'supplier',
-      name: signupName.trim(),
-      email: emailClean,
-      supplier_id: signupSide === 'supplier' ? signupSupplierId : null,
-      team_role: signupSide === 'importer' ? 'purchasing' : 'sales',
-      permissions: {},
-      password_set: true,
-      user_password: signupPassword,
-      approval_status: 'pending_approval',
-      country: signupCountry,
-      timezone: signupTz,
-      updated_at: now,
-    };
-    setProfiles((prev) => [...prev.filter((p) => (p.email || '').trim().toLowerCase() !== emailClean), newProfile]);
-    setActivity((prev) => [
-      {
-        id: `act-${Date.now()}`,
-        entity_type: 'Team',
-        entity_id: newProfile.id,
-        entity_ref: newProfile.email || newProfile.name,
-        actor_id: newProfile.id,
-        actor_name: newProfile.name,
-        actor_role: ROLE_NAMES[newProfile.team_role],
-        actor_country: signupCountry,
-        actor_timezone: signupTz,
-        actor_local_datetime: formatDateTimeInTimezone(now, signupTz),
-        action: 'LOGIN_EMAIL_APPROVAL_REQUESTED',
-        summary: `${newProfile.email} (${signupSide}) requested login email approval from Importer Administration.`,
-        happened_at: now,
-      },
-      ...prev,
-    ]);
-    setAuthTab('signin');
-    setLoginEmail(emailClean);
-    setSignupName('');
-    setSignupEmail('');
-    setSignupPassword('');
-    setSignupConfirm('');
-    notify(`Account & password saved for ${newProfile.email}. Awaiting approval from Importer Administration.`);
   };
 
-  const handleInviteUserByEmail = (payload: {
-    name: string;
-    email: string;
-    side: 'importer' | 'supplier';
-    team_role: UserProfile['team_role'];
-    supplier_id?: string | null;
-    country?: string;
-    timezone?: string;
-  }): { ok: true } | { ok: false; error: string } => {
-    if (!canApproveLoginEmails(activeProfile)) {
-      return { ok: false, error: 'Only Importer Administration can create and pre-approve login emails.' };
+  const handleSeedTestData = async () => {
+    if (!isImporterAdmin || seedingBusy) return;
+    setSeedingBusy(true);
+    try {
+      const inserted = await seedSampleTestDataToFirestore({
+        suppliers: new Set(suppliers.map((s) => s.id)),
+        products: new Set(products.map((p) => p.id)),
+        priceHistory: new Set(priceHistory.map((p) => p.id)),
+        records: new Set(records.map((r) => r.id)),
+        allocations: new Set(allocations.map((a) => a.id)),
+        customDocs: new Set(customDocs.map((d) => d.id)),
+        paymentInstallments: new Set(paymentInstallments.map((p) => p.id)),
+        alerts: new Set(alerts.map((a) => a.id)),
+        messages: new Set(messages.map((m) => m.id)),
+        activity: new Set(activity.map((a) => a.id)),
+      });
+      if (inserted > 0) {
+        notify(`Saved ${inserted} SupplyFlow V2.2 test records to Firestore.`);
+      } else {
+        notify('All sample test records are already present in Firestore.');
+      }
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    } finally {
+      setSeedingBusy(false);
     }
-    const check = validateUserSeatLimit(profiles, payload.side, payload.email);
+  };
+
+  // =========================================================================
+  // TEAM & ACCESS REQUEST ADMINISTRATION (FIRESTORE)
+  // =========================================================================
+
+  const handleApproveAccessRequest = async (
+    request: AccessRequest,
+    assignment: {
+      role: BaseRole;
+      team_role: TeamRole;
+      supplier_id: string | null;
+      country: string;
+      timezone: string;
+    },
+  ): Promise<{ ok: true } | { ok: false; error: string }> => {
+    if (!activeProfile || !canApproveLoginEmails(activeProfile)) {
+      return { ok: false, error: 'Only Importer Administration holds account approval authority.' };
+    }
+    const targetSide: 'importer' | 'supplier' = assignment.role === 'supplier' ? 'supplier' : 'importer';
+    const check = validateUserSeatLimit(profiles, targetSide, request.email, request.uid);
     if (!check.ok) return check;
-    const now = new Date().toISOString();
-    const resolvedSupId = payload.side === 'supplier' ? payload.supplier_id || suppliers[0]?.id || null : null;
-    const defaultCountry =
-      payload.country ||
-      (payload.side === 'supplier'
-        ? suppliers.find((s) => s.id === resolvedSupId)?.country || 'China (Yiwu)'
-        : 'New Zealand');
-    const resolvedTz =
-      payload.timezone || timezoneForCountry(defaultCountry, payload.side === 'supplier' ? 'supplier' : 'employee');
-    const newUser: UserProfile = {
-      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: payload.side === 'importer' ? (payload.team_role === 'admin' ? 'importer' : 'employee') : 'supplier',
-      name: payload.name,
-      email: payload.email.toLowerCase(),
-      supplier_id: resolvedSupId,
-      team_role: payload.team_role,
-      permissions: {},
-      password_set: false,
-      approval_status: 'approved',
-      country: defaultCountry,
-      timezone: resolvedTz,
-      updated_at: now,
-    };
-    setProfiles((prev) => [...prev, newUser]);
+    if (assignment.role === 'supplier' && !assignment.supplier_id) {
+      return { ok: false, error: 'Select a supplier company for this supplier profile.' };
+    }
+
+    const hasExistingProfile = profiles.some((p) => p.id === request.uid);
+    await approveAccessRequestInFirestore(activeProfile.name, request, assignment, hasExistingProfile);
     logActivity(
       'Team',
-      newUser.id,
-      newUser.email || newUser.name,
-      'USER_INVITED_BY_EMAIL',
-      `Importer Administration pre-approved ${payload.side} email ${newUser.email} (${defaultCountry}).`,
+      request.uid,
+      request.email,
+      'GOOGLE_ACCOUNT_APPROVED',
+      `Approved ${request.email} as ${assignment.role} (${ROLE_NAMES[assignment.team_role]})${
+        assignment.supplier_id ? ` for ${supplierName(assignment.supplier_id)}` : ''
+      }.`,
+      assignment.supplier_id || '',
     );
-    notify(`Pre-approved ${newUser.email}. User can now set their own password on login.`);
+    notify(`Approved profile for ${request.email}.`);
     return { ok: true };
   };
 
-  const handleReviewAccountApproval = (
-    userId: string,
-    decision: 'approved' | 'rejected',
-    teamRole?: UserProfile['team_role'],
-    supplierId?: string | null,
-  ): { ok: true } | { ok: false; error: string } => {
-    if (!canApproveLoginEmails(activeProfile)) {
-      return { ok: false, error: 'Only Importer Administration holds login email approval authority.' };
-    }
-    const target = profiles.find((p) => p.id === userId);
-    if (!target) {
-      return { ok: false, error: 'Requested account not found.' };
-    }
-    const targetSide: 'importer' | 'supplier' = target.role === 'supplier' ? 'supplier' : 'importer';
-    if (decision === 'approved') {
-      const check = validateUserSeatLimit(profiles, targetSide, target.email || '', target.id);
-      if (!check.ok) return check;
-    }
-    const now = new Date().toISOString();
-    const nextTeamRole = teamRole || target.team_role;
-    setProfiles((prev) =>
-      prev.map((p) =>
-        p.id === userId
-          ? {
-              ...p,
-              approval_status: decision,
-              team_role: nextTeamRole,
-              role: targetSide === 'supplier' ? 'supplier' : nextTeamRole === 'admin' ? 'importer' : 'employee',
-              supplier_id: targetSide === 'supplier' ? (supplierId ?? p.supplier_id) : null,
-              updated_at: now,
-            }
-          : p,
-      ),
+  const handleDeclineAccessRequest = async (uid: string, reviewNote: string) => {
+    if (!activeProfile || !canApproveLoginEmails(activeProfile)) return;
+    const target = accessRequests.find((r) => r.uid === uid);
+    await declineAccessRequestInFirestore(activeProfile.name, uid, reviewNote);
+    logActivity(
+      'Team',
+      uid,
+      target?.email || uid,
+      'GOOGLE_ACCOUNT_DECLINED',
+      `Declined access request for ${target?.email || uid}: ${reviewNote}`,
+      '',
     );
+    notify(`Declined access request for ${target?.email || uid}.`);
+  };
+
+  const handleRemoveUser = async (userId: string) => {
+    if (!activeProfile || userId === activeProfile.id) return;
+    const target = profiles.find((p) => p.id === userId);
+    if (!target) return;
+    await deleteProfileInFirestore(userId);
     logActivity(
       'Team',
       userId,
       target.email || target.name,
-      decision === 'approved' ? 'LOGIN_EMAIL_APPROVED' : 'LOGIN_EMAIL_DECLINED',
-      `Importer Administration ${decision === 'approved' ? 'approved' : 'declined'} login email ${target.email || target.name}.`,
+      'USER_REMOVED',
+      `Removed approved seat for ${target.email || target.name}.`,
+      target.supplier_id || '',
     );
-    notify(
-      decision === 'approved'
-        ? `Approved login email access for ${target.email || target.name}.`
-        : `Declined login email request for ${target.email || target.name}.`,
-    );
-    return { ok: true };
-  };
-
-  const handleRemoveUser = (userId: string) => {
-    const target = profiles.find((p) => p.id === userId);
-    if (!target || userId === signedInUserId) return;
-    setProfiles((prev) => prev.filter((p) => p.id !== userId));
-    logActivity('Team', userId, target.email || target.name, 'USER_REMOVED', `Removed user seat for ${target.email || target.name}.`);
     notify(`Removed user ${target.name}.`);
   };
 
-  const handleUpdateUserRole = (userId: string, nextRole: UserProfile['team_role']) => {
+  const handleUpdateUserAssignment = async (
+    userId: string,
+    patch: { role: BaseRole; team_role: TeamRole; supplier_id: string | null },
+  ) => {
     const target = profiles.find((p) => p.id === userId);
     if (!target) return;
-    setProfiles((prev) =>
-      prev.map((p) =>
-        p.id === userId
-          ? {
-              ...p,
-              role: p.role === 'supplier' ? 'supplier' : nextRole === 'admin' ? 'importer' : 'employee',
-              team_role: nextRole,
-              updated_at: new Date().toISOString(),
-            }
-          : p,
-      ),
-    );
+    await updateProfileInFirestore(userId, patch);
     logActivity(
       'Team',
       userId,
       target.email || target.name,
       'USER_ROLE_UPDATED',
-      `Updated role for ${target.name} to ${ROLE_NAMES[nextRole]}.`,
+      `Updated ${target.name} to ${patch.role} (${ROLE_NAMES[patch.team_role]})${
+        patch.supplier_id ? ` · ${supplierName(patch.supplier_id)}` : ''
+      }.`,
+      patch.supplier_id || '',
     );
-    notify(`Updated role for ${target.name} to ${ROLE_NAMES[nextRole]}.`);
+    notify(`Updated assignment for ${target.name}.`);
   };
 
-  const signInAsUser = (userId: string) => {
-    const target = profiles.find((p) => p.id === userId);
-    if (!target) return;
-    if (target.approval_status === 'pending_approval') {
-      setLoginError(`"${target.name}" (${target.email}) is awaiting login email approval from Importer Administration.`);
-      return;
-    }
-    if (target.approval_status === 'rejected') {
-      setLoginError(`"${target.name}" (${target.email}) was declined by Importer Administration.`);
-      return;
-    }
-    if (target.password_set === false) {
-      setSignupEmail(target.email || '');
-      setSignupName(target.name);
-      setAuthTab('signup');
-      setLoginError(`"${target.name}" was pre-approved by Importer Administration and must create their own password first.`);
-      return;
-    }
-    setSignedInUserId(userId);
-    setActiveRFQ(null);
-    setActivePOId(null);
-    setActiveShipmentId(null);
-    setPage('Dashboard');
-    notify(`Signed in as ${target.name} (${ROLE_NAMES[target.team_role]})`);
-  };
+  // =========================================================================
+  // PURCHASING WORKFLOW HANDLERS (PERSISTED TO FIRESTORE)
+  // =========================================================================
 
-  const handleLogout = async () => {
-    if (loginMode === 'supabase') {
-      await getSupabaseClient().auth.signOut().catch(() => {});
-    }
-    setSignedInUserId(null);
-    setActiveRFQ(null);
-    setActivePOId(null);
-    setActiveShipmentId(null);
-    setPage('Dashboard');
-    setLoginPassword('');
-  };
-
-  // Handlers
   const handleBulkImportProducts = (items: Omit<CatalogueProduct, 'id' | 'created_at' | 'updated_at'>[]) => {
     const now = new Date().toISOString();
+    const existingBySku = new Map(products.map((p) => [p.internal_sku.toLowerCase(), p]));
     const newHist: PriceHistoryEntry[] = [];
-    setProducts((prev) => {
-      const map = new Map(prev.map((p) => [p.internal_sku.toLowerCase(), p]));
+
+    runAsync(async () => {
       for (const item of items) {
         const key = item.internal_sku.toLowerCase();
-        const existing = map.get(key);
+        const existing = existingBySku.get(key);
         const id = existing?.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        map.set(key, {
+        const fullProd: CatalogueProduct = {
           ...item,
           id,
           created_at: existing?.created_at || now,
           updated_at: now,
-        });
+        };
+        await saveProductInFirestore(fullProd, Boolean(existing));
         if (Number(item.last_unit_price) > 0) {
           newHist.push({
             id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -719,36 +838,47 @@ export default function App() {
           });
         }
       }
-      return [...map.values()];
+      if (newHist.length) {
+        await createPriceHistoryBatch(newHist);
+      }
+      logActivity('Catalogue', 'MASTER', 'CATALOGUE', 'BULK_CSV_IMPORT', `Imported/updated ${items.length} products via CSV.`, '');
+      notify(`Saved ${items.length} catalogue products to Firestore.`);
     });
-    if (newHist.length) setPriceHistory((prev) => [...newHist, ...prev]);
-    logActivity('Catalogue', 'MASTER', 'CATALOGUE', 'BULK_CSV_IMPORT', `Imported/updated ${items.length} products via CSV.`);
-    notify(`Imported ${items.length} catalogue products.`);
   };
 
   const handleAddSingleProduct = (item: Omit<CatalogueProduct, 'id' | 'created_at' | 'updated_at'>) => {
     const now = new Date().toISOString();
     const id = `prod-${Date.now()}`;
-    setProducts((prev) => [{ ...item, id, created_at: now, updated_at: now }, ...prev]);
-    if (Number(item.last_unit_price) > 0) {
-      setPriceHistory((prev) => [
-        {
-          id: `ph-${Date.now()}`,
-          product_id: id,
-          internal_sku: item.internal_sku,
-          supplier_sku: item.supplier_sku,
-          supplier_id: item.supplier_id,
-          currency: item.default_currency,
-          unit_price: item.last_unit_price,
-          source_type: 'Catalogue',
-          source_ref: 'Manual Entry',
-          recorded_at: now,
-        },
-        ...prev,
-      ]);
-    }
-    logActivity('Catalogue', id, item.internal_sku, 'PRODUCT_CREATED', `Added ${item.internal_sku} (${item.name}) to Master Catalogue.`);
-    notify(`Added ${item.internal_sku} to Master Catalogue.`);
+    const fullProd: CatalogueProduct = { ...item, id, created_at: now, updated_at: now };
+
+    runAsync(async () => {
+      await saveProductInFirestore(fullProd, false);
+      if (Number(item.last_unit_price) > 0) {
+        await createPriceHistoryBatch([
+          {
+            id: `ph-${Date.now()}`,
+            product_id: id,
+            internal_sku: item.internal_sku,
+            supplier_sku: item.supplier_sku,
+            supplier_id: item.supplier_id,
+            currency: item.default_currency,
+            unit_price: item.last_unit_price,
+            source_type: 'Catalogue',
+            source_ref: 'Manual Entry',
+            recorded_at: now,
+          },
+        ]);
+      }
+      logActivity(
+        'Catalogue',
+        id,
+        item.internal_sku,
+        'PRODUCT_CREATED',
+        `Added ${item.internal_sku} (${item.name}) to Master Catalogue.`,
+        item.supplier_id || '',
+      );
+      notify(`Saved ${item.internal_sku} to Master Catalogue.`);
+    });
   };
 
   const handleSaveRFQ = (data: {
@@ -770,68 +900,88 @@ export default function App() {
     const amountStr = formatPlainScaled(totalCents, 2);
 
     if (data.id) {
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === data.id
-            ? {
-                ...r,
-                reference: data.reference,
-                title: data.title,
-                currency: data.currency,
-                due: data.due,
-                details: data.details,
-                status: data.status,
-                amount: amountStr,
-                updated_at: now,
-                rfq_lines: data.lines,
-              }
-            : r,
-        ),
-      );
-      if (!isStaff) {
-        setAlerts((prev) => [
-          {
+      const existingRfq = records.find((r) => r.id === data.id);
+      const mergedLines = !isStaff
+        ? data.lines.map((l) => {
+            const orig = existingRfq?.rfq_lines?.find((o) => o.id === l.id);
+            return orig?.target !== undefined ? { ...l, target: orig.target } : l;
+          })
+        : data.lines;
+
+      const patch = isStaff
+        ? {
+            reference: data.reference,
+            title: data.title,
+            currency: data.currency,
+            due: data.due,
+            details: data.details,
+            status: data.status,
+            amount: amountStr,
+            updated_at: now,
+            rfq_lines: mergedLines,
+          }
+        : {
+            status: data.status,
+            amount: amountStr,
+            updated_at: now,
+            rfq_lines: mergedLines,
+          };
+
+      runAsync(async () => {
+        await updateRecordInFirestore(data.id!, patch);
+        if (!isStaff && activeProfile) {
+          await createAlertInFirestore({
             id: `al-${Date.now()}`,
             record_id: data.id!,
-            user_id: 'usr-admin-1',
-            body: `${activeProfile?.name} submitted unit price quotation on ${data.reference}`,
+            supplier_id: data.supplier_id,
+            user_id: activeProfile.id,
+            body: `${activeProfile.name} submitted unit price quotation on ${data.reference}`,
             seen: false,
             created_at: now,
-          },
-          ...prev,
-        ]);
-      }
-      logActivity(
-        'RFQ',
-        data.id,
-        data.reference,
-        isStaff ? 'RFQ_UPDATED' : 'SUPPLIER_QUOTED',
-        isStaff ? `Updated ${data.reference} (${data.lines.length} lines).` : `Supplier submitted quotation on ${data.reference}.`,
-      );
-      notify(`Saved ${data.reference}.`);
+          });
+        }
+        logActivity(
+          'RFQ',
+          data.id!,
+          data.reference,
+          isStaff ? 'RFQ_UPDATED' : 'SUPPLIER_QUOTED',
+          isStaff
+            ? `Updated ${data.reference} (${data.lines.length} lines).`
+            : `Supplier submitted quotation on ${data.reference}.`,
+          data.supplier_id,
+        );
+        notify(`Saved ${data.reference}.`);
+      });
     } else {
       const id = `rec-rfq-${Date.now()}`;
-      setRecords((prev) => [
-        {
+      const newRec: SFRecord = {
+        id,
+        kind: 'RFQ',
+        reference: data.reference,
+        title: data.title,
+        supplier_id: data.supplier_id,
+        status: 'Open',
+        currency: data.currency,
+        progress: 25,
+        amount: amountStr,
+        due: data.due,
+        details: data.details,
+        created_at: now,
+        updated_at: now,
+        rfq_lines: data.lines,
+      };
+      runAsync(async () => {
+        await createRecordInFirestore(newRec);
+        logActivity(
+          'RFQ',
           id,
-          kind: 'RFQ',
-          reference: data.reference,
-          title: data.title,
-          supplier_id: data.supplier_id,
-          status: 'Open',
-          currency: data.currency,
-          progress: 25,
-          amount: amountStr,
-          due: data.due,
-          details: data.details,
-          created_at: now,
-          updated_at: now,
-          rfq_lines: data.lines,
-        },
-        ...prev,
-      ]);
-      logActivity('RFQ', id, data.reference, 'RFQ_CREATED', `Created ${data.reference} with ${data.lines.length} product line(s).`);
-      notify(`Created ${data.reference}.`);
+          data.reference,
+          'RFQ_CREATED',
+          `Created ${data.reference} with ${data.lines.length} product line(s).`,
+          data.supplier_id,
+        );
+        notify(`Created ${data.reference}.`);
+      });
     }
     setActiveRFQ(null);
   };
@@ -845,52 +995,52 @@ export default function App() {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const targetRfq = records.find((r) => r.id === rfqId);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === rfqId
-          ? {
-              ...r,
-              updated_at: now,
-              rfq_lines: (r.rfq_lines || []).map((l) =>
-                lineIds.includes(l.id)
-                  ? {
-                      ...l,
-                      approval_status: decision,
-                      approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
-                      approved_by: activeProfile.name,
-                      approved_at: now,
-                      negotiation_note:
-                        decision === 'Negotiate'
-                          ? negotiationNote?.trim() || l.negotiation_note || 'Counter-offer requested by importer'
-                          : l.negotiation_note,
-                    }
-                  : l,
-              ),
-            }
-          : r,
-      ),
+    if (!targetRfq) return;
+
+    const updatedLines = (targetRfq.rfq_lines || []).map((l) =>
+      lineIds.includes(l.id)
+        ? {
+            ...l,
+            approval_status: decision,
+            approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
+            approved_by: activeProfile.name,
+            approved_at: now,
+            negotiation_note:
+              decision === 'Negotiate'
+                ? negotiationNote?.trim() || l.negotiation_note || 'Counter-offer requested by importer'
+                : l.negotiation_note,
+          }
+        : l,
     );
-    if (decision === 'Negotiate') {
-      setAlerts((prev) => [
-        {
+
+    runAsync(async () => {
+      await updateRecordInFirestore(rfqId, {
+        rfq_lines: updatedLines,
+        updated_at: now,
+      });
+      if (decision === 'Negotiate') {
+        await createAlertInFirestore({
           id: `al-neg-${Date.now()}`,
           record_id: rfqId,
-          user_id: 'usr-sup-a',
-          body: `${targetRfq?.reference || 'RFQ'}: Importer marked ${lineIds.length} line(s) for Negotiation${negotiationNote ? ` (${negotiationNote})` : ''}`,
+          supplier_id: targetRfq.supplier_id,
+          user_id: activeProfile.id,
+          body: `${targetRfq.reference}: Importer marked ${lineIds.length} line(s) for Negotiation${
+            negotiationNote ? ` (${negotiationNote})` : ''
+          }`,
           seen: false,
           created_at: now,
-        },
-        ...prev,
-      ]);
-    }
-    logActivity(
-      'RFQ',
-      rfqId,
-      targetRfq?.reference || rfqId,
-      `RFQ_LINES_${decision.toUpperCase()}`,
-      `${decision} ${lineIds.length} product line(s) on ${targetRfq?.reference || rfqId}.`,
-    );
-    notify(`${decision} ${lineIds.length} RFQ line(s).`);
+        });
+      }
+      logActivity(
+        'RFQ',
+        rfqId,
+        targetRfq.reference,
+        `RFQ_LINES_${decision.toUpperCase()}`,
+        `${decision} ${lineIds.length} product line(s) on ${targetRfq.reference}.`,
+        targetRfq.supplier_id,
+      );
+      notify(`${decision} ${lineIds.length} RFQ line(s).`);
+    });
   };
 
   const handleCreateConsolidatedPO = (payload: {
@@ -910,37 +1060,29 @@ export default function App() {
     const usedRfqLineIds = new Set(poLines.map((l) => l.source_rfq_line_id).filter(Boolean));
     const sourceRefs = [...new Set(poLines.map((l) => l.source_rfq_ref).filter(Boolean))];
 
-    setRecords((prev) => [
-      {
-        id: poId,
-        kind: 'PO',
-        reference: payload.reference,
-        title: payload.title,
-        supplier_id: payload.supplier_id,
-        status: 'Draft',
-        currency: payload.currency,
-        progress: 10,
-        amount: formatPlainScaled(summary.totalAmountCents, 2),
-        incoterms: payload.incoterms,
-        pol: payload.pol,
-        pod: payload.pod,
-        sf21_source: 'rfq-multi',
-        details: `Consolidated from ${sourceRefs.join(', ') || 'approved RFQs'}.`,
-        created_at: now,
-        updated_at: now,
-        po_lines: poLines,
-      },
-      ...prev.map((r) =>
-        r.kind === 'RFQ'
-          ? {
-              ...r,
-              rfq_lines: (r.rfq_lines || []).map((l) =>
-                usedRfqLineIds.has(l.id) ? { ...l, consolidated_po_id: poId } : l,
-              ),
-            }
-          : r,
-      ),
-    ]);
+    const newPO: SFRecord = {
+      id: poId,
+      kind: 'PO',
+      reference: payload.reference,
+      title: payload.title,
+      supplier_id: payload.supplier_id,
+      status: 'Draft',
+      currency: payload.currency,
+      progress: 10,
+      amount: formatPlainScaled(summary.totalAmountCents, 2),
+      incoterms: payload.incoterms,
+      pol: payload.pol,
+      pod: payload.pod,
+      sf21_source: 'rfq-multi',
+      details: `Consolidated from ${sourceRefs.join(', ') || 'approved RFQs'}.`,
+      created_at: now,
+      updated_at: now,
+      po_lines: poLines,
+    };
+
+    const touchedRfqs = records.filter(
+      (r) => r.kind === 'RFQ' && (r.rfq_lines || []).some((l) => usedRfqLineIds.has(l.id)),
+    );
 
     const newPrices: PriceHistoryEntry[] = poLines.map((l, i) => ({
       id: `ph-po-${Date.now()}-${i}`,
@@ -954,77 +1096,81 @@ export default function App() {
       source_ref: payload.reference,
       recorded_at: now,
     }));
-    setPriceHistory((prev) => [...newPrices, ...prev]);
 
-    logActivity(
-      'PO',
-      poId,
-      payload.reference,
-      'MULTI_RFQ_CONSOLIDATED',
-      `Created ${payload.reference} (${poLines.length} lines from ${sourceRefs.join(', ')}) totaling ${moneyText(summary.totalAmountCents, payload.currency)}.`,
-    );
-    setShowConsolidator(false);
-    setActivePOId(poId);
-    notify(`Created ${payload.reference} from ${sourceRefs.length} RFQ(s).`);
+    runAsync(async () => {
+      await createRecordInFirestore(newPO);
+      for (const rfq of touchedRfqs) {
+        const nextLines = (rfq.rfq_lines || []).map((l) =>
+          usedRfqLineIds.has(l.id) ? { ...l, consolidated_po_id: poId } : l,
+        );
+        await updateRecordInFirestore(rfq.id, { rfq_lines: nextLines, updated_at: now });
+      }
+      await createPriceHistoryBatch(newPrices);
+      logActivity(
+        'PO',
+        poId,
+        payload.reference,
+        'MULTI_RFQ_CONSOLIDATED',
+        `Created ${payload.reference} (${poLines.length} lines from ${sourceRefs.join(', ')}) totaling ${moneyText(
+          summary.totalAmountCents,
+          payload.currency,
+        )}.`,
+        payload.supplier_id,
+      );
+      setShowConsolidator(false);
+      setActivePOId(poId);
+      notify(`Created ${payload.reference} from ${sourceRefs.length} RFQ(s).`);
+    });
   };
 
   const handleUpdatePOLines = (poId: string, updatedLines: POLine[], summaryDesc: string) => {
     const now = new Date().toISOString();
     const summary = summarizePOLines(updatedLines);
     const po = records.find((r) => r.id === poId);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === poId
-          ? {
-              ...r,
-              amount: formatPlainScaled(summary.totalAmountCents, 2),
-              updated_at: now,
-              po_lines: updatedLines,
-            }
-          : r,
-      ),
-    );
-    logActivity('PO', poId, po?.reference || poId, 'PO_LINES_UPDATED', summaryDesc);
+    runAsync(async () => {
+      await updateRecordInFirestore(poId, {
+        amount: formatPlainScaled(summary.totalAmountCents, 2),
+        updated_at: now,
+        po_lines: updatedLines,
+      });
+      logActivity('PO', poId, po?.reference || poId, 'PO_LINES_UPDATED', summaryDesc, po?.supplier_id);
+    });
   };
 
   const handleConfirmPOLines = (poId: string, lineIds: string[], party: 'supplier' | 'importer', confirmed: boolean) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const po = records.find((r) => r.id === poId);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === poId
-          ? {
-              ...r,
-              updated_at: now,
-              po_lines: (r.po_lines || []).map((l) => {
-                if (!lineIds.includes(l.id)) return l;
-                return party === 'supplier'
-                  ? {
-                      ...l,
-                      supplier_confirmed: confirmed,
-                      supplier_confirmed_by: confirmed ? activeProfile.name : undefined,
-                      supplier_confirmed_at: confirmed ? now : undefined,
-                    }
-                  : {
-                      ...l,
-                      importer_confirmed: confirmed,
-                      importer_confirmed_by: confirmed ? activeProfile.name : undefined,
-                      importer_confirmed_at: confirmed ? now : undefined,
-                    };
-              }),
-            }
-          : r,
-      ),
-    );
-    logActivity(
-      'PO',
-      poId,
-      po?.reference || poId,
-      `${party.toUpperCase()}_LINE_CONFIRM`,
-      `${confirmed ? 'Confirmed' : 'Unconfirmed'} ${lineIds.length} ${party} line(s) on ${po?.reference || poId}.`,
-    );
-    notify(`${confirmed ? 'Confirmed' : 'Updated'} ${lineIds.length} line(s).`);
+    if (!po) return;
+    const nextLines = (po.po_lines || []).map((l) => {
+      if (!lineIds.includes(l.id)) return l;
+      return party === 'supplier'
+        ? {
+            ...l,
+            supplier_confirmed: confirmed,
+            supplier_confirmed_by: confirmed ? activeProfile.name : undefined,
+            supplier_confirmed_at: confirmed ? now : undefined,
+          }
+        : {
+            ...l,
+            importer_confirmed: confirmed,
+            importer_confirmed_by: confirmed ? activeProfile.name : undefined,
+            importer_confirmed_at: confirmed ? now : undefined,
+          };
+    });
+
+    runAsync(async () => {
+      await updateRecordInFirestore(poId, { po_lines: nextLines, updated_at: now });
+      logActivity(
+        'PO',
+        poId,
+        po.reference,
+        `${party.toUpperCase()}_LINE_CONFIRM`,
+        `${confirmed ? 'Confirmed' : 'Unconfirmed'} ${lineIds.length} ${party} line(s) on ${po.reference}.`,
+        po.supplier_id,
+      );
+      notify(`${confirmed ? 'Confirmed' : 'Updated'} ${lineIds.length} line(s).`);
+    });
   };
 
   const handleAddAllocation = (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => {
@@ -1032,30 +1178,44 @@ export default function App() {
     const now = new Date().toISOString();
     const id = `alloc-${Date.now()}`;
     const shp = records.find((r) => r.id === alloc.shipment_id);
-    setAllocations((prev) => [
-      ...prev,
-      { ...alloc, id, created_by: activeProfile.name, created_at: now },
-    ]);
-    logActivity(
-      'Shipment',
-      alloc.shipment_id,
-      shp?.reference || alloc.shipment_id,
-      alloc.freight_mode === 'Air Freight' ? 'AIR_FREIGHT_ALLOCATED' : 'CONTAINER_ALLOCATED',
-      `Allocated ${alloc.allocated_qty} units (${alloc.cartons} ctns, ${alloc.cbm} CBM, ${alloc.gross_kg} kg) to ${alloc.freight_mode || 'Container'}.`,
-    );
-    notify('Partial shipment freight allocation saved.');
+    const po = records.find((r) => r.id === alloc.po_id);
+    const supId = alloc.supplier_id || shp?.supplier_id || po?.supplier_id || activeProfile.supplier_id || '';
+    if (!supId) return;
+
+    runAsync(async () => {
+      await createAllocationInFirestore({
+        ...alloc,
+        id,
+        supplier_id: supId,
+        created_by: activeProfile.name,
+        created_at: now,
+      });
+      logActivity(
+        'Shipment',
+        alloc.shipment_id,
+        shp?.reference || alloc.shipment_id,
+        alloc.freight_mode === 'Air Freight' ? 'AIR_FREIGHT_ALLOCATED' : 'CONTAINER_ALLOCATED',
+        `Allocated ${alloc.allocated_qty} units (${alloc.cartons} ctns, ${alloc.cbm} CBM, ${alloc.gross_kg} kg) to ${
+          alloc.freight_mode || 'Container'
+        }.`,
+        supId,
+      );
+      notify('Partial shipment freight allocation saved.');
+    });
   };
 
   const handleAddContainer = (container: Omit<ContainerRecord, 'id'>) => {
     const id = `cnt-${Date.now()}`;
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === container.shipment_id
-          ? { ...r, containers: [...(r.containers || []), { ...container, id }] }
-          : r,
-      ),
-    );
-    notify(`Added container ${container.container_no}.`);
+    const shp = records.find((r) => r.id === container.shipment_id);
+    if (!shp) return;
+    const nextContainers = [...(shp.containers || []), { ...container, id }];
+    runAsync(async () => {
+      await updateRecordInFirestore(container.shipment_id, {
+        containers: nextContainers,
+        updated_at: new Date().toISOString(),
+      });
+      notify(`Added container ${container.container_no}.`);
+    });
   };
 
   const handleUpdateShipmentMeta = (
@@ -1076,37 +1236,41 @@ export default function App() {
   ) => {
     const now = new Date().toISOString();
     const shp = records.find((r) => r.id === shipmentId);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === shipmentId
-          ? {
-              ...r,
-              freight_mode: patch.freight_mode,
-              vessel: patch.vessel,
-              vessel_imo: patch.vessel_imo || '',
-              vessel_mmsi: patch.vessel_mmsi || '',
-              carrier_name: patch.carrier_name,
-              tracking_number: patch.tracking_number,
-              flight_number: patch.flight_number,
-              pol: patch.pol,
-              pod: patch.pod,
-              eta: patch.eta,
-              status: patch.status,
-              updated_at: now,
-            }
-          : r,
-      ),
-    );
-    logActivity(
-      'Shipment',
-      shipmentId,
-      shp?.reference || shipmentId,
-      patch.freight_mode === 'Air Freight' ? 'AIR_TRACKING_UPDATED' : 'VESSEL_ETA_UPDATED',
-      patch.freight_mode === 'Air Freight'
-        ? `Updated Air Freight ${shp?.reference}: Carrier ${patch.carrier_name || 'TBD'}, Tracking/AWB ${patch.tracking_number || 'TBD'}, Flight ${patch.flight_number || '—'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`
-        : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`,
-    );
-    notify(patch.freight_mode === 'Air Freight' ? 'Updated Air Freight carrier & tracking details.' : 'Updated Sea Container vessel, IMO/MMSI & ETA.');
+    runAsync(async () => {
+      await updateRecordInFirestore(shipmentId, {
+        freight_mode: patch.freight_mode,
+        vessel: patch.vessel,
+        vessel_imo: patch.vessel_imo || '',
+        vessel_mmsi: patch.vessel_mmsi || '',
+        carrier_name: patch.carrier_name,
+        tracking_number: patch.tracking_number,
+        flight_number: patch.flight_number,
+        pol: patch.pol,
+        pod: patch.pod,
+        eta: patch.eta,
+        status: patch.status,
+        updated_at: now,
+      });
+      logActivity(
+        'Shipment',
+        shipmentId,
+        shp?.reference || shipmentId,
+        patch.freight_mode === 'Air Freight' ? 'AIR_TRACKING_UPDATED' : 'VESSEL_ETA_UPDATED',
+        patch.freight_mode === 'Air Freight'
+          ? `Updated Air Freight ${shp?.reference}: Carrier ${patch.carrier_name || 'TBD'}, Tracking/AWB ${
+              patch.tracking_number || 'TBD'
+            }, Flight ${patch.flight_number || '—'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`
+          : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${
+              patch.status
+            }.`,
+        shp?.supplier_id,
+      );
+      notify(
+        patch.freight_mode === 'Air Freight'
+          ? 'Updated Air Freight carrier & tracking details.'
+          : 'Updated Sea Container vessel, IMO/MMSI & ETA.',
+      );
+    });
   };
 
   const handleConsolidatePOItemsToFreight = (payload: FreightConsolidationPayload) => {
@@ -1114,7 +1278,6 @@ export default function App() {
     const now = new Date().toISOString();
     const isAir = payload.freight_mode === 'Air Freight';
 
-    // Compute exact cargo totals using PO line specs + quantities
     const allPOLinesMap = new Map<string, POLine>();
     for (const r of records) {
       if (r.kind === 'PO') {
@@ -1133,6 +1296,7 @@ export default function App() {
     let targetShipmentId = payload.existing_shipment_id || '';
     let targetContainerId: string | null = payload.existing_container_id || null;
     let targetRef = '';
+    let newShipmentRecord: SFRecord | null = null;
 
     if (payload.target_mode === 'new' && payload.new_shipment) {
       targetShipmentId = `rec-shp-${Date.now()}`;
@@ -1154,7 +1318,7 @@ export default function App() {
         : [];
 
       const firstPoId = payload.items[0]?.po_id || null;
-      const newShipmentRecord: SFRecord = {
+      newShipmentRecord = {
         id: targetShipmentId,
         kind: 'Shipment',
         reference: targetRef,
@@ -1180,16 +1344,16 @@ export default function App() {
         created_at: now,
         updated_at: now,
       };
-      setRecords((prev) => [newShipmentRecord, ...prev]);
     } else {
       const existing = records.find((r) => r.id === targetShipmentId);
       targetRef = existing?.reference || targetShipmentId;
       if (isAir) targetContainerId = null;
     }
 
-    const createdAllocs: ShipmentAllocation[] = payload.items.map((item, idx) => ({
+    const createdAllocs: Array<ShipmentAllocation & { supplier_id: string }> = payload.items.map((item, idx) => ({
       id: `alloc-${Date.now()}-${idx}`,
       shipment_id: targetShipmentId,
+      supplier_id: payload.supplier_id,
       freight_mode: payload.freight_mode,
       container_id: isAir ? null : targetContainerId,
       po_id: item.po_id,
@@ -1203,23 +1367,26 @@ export default function App() {
       created_at: now,
     }));
 
-    setAllocations((prev) => [...prev, ...createdAllocs]);
-
-    logActivity(
-      'Shipment',
-      targetShipmentId,
-      targetRef,
-      isAir ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT' : 'PO_CONSOLIDATED_TO_CONTAINER',
-      `Moved ${payload.items.length} PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''}).`,
-    );
-
-    setFreightConsolidatorConfig(null);
-    setActivePOId(null);
-    setPage('Shipments');
-    setActiveShipmentId(targetShipmentId);
-    notify(
-      `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`,
-    );
+    runAsync(async () => {
+      await consolidateFreightBatchInFirestore(newShipmentRecord, createdAllocs);
+      logActivity(
+        'Shipment',
+        targetShipmentId,
+        targetRef,
+        isAir ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT' : 'PO_CONSOLIDATED_TO_CONTAINER',
+        `Moved ${payload.items.length} PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
+          isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
+        }).`,
+        payload.supplier_id,
+      );
+      setFreightConsolidatorConfig(null);
+      setActivePOId(null);
+      setPage('Shipments');
+      setActiveShipmentId(targetShipmentId);
+      notify(
+        `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`,
+      );
+    });
   };
 
   const registerDraftBLForShipment = async (shipment: SFRecord) => {
@@ -1237,43 +1404,44 @@ export default function App() {
       purchaseOrders: supplierPOs,
     });
     const now = new Date().toISOString();
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === shipment.id
-          ? { ...r, draft_bl_number: result.blNumber, draft_bl_generated_at: now }
-          : r,
-      ),
-    );
-    setCustomDocs((prev) => {
-      const filtered = prev.filter(
-        (d) => !(d.record_id === shipment.id && d.doc_category === 'Draft Bill of Lading' && d.auto_generated),
-      );
-      return [
-        {
-          id: `doc-bl-${Date.now()}`,
-          record_id: shipment.id,
-          supplier_id: shipment.supplier_id,
-          doc_category: 'Draft Bill of Lading',
-          doc_title: `${result.blNumber} (Both-Party Confirmed)`,
-          filename: result.filename,
-          mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          size_bytes: result.bytes.byteLength,
-          data_url: result.dataUrl,
-          uploaded_by: activeProfile.name,
-          uploaded_role: ROLE_NAMES[activeProfile.team_role],
-          uploaded_at: now,
-          review_status: 'Approved',
-          auto_generated: true,
-        },
-        ...filtered,
-      ];
+
+    await updateRecordInFirestore(shipment.id, {
+      draft_bl_number: result.blNumber,
+      draft_bl_generated_at: now,
+      updated_at: now,
     });
+
+    const oldAutoDocs = customDocs.filter(
+      (d) => d.record_id === shipment.id && d.doc_category === 'Draft Bill of Lading' && d.auto_generated,
+    );
+    for (const oldDoc of oldAutoDocs) {
+      await deleteCustomDocInFirestore(oldDoc.id);
+    }
+
+    await createCustomDocInFirestore({
+      id: `doc-bl-${Date.now()}`,
+      record_id: shipment.id,
+      supplier_id: shipment.supplier_id,
+      doc_category: 'Draft Bill of Lading',
+      doc_title: `${result.blNumber} (Both-Party Confirmed)`,
+      filename: result.filename,
+      mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      size_bytes: result.bytes.byteLength,
+      data_url: result.dataUrl,
+      uploaded_by: activeProfile.name,
+      uploaded_role: ROLE_NAMES[activeProfile.team_role],
+      uploaded_at: now,
+      review_status: 'Approved',
+      auto_generated: true,
+    });
+
     logActivity(
       'Document',
       shipment.id,
       shipment.reference,
       'DRAFT_EXCEL_BL_GENERATED',
       `Auto-generated Draft Excel Bill of Lading (${result.filename}) after both-party container confirmation.`,
+      shipment.supplier_id,
     );
     return result;
   };
@@ -1285,131 +1453,134 @@ export default function App() {
   ) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
-    let updatedTarget: SFRecord | null = null;
-    setRecords((prev) =>
-      prev.map((r) => {
-        if (r.id !== shipmentId) return r;
-        const next: SFRecord =
-          party === 'importer'
-            ? {
-                ...r,
-                importer_confirmed: confirmed,
-                importer_confirmed_by: confirmed ? activeProfile.name : undefined,
-                importer_confirmed_at: confirmed ? now : undefined,
-                updated_at: now,
-              }
-            : {
-                ...r,
-                supplier_confirmed: confirmed,
-                supplier_confirmed_by: confirmed ? activeProfile.name : undefined,
-                supplier_confirmed_at: confirmed ? now : undefined,
-                updated_at: now,
-              };
-        updatedTarget = next;
-        return next;
-      }),
-    );
+    const existingShp = records.find((r) => r.id === shipmentId);
+    if (!existingShp) return;
 
-    const shp = updatedTarget || records.find((r) => r.id === shipmentId);
-    if (shp) {
+    const patch =
+      party === 'importer'
+        ? {
+            importer_confirmed: confirmed,
+            importer_confirmed_by: confirmed ? activeProfile.name : '',
+            importer_confirmed_at: confirmed ? now : '',
+            updated_at: now,
+          }
+        : {
+            supplier_confirmed: confirmed,
+            supplier_confirmed_by: confirmed ? activeProfile.name : '',
+            supplier_confirmed_at: confirmed ? now : '',
+            updated_at: now,
+          };
+
+    const nextShp: SFRecord = { ...existingShp, ...patch };
+
+    runAsync(async () => {
+      await updateRecordInFirestore(shipmentId, patch);
       logActivity(
         'Shipment',
         shipmentId,
-        shp.reference,
+        existingShp.reference,
         `${party.toUpperCase()}_CONTAINER_CONFIRM`,
-        `${confirmed ? 'Confirmed' : 'Revoked'} ${party} container details on ${shp.reference}.`,
+        `${confirmed ? 'Confirmed' : 'Revoked'} ${party} container details on ${existingShp.reference}.`,
+        existingShp.supplier_id,
       );
-      if (shp.importer_confirmed && shp.supplier_confirmed) {
-        await registerDraftBLForShipment(shp);
-        setAlerts((prev) => [
-          {
-            id: `al-bl-${Date.now()}`,
-            record_id: shipmentId,
-            user_id: isStaff ? 'usr-sup-a' : 'usr-admin-1',
-            body: `Both parties confirmed ${shp.reference} — Draft Excel Bill of Lading (.xlsx) generated in Custom Docs`,
-            seen: false,
-            created_at: now,
-          },
-          ...prev,
-        ]);
-        notify(`Both parties confirmed ${shp.reference}. Draft Excel B/L generated in Custom Docs!`);
+      if (nextShp.importer_confirmed && nextShp.supplier_confirmed) {
+        await registerDraftBLForShipment(nextShp);
+        await createAlertInFirestore({
+          id: `al-bl-${Date.now()}`,
+          record_id: shipmentId,
+          supplier_id: existingShp.supplier_id,
+          user_id: activeProfile.id,
+          body: `Both parties confirmed ${existingShp.reference} — Draft Excel Bill of Lading (.xlsx) generated in Custom Docs`,
+          seen: false,
+          created_at: now,
+        });
+        notify(`Both parties confirmed ${existingShp.reference}. Draft Excel B/L generated in Custom Docs!`);
       } else {
         notify(`${party === 'importer' ? 'Importer' : 'Supplier'} container confirmation updated.`);
       }
-    }
+    });
   };
 
   const handleUploadCustomDoc = (
-    doc: Omit<CustomDocument, 'id' | 'uploaded_by' | 'uploaded_role' | 'uploaded_at' | 'review_status'>,
+    docInput: Omit<CustomDocument, 'id' | 'uploaded_by' | 'uploaded_role' | 'uploaded_at' | 'review_status'>,
   ) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
-    const rec = records.find((r) => r.id === doc.record_id);
+    const rec = records.find((r) => r.id === docInput.record_id);
     const entry: CustomDocument = {
-      ...doc,
+      ...docInput,
       id: `doc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
       uploaded_by: activeProfile.name,
       uploaded_role: ROLE_NAMES[activeProfile.team_role],
       uploaded_at: now,
       review_status: 'Uploaded',
     };
-    setCustomDocs((prev) => [entry, ...prev]);
-    setAlerts((prev) => [
-      {
+
+    runAsync(async () => {
+      await createCustomDocInFirestore(entry);
+      await createAlertInFirestore({
         id: `al-doc-${Date.now()}`,
-        record_id: doc.record_id,
-        user_id: isStaff ? 'usr-sup-a' : 'usr-admin-1',
-        body: `${activeProfile.name} uploaded ${doc.doc_category} (${doc.filename}) for ${rec?.reference || doc.record_id}`,
+        record_id: docInput.record_id,
+        supplier_id: docInput.supplier_id,
+        user_id: activeProfile.id,
+        body: `${activeProfile.name} uploaded ${docInput.doc_category} (${docInput.filename}) for ${
+          rec?.reference || docInput.record_id
+        }`,
         seen: false,
         created_at: now,
-      },
-      ...prev,
-    ]);
-    logActivity(
-      'Document',
-      doc.record_id,
-      rec?.reference || doc.record_id,
-      'CUSTOM_DOC_UPLOADED',
-      `Uploaded ${doc.doc_category} (${doc.filename}).`,
-    );
-    notify(`Uploaded ${doc.doc_category}.`);
+      });
+      logActivity(
+        'Document',
+        docInput.record_id,
+        rec?.reference || docInput.record_id,
+        'CUSTOM_DOC_UPLOADED',
+        `Uploaded ${docInput.doc_category} (${docInput.filename}).`,
+        docInput.supplier_id,
+      );
+      notify(`Uploaded ${docInput.doc_category}.`);
+    });
   };
 
   const handleReviewCustomDoc = (docId: string, status: CustomDocument['review_status'], notes?: string) => {
-    const doc = customDocs.find((d) => d.id === docId);
+    if (!activeProfile) return;
+    const targetDoc = customDocs.find((d) => d.id === docId);
     const cleanedNote = notes?.trim() || '';
-    setCustomDocs((prev) =>
-      prev.map((d) =>
-        d.id === docId
-          ? {
-              ...d,
-              review_status: status,
-              review_notes: status === 'Corrections Requested' ? cleanedNote : status === 'Approved' ? '' : d.review_notes,
-            }
-          : d,
-      ),
-    );
-    if (doc) {
-      const detailText =
-        status === 'Corrections Requested' && cleanedNote
-          ? `Requested correction on ${doc.filename}: ${cleanedNote}`
-          : `Marked ${doc.filename} as ${status}.`;
-      logActivity('Document', doc.record_id, doc.filename, 'CUSTOM_DOC_REVIEWED', detailText);
-      if (status === 'Corrections Requested' && cleanedNote) {
-        setAlerts((prev) => [
-          {
+    const nextNotes =
+      status === 'Corrections Requested'
+        ? cleanedNote
+        : status === 'Approved'
+        ? ''
+        : targetDoc?.review_notes || '';
+
+    runAsync(async () => {
+      await updateCustomDocReviewInFirestore(docId, status, nextNotes);
+      if (targetDoc) {
+        const detailText =
+          status === 'Corrections Requested' && cleanedNote
+            ? `Requested correction on ${targetDoc.filename}: ${cleanedNote}`
+            : `Marked ${targetDoc.filename} as ${status}.`;
+        logActivity(
+          'Document',
+          targetDoc.record_id,
+          targetDoc.filename,
+          'CUSTOM_DOC_REVIEWED',
+          detailText,
+          targetDoc.supplier_id,
+        );
+        if (status === 'Corrections Requested' && cleanedNote) {
+          await createAlertInFirestore({
             id: `al-docfix-${Date.now()}`,
-            record_id: doc.record_id,
-            user_id: 'usr-sup-a',
-            body: `Correction needed on ${doc.doc_category} (${doc.filename}): ${cleanedNote}`,
+            record_id: targetDoc.record_id,
+            supplier_id: targetDoc.supplier_id,
+            user_id: activeProfile.id,
+            body: `Correction needed on ${targetDoc.doc_category} (${targetDoc.filename}): ${cleanedNote}`,
             seen: false,
             created_at: new Date().toISOString(),
-          },
-          ...prev,
-        ]);
+          });
+        }
+        notify(detailText);
       }
-      notify(detailText);
-    }
+    });
   };
 
   const handleRaiseClaimTicket = (payload: {
@@ -1427,101 +1598,108 @@ export default function App() {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const id = `rec-clm-${Date.now()}`;
-    setRecords((prev) => [
-      {
-        id,
-        kind: 'Claim',
-        reference: payload.reference,
-        title: payload.title,
-        supplier_id: payload.supplier_id,
-        status: 'Open',
-        currency: payload.currency,
-        progress: 15,
-        amount: payload.amount,
-        sf21_purchase_order: payload.linked_record_id || null,
-        claim_category: payload.claim_category,
-        priority: payload.priority,
-        claim_attachments: payload.attachments,
-        details: payload.details,
-        created_at: now,
-        updated_at: now,
-      },
-      ...prev,
-    ]);
-    setAlerts((prev) => [
-      {
+    const newClaim: SFRecord = {
+      id,
+      kind: 'Claim',
+      reference: payload.reference,
+      title: payload.title,
+      supplier_id: payload.supplier_id,
+      status: 'Open',
+      currency: payload.currency,
+      progress: 15,
+      amount: payload.amount,
+      sf21_purchase_order: payload.linked_record_id || null,
+      claim_category: payload.claim_category,
+      priority: payload.priority,
+      claim_attachments: payload.attachments,
+      details: payload.details,
+      created_at: now,
+      updated_at: now,
+    };
+
+    runAsync(async () => {
+      await createRecordInFirestore(newClaim);
+      await createAlertInFirestore({
         id: `al-clm-${Date.now()}`,
         record_id: id,
-        user_id: isStaff ? 'usr-sup-a' : 'usr-admin-1',
+        supplier_id: payload.supplier_id,
+        user_id: activeProfile.id,
         body: `New Claim Ticket ${payload.reference} (${payload.priority}): ${payload.title}`,
         seen: false,
         created_at: now,
-      },
-      ...prev,
-    ]);
-    logActivity(
-      'Claim',
-      id,
-      payload.reference,
-      'CLAIM_TICKET_RAISED',
-      `Raised claim ticket ${payload.reference} (${payload.claim_category}) with ${payload.attachments.length} attachment(s).`,
-    );
-    notify(`Raised claim ticket ${payload.reference}.`);
+      });
+      logActivity(
+        'Claim',
+        id,
+        payload.reference,
+        'CLAIM_TICKET_RAISED',
+        `Raised claim ticket ${payload.reference} (${payload.claim_category}) with ${payload.attachments.length} attachment(s).`,
+        payload.supplier_id,
+      );
+      notify(`Raised claim ticket ${payload.reference}.`);
+    });
   };
 
   const handleSendClaimMessage = (claimId: string, body: string, attachments: MediaAttachment[]) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
-    setMessages((prev) => [
-      ...prev,
-      {
+    const supId = rec?.supplier_id || activeProfile.supplier_id || '';
+    if (!supId) return;
+
+    runAsync(async () => {
+      await createMessageInFirestore({
         id: `msg-${Date.now()}`,
         record_id: claimId,
+        supplier_id: supId,
         author_id: activeProfile.id,
         author_name: activeProfile.name,
         body,
         attachments,
         created_at: now,
-      },
-    ]);
-    setAlerts((prev) => [
-      {
+      });
+      await createAlertInFirestore({
         id: `al-clm-msg-${Date.now()}`,
         record_id: claimId,
-        user_id: isStaff ? 'usr-sup-a' : 'usr-admin-1',
+        supplier_id: supId,
+        user_id: activeProfile.id,
         body: `Claim ${rec?.reference || ''} reply from ${activeProfile.name}: "${body.slice(0, 50)}"`,
         seen: false,
         created_at: now,
-      },
-      ...prev,
-    ]);
-    logActivity(
-      'Claim',
-      claimId,
-      rec?.reference || claimId,
-      'CLAIM_MESSAGE_SENT',
-      `Posted claim message with ${attachments.length} image/video attachment(s).`,
-    );
-    notify('Claim reply posted.');
+      });
+      logActivity(
+        'Claim',
+        claimId,
+        rec?.reference || claimId,
+        'CLAIM_MESSAGE_SENT',
+        `Posted claim message with ${attachments.length} image/video attachment(s).`,
+        supId,
+      );
+      notify('Claim reply posted.');
+    });
   };
 
   const handleUpdateClaimStatus = (claimId: string, status: string) => {
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
-    setRecords((prev) =>
-      prev.map((r) =>
-        r.id === claimId
-          ? { ...r, status, progress: status === 'Resolved' || status === 'Closed' ? 100 : r.progress, updated_at: now }
-          : r,
-      ),
-    );
-    logActivity('Claim', claimId, rec?.reference || claimId, 'CLAIM_STATUS_UPDATED', `Updated claim status to ${status}.`);
-    notify(
-      status === 'Closed' || status === 'Resolved'
-        ? `Claim ${rec?.reference || ''} ${status.toLowerCase()} and moved to Closed Cases.`
-        : `Claim status updated to ${status}.`,
-    );
+    const nextProgress = status === 'Resolved' || status === 'Closed' ? 100 : rec?.progress ?? 25;
+
+    runAsync(async () => {
+      await updateRecordInFirestore(claimId, { status, progress: nextProgress, updated_at: now });
+      logActivity(
+        'Claim',
+        claimId,
+        rec?.reference || claimId,
+        'CLAIM_STATUS_UPDATED',
+        `Updated claim status to ${status}.`,
+        rec?.supplier_id,
+      );
+      notify(
+        status === 'Closed' || status === 'Resolved'
+          ? `Claim ${rec?.reference || ''} ${status.toLowerCase()} and moved to Closed Cases.`
+          : `Claim status updated to ${status}.`,
+      );
+    });
   };
 
   const handleRecordPayment = (payload: {
@@ -1545,15 +1723,16 @@ export default function App() {
     let targetRecordId = payload.payment_record_id;
     let targetRef = records.find((r) => r.id === targetRecordId)?.reference || payload.new_reference || 'Payment';
 
-    if (payload.create_new_record || !targetRecordId) {
-      targetRecordId = `rec-pay-${Date.now()}`;
-      targetRef = payload.new_reference || `PAY-2026-${Math.floor(70 + Math.random() * 25)}`;
-      const totalAmt = Number(payload.total_due_amount || payload.amount || 0);
-      const paidAmt = Number(payload.amount || 0);
-      const status = paidAmt >= totalAmt && totalAmt > 0 ? 'Paid' : paidAmt > 0 ? 'Part Paid' : 'Due';
-      setRecords((prev) => [
-        {
-          id: targetRecordId!,
+    runAsync(async () => {
+      if (payload.create_new_record || !targetRecordId) {
+        targetRecordId = `rec-pay-${Date.now()}`;
+        targetRef = payload.new_reference || `PAY-2026-${Math.floor(70 + Math.random() * 25)}`;
+        const totalAmt = Number(payload.total_due_amount || payload.amount || 0);
+        const paidAmt = Number(payload.amount || 0);
+        const status = paidAmt >= totalAmt && totalAmt > 0 ? 'Paid' : paidAmt > 0 ? 'Part Paid' : 'Due';
+
+        await createRecordInFirestore({
+          id: targetRecordId,
           kind: 'Payment',
           reference: targetRef,
           title: payload.new_title || 'Supplier Payment',
@@ -1567,414 +1746,213 @@ export default function App() {
           details: payload.notes,
           created_at: now,
           updated_at: now,
-        },
-        ...prev,
-      ]);
-    } else {
-      const parent = records.find((r) => r.id === targetRecordId);
-      const existingSum = paymentInstallments
-        .filter((i) => i.payment_record_id === targetRecordId)
-        .reduce((s, i) => s + Number(i.amount || 0), 0);
-      const newSum = existingSum + Number(payload.amount || 0);
-      const total = Number(parent?.amount || newSum);
-      const nextStatus = newSum >= total ? 'Paid' : 'Part Paid';
-      const nextProg = total > 0 ? Math.min(100, Math.round((newSum / total) * 100)) : 100;
-      setRecords((prev) =>
-        prev.map((r) =>
-          r.id === targetRecordId ? { ...r, status: nextStatus, progress: nextProg, updated_at: now } : r,
-        ),
-      );
-    }
+        });
+      } else {
+        const parent = records.find((r) => r.id === targetRecordId);
+        const existingSum = paymentInstallments
+          .filter((i) => i.payment_record_id === targetRecordId)
+          .reduce((s, i) => s + Number(i.amount || 0), 0);
+        const newSum = existingSum + Number(payload.amount || 0);
+        const total = Number(parent?.amount || newSum);
+        const nextStatus = newSum >= total ? 'Paid' : 'Part Paid';
+        const nextProg = total > 0 ? Math.min(100, Math.round((newSum / total) * 100)) : 100;
+        await updateRecordInFirestore(targetRecordId, {
+          status: nextStatus,
+          progress: nextProg,
+          updated_at: now,
+        });
+      }
 
-    const inst: PaymentInstallment = {
-      id: `payi-${Date.now()}`,
-      payment_record_id: targetRecordId,
-      po_id: payload.po_id,
-      supplier_id: payload.supplier_id,
-      payment_ref: payload.payment_ref,
-      paid_on: payload.paid_on,
-      method: payload.method,
-      currency: payload.currency,
-      amount: Number(payload.amount || 0).toFixed(2),
-      notes: payload.notes,
-      confirmation_images: payload.confirmation_images,
-      recorded_by: activeProfile.name,
-      recorded_at: now,
-      supplier_confirmed: false,
-    };
-    setPaymentInstallments((prev) => [inst, ...prev]);
-    setAlerts((prev) => [
-      {
+      const inst: PaymentInstallment = {
+        id: `payi-${Date.now()}`,
+        payment_record_id: targetRecordId,
+        po_id: payload.po_id,
+        supplier_id: payload.supplier_id,
+        payment_ref: payload.payment_ref,
+        paid_on: payload.paid_on,
+        method: payload.method,
+        currency: payload.currency,
+        amount: Number(payload.amount || 0).toFixed(2),
+        notes: payload.notes,
+        confirmation_images: payload.confirmation_images,
+        recorded_by: activeProfile.name,
+        recorded_at: now,
+        supplier_confirmed: false,
+      };
+      await createPaymentInstallmentInFirestore(inst);
+      await createAlertInFirestore({
         id: `al-pay-${Date.now()}`,
-        record_id: targetRecordId!,
-        user_id: 'usr-sup-a',
+        record_id: targetRecordId,
+        supplier_id: payload.supplier_id,
+        user_id: activeProfile.id,
         body: `Payment ${payload.payment_ref} (${payload.currency} ${payload.amount}) recorded on ${targetRef} with confirmation image`,
         seen: false,
         created_at: now,
-      },
-      ...prev,
-    ]);
-    logActivity(
-      'Payment',
-      targetRecordId,
-      targetRef,
-      'PAYMENT_RECORDED',
-      `Recorded ${payload.currency} ${payload.amount} (${payload.payment_ref}) with ${payload.confirmation_images.length} confirmation attachment(s).`,
-    );
-    notify(`Recorded payment ${payload.payment_ref}.`);
+      });
+      logActivity(
+        'Payment',
+        targetRecordId,
+        targetRef,
+        'PAYMENT_RECORDED',
+        `Recorded ${payload.currency} ${payload.amount} (${payload.payment_ref}) with ${payload.confirmation_images.length} confirmation attachment(s).`,
+        payload.supplier_id,
+      );
+      notify(`Recorded payment ${payload.payment_ref}.`);
+    });
   };
 
   const handleConfirmPaymentReceipt = (installmentId: string) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const target = paymentInstallments.find((i) => i.id === installmentId);
-    setPaymentInstallments((prev) =>
-      prev.map((i) =>
-        i.id === installmentId
-          ? {
-              ...i,
-              supplier_confirmed: true,
-              supplier_confirmed_by: activeProfile.name,
-              supplier_confirmed_at: now,
-            }
-          : i,
-      ),
-    );
-    if (target) {
-      logActivity(
-        'Payment',
-        target.payment_record_id,
-        target.payment_ref,
-        'PAYMENT_RECEIPT_CONFIRMED',
-        `Supplier confirmed receipt of ${target.currency} ${target.amount} (${target.payment_ref}).`,
-      );
-      notify(`Confirmed receipt of ${target.payment_ref}.`);
-    }
+    runAsync(async () => {
+      await confirmPaymentInstallmentInFirestore(installmentId, activeProfile.name, now);
+      if (target) {
+        logActivity(
+          'Payment',
+          target.payment_record_id,
+          target.payment_ref,
+          'PAYMENT_RECEIPT_CONFIRMED',
+          `Supplier confirmed receipt of ${target.currency} ${target.amount} (${target.payment_ref}).`,
+          target.supplier_id,
+        );
+        notify(`Confirmed receipt of ${target.payment_ref}.`);
+      }
+    });
   };
 
   const handleSendMessage = (recordId: string, body: string) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === recordId);
-    setMessages((prev) => [
-      ...prev,
-      {
+    const supId = rec?.supplier_id || activeProfile.supplier_id || '';
+    if (!supId) return;
+
+    runAsync(async () => {
+      await createMessageInFirestore({
         id: `msg-${Date.now()}`,
         record_id: recordId,
+        supplier_id: supId,
         author_id: activeProfile.id,
         author_name: activeProfile.name,
         body,
         created_at: now,
-      },
-    ]);
-    setAlerts((prev) => [
-      {
+      });
+      await createAlertInFirestore({
         id: `al-msg-${Date.now()}`,
         record_id: recordId,
-        user_id: isStaff ? 'usr-sup-a' : 'usr-admin-1',
+        supplier_id: supId,
+        user_id: activeProfile.id,
         body: `New message on ${rec?.reference || 'Record'} from ${activeProfile.name}: "${body.slice(0, 60)}"`,
         seen: false,
         created_at: now,
-      },
-      ...prev,
-    ]);
-    logActivity('PO', recordId, rec?.reference || recordId, 'MESSAGE_SENT', `Sent message on ${rec?.reference || recordId}.`);
-    notify('Message sent and notification created.');
+      });
+      logActivity(
+        'PO',
+        recordId,
+        rec?.reference || recordId,
+        'MESSAGE_SENT',
+        `Sent message on ${rec?.reference || recordId}.`,
+        supId,
+      );
+      notify('Message sent and notification created.');
+    });
   };
 
   // =========================================================================
-  // DEDICATED PER-USER LOGIN & EMAIL PASSWORD SETUP SCREEN (WHEN NOT SIGNED IN)
+  // 1. INITIALIZING AUTH / PROFILE LOADING STATE
   // =========================================================================
-  if (!activeProfile) {
-    const seatUsage = getUserSeatUsage(profiles);
-    const invitedMatch = profiles.find((p) => (p.email || '').trim().toLowerCase() === signupEmail.trim().toLowerCase() && p.password_set === false);
-
+  if (!authReady || (authUser && !profileLoaded)) {
     return (
       <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
-        <div className="w-full max-w-5xl grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-          <div className="rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 space-y-5">
-            <div className="border-b border-[#D5CEBE] pb-4">
-              <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">Global Waves Limited</div>
-              <h1 className="mt-1.5 text-2xl font-bold text-[#1C242B]">SupplyFlow V2.2 Portal</h1>
-              <p className="mt-1.5 text-sm text-[#5C584F]">
-                Every user creates their account by email with their own personal password (max 5 importer users &amp; 5 exporter / supplier users).
+        <div className="w-full max-w-md rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 text-center space-y-3">
+          <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
+            Global Waves Limited
+          </div>
+          <h1 className="text-xl font-bold text-[#1C242B]">SupplyFlow V2.2 Portal</h1>
+          <p className="text-sm text-[#5C584F]">Verifying Firebase session and approved user profile...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 2. GOOGLE SIGN-IN SCREEN (NO DEMO LOGIN)
+  // =========================================================================
+  if (!authUser) {
+    return (
+      <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
+        <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
+          <div className="rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 flex flex-col justify-between space-y-6">
+            <div className="space-y-4">
+              <div className="border-b border-[#D5CEBE] pb-4">
+                <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
+                  Global Waves Limited
+                </div>
+                <h1 className="mt-1.5 text-2xl font-bold text-[#1C242B]">SupplyFlow V2.2 Portal</h1>
+                <p className="mt-1.5 text-sm text-[#5C584F]">
+                  Sign in with your Google account. Access is gated behind an Importer Administration approved profile stored in Firebase Firestore.
+                </p>
+              </div>
+
+              {authError && (
+                <div className="rounded-[3px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#991B1B]">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="button"
+                disabled={authBusy}
+                onClick={() => void handleGoogleSignIn()}
+                className="w-full inline-flex items-center justify-center gap-3 rounded-[3px] bg-[#1B365D] px-4 py-3 text-sm font-semibold text-white hover:bg-[#132744] disabled:opacity-50 transition-colors"
+              >
+                <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#FFFFFF"
+                    d="M21.35 11.1h-9.18v2.92h5.27c-.23 1.5-1.74 4.4-5.27 4.4-3.17 0-5.76-2.63-5.76-5.87s2.59-5.87 5.76-5.87c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.16 14.69 3.25 12.17 3.25 7.21 3.25 3.2 7.26 3.2 12.22s4.01 8.97 8.97 8.97c5.18 0 8.61-3.64 8.61-8.77 0-.59-.06-1.04-.14-1.32z"
+                  />
+                </svg>
+                <span>{authBusy ? 'Signing in with Google...' : 'Sign in with Google'}</span>
+              </button>
+            </div>
+
+            <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3.5 text-xs text-[#5C584F] space-y-1">
+              <div className="font-semibold text-[#1C242B] flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 text-[#1B365D]" /> Strict Role &amp; Tenant Governance
+              </div>
+              <p>
+                New Google accounts cannot assign themselves a role or supplier ID. After signing in, submit an access request for Importer Administration approval.
               </p>
             </div>
-
-            <div className="flex rounded-[3px] border border-[#D5CEBE] bg-[#F4F1EA] p-1 text-xs font-medium">
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthTab('signin');
-                  setLoginError('');
-                }}
-                className={`flex-1 rounded-[2px] py-1.5 transition-colors whitespace-nowrap ${
-                  authTab === 'signin' ? 'bg-white text-[#1B365D] font-semibold border border-[#D5CEBE]' : 'text-[#5C584F] hover:text-[#1C242B]'
-                }`}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthTab('signup');
-                  setLoginError('');
-                }}
-                className={`flex-1 rounded-[2px] py-1.5 transition-colors whitespace-nowrap ${
-                  authTab === 'signup' ? 'bg-white text-[#1B365D] font-semibold border border-[#D5CEBE]' : 'text-[#5C584F] hover:text-[#1C242B]'
-                }`}
-              >
-                Create / Set Password by Email
-              </button>
-            </div>
-
-            <div className="flex rounded-[3px] border border-[#D5CEBE] bg-[#F9F7F2] p-1 text-[11px] font-medium">
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginMode('portal');
-                  setLoginError('');
-                }}
-                className={`flex-1 rounded-[2px] py-1 transition-colors whitespace-nowrap ${
-                  loginMode === 'portal' ? 'bg-white text-[#1C242B] font-semibold border border-[#D5CEBE]' : 'text-[#5C584F]'
-                }`}
-              >
-                Sandbox Portal
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setLoginMode('supabase');
-                  setLoginError('');
-                }}
-                className={`flex-1 rounded-[2px] py-1 transition-colors whitespace-nowrap ${
-                  loginMode === 'supabase' ? 'bg-white text-[#1C242B] font-semibold border border-[#D5CEBE]' : 'text-[#5C584F]'
-                }`}
-              >
-                Live Supabase Auth
-              </button>
-            </div>
-
-            {authTab === 'signin' ? (
-              <form onSubmit={handleLoginSubmit} className="space-y-3.5">
-                <label className="block text-xs font-semibold text-[#36332C]">
-                  Email Address
-                  <input
-                    type="email"
-                    required
-                    value={loginEmail}
-                    onChange={(e) => setLoginEmail(e.target.value)}
-                    placeholder="name@company.com"
-                    className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm text-[#1C242B]"
-                  />
-                </label>
-                <label className="block text-xs font-semibold text-[#36332C]">
-                  Password
-                  <input
-                    type="password"
-                    required
-                    value={loginPassword}
-                    onChange={(e) => setLoginPassword(e.target.value)}
-                    placeholder="Enter your password"
-                    className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm text-[#1C242B]"
-                  />
-                </label>
-                {loginError && <p className="text-xs font-medium text-[#991B1B]">{loginError}</p>}
-                <button
-                  type="submit"
-                  disabled={loginBusy}
-                  className="w-full rounded-[3px] bg-[#1B365D] py-2.5 text-sm font-semibold text-white hover:bg-[#132744] disabled:opacity-50 transition-colors"
-                >
-                  {loginBusy ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
-            ) : (
-              <form onSubmit={handleSignupSubmit} className="space-y-3">
-                <div className="grid grid-cols-2 gap-2 text-[11px] font-mono-tabular">
-                  <div className="rounded-[3px] border border-[#D5CEBE] bg-[#F9F7F2] px-2.5 py-1.5 text-[#36332C]">
-                    Importer Seats: <strong>{seatUsage.importerCount}/{seatUsage.importerMax}</strong>
-                  </div>
-                  <div className="rounded-[3px] border border-[#D5CEBE] bg-[#F9F7F2] px-2.5 py-1.5 text-[#36332C]">
-                    Exporter/Supplier: <strong>{seatUsage.supplierCount}/{seatUsage.supplierMax}</strong>
-                  </div>
-                </div>
-
-                <label className="block text-xs font-semibold text-[#36332C]">
-                  Email Address *
-                  <input
-                    type="email"
-                    required
-                    value={signupEmail}
-                    onChange={(e) => setSignupEmail(e.target.value)}
-                    placeholder="you@company.com"
-                    className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
-                  />
-                </label>
-
-                {invitedMatch ? (
-                  <div className="rounded-[3px] border border-[#B7D4C0] bg-[#F2F8F4] px-3 py-2 text-xs text-[#166534]">
-                    Invited account detected: <strong>{invitedMatch.name}</strong> ({ROLE_NAMES[invitedMatch.team_role]}). Enter your own password below to activate.
-                  </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <label className="block text-xs font-semibold text-[#36332C]">
-                        Account Side *
-                        <select
-                          value={signupSide}
-                          onChange={(e) => {
-                            const next = e.target.value as 'importer' | 'supplier';
-                            setSignupSide(next);
-                            if (next === 'importer') {
-                              setSignupCountry('New Zealand');
-                            } else {
-                              const supC = suppliers.find((s) => s.id === signupSupplierId)?.country || 'China (Yiwu)';
-                              setSignupCountry(supC);
-                            }
-                          }}
-                          className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                        >
-                          <option value="importer">
-                            Importer Side ({seatUsage.importerCount}/{seatUsage.importerMax})
-                          </option>
-                          <option value="supplier">
-                            Exporter / Supplier ({seatUsage.supplierCount}/{seatUsage.supplierMax})
-                          </option>
-                        </select>
-                      </label>
-                      <label className="block text-xs font-semibold text-[#36332C]">
-                        Full Name *
-                        <input
-                          required
-                          value={signupName}
-                          onChange={(e) => setSignupName(e.target.value)}
-                          placeholder="Your name"
-                          className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                        />
-                      </label>
-                    </div>
-                    {signupSide === 'supplier' && (
-                      <label className="block text-xs font-semibold text-[#36332C]">
-                        Exporter / Supplier Company *
-                        <select
-                          value={signupSupplierId}
-                          onChange={(e) => {
-                            setSignupSupplierId(e.target.value);
-                            const supC = suppliers.find((s) => s.id === e.target.value)?.country;
-                            if (supC) setSignupCountry(supC);
-                          }}
-                          className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                        >
-                          {suppliers.map((s) => (
-                            <option key={s.id} value={s.id}>
-                              {s.name} ({s.country})
-                            </option>
-                          ))}
-                        </select>
-                      </label>
-                    )}
-                    <label className="block text-xs font-semibold text-[#36332C]">
-                      Your Country Location &amp; Timezone *
-                      <select
-                        value={signupCountry}
-                        onChange={(e) => setSignupCountry(e.target.value)}
-                        className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                      >
-                        {COUNTRY_LOCATIONS.map((loc) => (
-                          <option key={loc.country} value={loc.country}>
-                            {loc.label}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                  </>
-                )}
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <label className="block text-xs font-semibold text-[#36332C]">
-                    Create Your Password *
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={signupPassword}
-                      onChange={(e) => setSignupPassword(e.target.value)}
-                      placeholder="Min 8 chars"
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                    />
-                  </label>
-                  <label className="block text-xs font-semibold text-[#36332C]">
-                    Confirm Password *
-                    <input
-                      type="password"
-                      required
-                      minLength={8}
-                      value={signupConfirm}
-                      onChange={(e) => setSignupConfirm(e.target.value)}
-                      placeholder="Re-enter password"
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-2 text-xs"
-                    />
-                  </label>
-                </div>
-
-                {loginError && <p className="text-xs font-medium text-[#991B1B]">{loginError}</p>}
-                <button
-                  type="submit"
-                  disabled={loginBusy}
-                  className="w-full rounded-[3px] bg-[#1B365D] py-2.5 text-sm font-semibold text-white hover:bg-[#132744] disabled:opacity-50 transition-colors"
-                >
-                  {loginBusy
-                    ? 'Creating Account...'
-                    : invitedMatch
-                    ? 'Set Password & Activate Account'
-                    : 'Create Account with My Password'}
-                </button>
-              </form>
-            )}
           </div>
 
           <div className="rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B2A41] bg-white p-8 space-y-4">
             <div className="border-b border-[#D5CEBE] pb-4">
-              <h2 className="text-lg font-bold text-[#1C242B]">Registered Accounts</h2>
+              <h2 className="text-lg font-bold text-[#1C242B]">Access Roles &amp; Purchasing Scope</h2>
               <p className="text-xs text-[#5C584F] mt-1">
-                Importer ({seatUsage.importerCount}/5) · Exporter / Supplier ({seatUsage.supplierCount}/5) · Login emails require Importer Administration approval
+                Importer (max 5 seats) · Exporter / Supplier (max 5 seats) · Enforced in Firestore Security Rules
               </p>
             </div>
-            <div className="space-y-2 max-h-[430px] overflow-y-auto pr-1">
-              {profiles.map((u) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => signInAsUser(u.id)}
-                  className="w-full flex items-center justify-between rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-4 py-2.5 text-left hover:border-[#1B365D] hover:bg-[#F2EFE7] transition-colors"
-                >
-                  <div>
-                    <div className="text-sm font-semibold text-[#1C242B]">{u.name}</div>
-                    <div className="text-xs text-[#5C584F] font-mono-tabular">
-                      {u.email} · {ROLE_NAMES[u.team_role]}
-                    </div>
-                  </div>
-                  <span
-                    className={`text-xs font-semibold whitespace-nowrap ${
-                      u.approval_status === 'pending_approval'
-                        ? 'text-[#92400E]'
-                        : u.approval_status === 'rejected'
-                        ? 'text-[#991B1B]'
-                        : 'text-[#1B365D]'
-                    }`}
-                  >
-                    {u.approval_status === 'pending_approval'
-                      ? 'Pending Admin Approval'
-                      : u.approval_status === 'rejected'
-                      ? 'Declined'
-                      : u.password_set === false
-                      ? 'Set Password →'
-                      : u.role === 'supplier'
-                      ? 'Supplier UI →'
-                      : 'Staff UI →'}
-                  </span>
-                </button>
-              ))}
+            <div className="space-y-3 text-xs text-[#36332C]">
+              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
+                <div className="font-semibold text-[#1B365D]">Importer Administration</div>
+                <p className="text-[#5C584F]">
+                  Full oversight over Master Catalogue, RFQs, Multi-RFQ PO consolidation, Sea/Air Freight, Custom Docs, Payments, Claims, and Team approvals (NZ Timing).
+                </p>
+              </div>
+              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
+                <div className="font-semibold text-[#1B365D]">Importer Employees (Purchasing / Accounts)</div>
+                <p className="text-[#5C584F]">
+                  Permission-scoped staff access across assigned purchasing, logistics, customs, and accounts registers (NZ Timing).
+                </p>
+              </div>
+              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
+                <div className="font-semibold text-emerald-800">Supplier Portal (Isolated by Supplier ID)</div>
+                <p className="text-[#5C584F]">
+                  Firestore rules enforce that each supplier accesses only its own RFQs, Purchase Orders, Shipments, Customs Docs, Payments, and Claims (China Yiwu Timing).
+                </p>
+              </div>
             </div>
           </div>
         </div>
@@ -1982,10 +1960,160 @@ export default function App() {
     );
   }
 
+  // =========================================================================
+  // 3. ADMINISTRATOR-APPROVED PROFILE GATE (BLOCKED UNTIL APPROVED)
+  // =========================================================================
+  if (!activeProfile) {
+    const isDeclined = ownProfile?.approval_status === 'rejected' || ownRequest?.status === 'rejected';
+    const isPending = ownRequest?.status === 'pending';
+
+    return (
+      <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
+        <div className="w-full max-w-2xl rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+            <div>
+              <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
+                Global Waves Limited · Access Control
+              </div>
+              <h1 className="mt-1 text-2xl font-bold text-[#1C242B]">
+                Administrator Approval Required
+              </h1>
+              <p className="mt-1 text-xs text-[#5C584F]">
+                Signed in as <strong className="font-mono-tabular text-[#1C242B]">{authUser.email}</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign out
+            </button>
+          </div>
+
+          {isDeclined ? (
+            <div className="rounded-[4px] border border-red-200 bg-red-50 p-4 space-y-2 text-xs text-[#991B1B]">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <XCircle className="h-4 w-4 shrink-0" /> Access Request Declined by Importer Administration
+              </div>
+              <p>
+                {ownRequest?.review_note || 'Your Google account does not have an approved SupplyFlow profile.'}
+              </p>
+              <p className="text-[#5C584F]">
+                Contact Global Waves Limited Importer Administration if you believe this was in error.
+              </p>
+            </div>
+          ) : (
+            <>
+              {isPending ? (
+                <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-4 space-y-1.5 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-[#7C5B1A] text-sm">
+                    <Clock className="h-4 w-4 shrink-0" /> Access Request Pending Administrator Review
+                  </div>
+                  <p className="text-[#5C584F]">
+                    Your request has been saved in Firestore. Once Importer Administration approves your profile and assigns your role (and supplier company if applicable), this page will automatically unlock the portal.
+                  </p>
+                </div>
+              ) : (
+                <div className="rounded-[4px] border border-[#C4D0E2] bg-[#F2F5FA] p-4 space-y-1 text-xs text-[#1B365D]">
+                  <div className="flex items-center gap-2 font-semibold text-sm">
+                    <ShieldCheck className="h-4 w-4 shrink-0" /> Request an Approved SupplyFlow Profile
+                  </div>
+                  <p className="text-[#36332C]">
+                    Submit your details below for Importer Administration review. Your role and supplier assignment are set strictly by an administrator after verification.
+                  </p>
+                </div>
+              )}
+
+              <form onSubmit={(e) => void handleSubmitAccessRequest(e)} className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block text-xs font-semibold text-[#36332C]">
+                    Full Name *
+                    <input
+                      required
+                      value={reqName}
+                      onChange={(e) => setReqName(e.target.value)}
+                      placeholder="Your full name"
+                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-[#36332C]">
+                    Organization Side *
+                    <select
+                      value={reqSide}
+                      onChange={(e) => {
+                        const next = e.target.value as 'importer' | 'supplier';
+                        setReqSide(next);
+                        setReqCountry(next === 'supplier' ? 'China (Yiwu)' : 'New Zealand');
+                      }}
+                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    >
+                      <option value="importer">Importer Side (Global Waves Limited)</option>
+                      <option value="supplier">Exporter / Supplier Side</option>
+                    </select>
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <label className="block text-xs font-semibold text-[#36332C]">
+                    Company / Department Note
+                    <input
+                      value={reqCompanyNote}
+                      onChange={(e) => setReqCompanyNote(e.target.value)}
+                      placeholder={reqSide === 'supplier' ? 'e.g. Pacific Rim Manufacturing Ltd' : 'e.g. Purchasing Desk'}
+                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    />
+                  </label>
+                  <label className="block text-xs font-semibold text-[#36332C]">
+                    Country Location &amp; Timezone *
+                    <select
+                      value={reqCountry}
+                      onChange={(e) => setReqCountry(e.target.value)}
+                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    >
+                      {COUNTRY_LOCATIONS.map((loc) => (
+                        <option key={loc.country} value={loc.country}>
+                          {loc.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {authError && <p className="text-xs font-medium text-[#991B1B]">{authError}</p>}
+
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  <span className="text-[11px] text-[#6D675C]">
+                    Permissions remain disabled until Importer Administration grants an approved profile.
+                  </span>
+                  <button
+                    type="submit"
+                    disabled={reqSaving}
+                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {reqSaving
+                      ? 'Submitting...'
+                      : isPending
+                      ? 'Update Request Details'
+                      : 'Submit Access Request'}
+                  </button>
+                </div>
+              </form>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // 4. APPROVED WORKSPACE (CLASSIC MARITIME & MERCHANT LEDGER)
+  // =========================================================================
   const activePO = visibleRecords.find((r) => r.id === activePOId) || null;
   const activeShipment = visibleRecords.find((r) => r.id === activeShipmentId) || null;
+  const pendingRequestCount = accessRequests.filter((r) => r.status === 'pending').length;
 
-  // Tailored per-user Navigation Interface
   const navItems: Array<{ id: NavPage; label: string; icon: React.ReactNode; show: boolean }> = [
     { id: 'Dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" />, show: true },
     {
@@ -2037,7 +2165,12 @@ export default function App() {
       show: has('claims') || activeProfile.team_role === 'admin' || true,
     },
     { id: 'Activity History', label: 'Activity History', icon: <Activity className="h-4 w-4" />, show: true },
-    { id: 'Team', label: 'Team & Roles', icon: <Users className="h-4 w-4" />, show: has('team') },
+    {
+      id: 'Team',
+      label: pendingRequestCount > 0 ? `Team & Approvals (${pendingRequestCount})` : 'Team & Roles',
+      icon: <Users className="h-4 w-4" />,
+      show: isImporterAdmin,
+    },
     {
       id: 'Deliverables & Zip',
       label: 'Deliverables & Zip',
@@ -2046,7 +2179,6 @@ export default function App() {
     },
   ];
 
-  // Role-specific Dashboard Metrics
   const metrics = isStaff
     ? [
         {
@@ -2163,6 +2295,7 @@ export default function App() {
         <div className="hidden md:block pt-4 border-t border-[#C5A059]/30 px-2 text-xs text-[#C9BFAE]">
           <div className="font-semibold text-white">{activeProfile.name}</div>
           <div className="mt-0.5 text-[#C9BFAE]">{ROLE_NAMES[activeProfile.team_role]}</div>
+          <div className="mt-0.5 text-[11px] font-mono-tabular text-[#9FB0C7] truncate">{activeProfile.email}</div>
         </div>
       </aside>
 
@@ -2196,7 +2329,7 @@ export default function App() {
               <Bell className="h-3.5 w-3.5 text-[#1B365D]" /> Alerts ({unreadAlerts.length})
             </button>
             <button
-              onClick={handleLogout}
+              onClick={() => void handleLogout()}
               className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
             >
               <LogOut className="h-3.5 w-3.5 text-[#5C584F]" /> Sign out
@@ -2214,11 +2347,22 @@ export default function App() {
                   </h1>
                   <p className="mt-0.5 text-sm text-[#5C584F]">
                     {isStaff
-                      ? 'Purchasing, master catalogue SKUs, multi-RFQ consolidation, and partial container shipments.'
+                      ? 'Purchasing, master catalogue SKUs, multi-RFQ consolidation, and partial container shipments synced to Firestore.'
                       : 'Review assigned RFQs, confirm Purchase Order lines, monitor container ETAs, and message Global Waves Limited.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {isImporterAdmin && (
+                    <button
+                      type="button"
+                      disabled={seedingBusy}
+                      onClick={() => void handleSeedTestData()}
+                      className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#C5A059] bg-[#FDF9F0] px-3.5 py-2 text-xs font-semibold text-[#7C5B1A] hover:bg-[#F7EEDB] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Database className="h-3.5 w-3.5" />
+                      {seedingBusy ? 'Saving Test Records...' : 'Load Sample Test Records'}
+                    </button>
+                  )}
                   {isStaff && has('orders') && (
                     <button
                       onClick={() => setActiveRFQ('new')}
@@ -2237,6 +2381,28 @@ export default function App() {
                   )}
                 </div>
               </div>
+
+              {isImporterAdmin && records.length === 0 && suppliers.length === 0 && (
+                <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div>
+                    <div className="font-semibold text-[#1C242B] text-sm">
+                      Firestore Database Connected — Ready for Test Records
+                    </div>
+                    <p className="text-[#5C584F] mt-0.5">
+                      Load the sample SupplyFlow V2.2 test dataset (suppliers, catalogue SKUs, RFQs, 110-line PO, sea container &amp; air freight shipments, customs docs, payments, and claims) directly into Firestore.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={seedingBusy}
+                    onClick={() => void handleSeedTestData()}
+                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Database className="h-3.5 w-3.5" />
+                    {seedingBusy ? 'Loading...' : 'Seed Sample Test Data'}
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 {metrics.map((m) => (
@@ -2265,11 +2431,7 @@ export default function App() {
                     {unreadAlerts.length > 0 && (
                       <button
                         type="button"
-                        onClick={() =>
-                          setAlerts((prev) =>
-                            prev.map((a) => (visibleRecordIds.has(a.record_id) ? { ...a, seen: true } : a)),
-                          )
-                        }
+                        onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
                         className="text-xs font-semibold text-[#1B365D] hover:underline"
                       >
                         Mark all read
@@ -2441,6 +2603,13 @@ export default function App() {
                             </td>
                           </tr>
                         ))}
+                      {visibleRecords.filter((r) => r.kind === 'PO').length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="px-4 py-6 text-center text-xs text-[#5C584F]">
+                            No Purchase Orders saved in Firestore yet.
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
@@ -2538,6 +2707,13 @@ export default function App() {
                         </tr>
                       );
                     })}
+                    {filteredTableRecords('RFQ').length === 0 && (
+                      <tr>
+                        <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#5C584F]">
+                          No RFQs match this filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2629,6 +2805,13 @@ export default function App() {
                         </td>
                       </tr>
                     ))}
+                    {filteredTableRecords('PO').length === 0 && (
+                      <tr>
+                        <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#5C584F]">
+                          No Purchase Orders match this filter.
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -2846,7 +3029,9 @@ export default function App() {
               <div className="flex items-end justify-between border-b border-[#D5CEBE] pb-4">
                 <div>
                   <h1 className="text-[26px] font-bold text-[#1C242B]">Suppliers</h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">Preserved V2.1 supplier directory with strict row-level isolation.</p>
+                  <p className="mt-0.5 text-sm text-[#5C584F]">
+                    Supplier directory with strict Firestore rule-enforced tenant isolation per supplier ID.
+                  </p>
                 </div>
                 {has('suppliers') && (
                   <button
@@ -2938,7 +3123,7 @@ export default function App() {
               <div className="border-b border-[#D5CEBE] pb-4">
                 <h1 className="text-[26px] font-bold text-[#1C242B]">Automatic User Activity History</h1>
                 <p className="mt-0.5 text-sm text-[#5C584F]">
-                  Every edit and operation saves the user name, date, time, and respective country location. Currently displaying viewer times in{' '}
+                  Every edit and operation saves the user name, date, time, and respective country location in Firestore. Currently displaying viewer times in{' '}
                   <strong className="text-[#1C242B]">{viewerLocation.timingName}</strong>.
                 </p>
               </div>
@@ -2981,16 +3166,17 @@ export default function App() {
             </div>
           )}
 
-          {page === 'Team' && has('team') && (
+          {page === 'Team' && isImporterAdmin && (
             <TeamManagementView
               profiles={profiles}
+              accessRequests={accessRequests}
               suppliers={suppliers}
               currentUserId={activeProfile.id}
               canApproveLoginEmails={canApproveLoginEmails(activeProfile)}
-              onInviteUserByEmail={handleInviteUserByEmail}
-              onReviewAccountApproval={handleReviewAccountApproval}
+              onApproveAccessRequest={handleApproveAccessRequest}
+              onDeclineAccessRequest={handleDeclineAccessRequest}
               onRemoveUser={handleRemoveUser}
-              onUpdateUserRole={handleUpdateUserRole}
+              onUpdateUserAssignment={handleUpdateUserAssignment}
             />
           )}
 
@@ -2999,11 +3185,7 @@ export default function App() {
               <div className="flex items-end justify-between border-b border-[#D5CEBE] pb-4">
                 <h1 className="text-[26px] font-bold text-[#1C242B]">Notifications</h1>
                 <button
-                  onClick={() =>
-                    setAlerts((prev) =>
-                      prev.map((a) => (visibleRecordIds.has(a.record_id) ? { ...a, seen: true } : a)),
-                    )
-                  }
+                  onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
                   className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
                 >
                   Mark all read
@@ -3098,7 +3280,14 @@ export default function App() {
           }}
           onSendMessage={handleSendMessage}
           onLogDocument={(docType, docNum, po) => {
-            logActivity('Document', po.id, po.reference, 'DOCUMENT_EXPORTED', `Generated ${docType} (${docNum}) for ${po.reference}.`);
+            logActivity(
+              'Document',
+              po.id,
+              po.reference,
+              'DOCUMENT_EXPORTED',
+              `Generated ${docType} (${docNum}) for ${po.reference}.`,
+              po.supplier_id,
+            );
             notify(`Downloaded ${docType} PDF.`);
           }}
         />
@@ -3134,10 +3323,13 @@ export default function App() {
               onSubmit={(e) => {
                 e.preventDefault();
                 const id = `sup-${Date.now()}`;
-                setSuppliers((prev) => [...prev, { ...supForm, id, updated_at: new Date().toISOString() }]);
-                logActivity('Team', id, supForm.name, 'SUPPLIER_ADDED', `Added supplier ${supForm.name}.`);
-                setShowSupplierForm(null);
-                notify(`Added supplier ${supForm.name}.`);
+                const newSup: Supplier = { ...supForm, id, updated_at: new Date().toISOString() };
+                runAsync(async () => {
+                  await createSupplierInFirestore(newSup);
+                  logActivity('Team', id, supForm.name, 'SUPPLIER_ADDED', `Added supplier ${supForm.name}.`, id);
+                  setShowSupplierForm(null);
+                  notify(`Added supplier ${supForm.name}.`);
+                });
               }}
               className="space-y-3"
             >
@@ -3168,10 +3360,17 @@ export default function App() {
                 />
               </label>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowSupplierForm(null)} className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-4 py-2 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]">
+                <button
+                  type="button"
+                  onClick={() => setShowSupplierForm(null)}
+                  className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-4 py-2 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+                >
                   Cancel
                 </button>
-                <button type="submit" className="rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]">
+                <button
+                  type="submit"
+                  className="rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                >
                   Save Supplier
                 </button>
               </div>

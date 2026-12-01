@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
-  KeyRound,
-  MailPlus,
   Shield,
   ShieldCheck,
   Trash2,
@@ -19,133 +17,150 @@ import {
   validateUserSeatLimit,
 } from '../lib/permissions';
 import { COUNTRY_LOCATIONS, resolveUserLocation, timezoneForCountry } from '../lib/timezone';
-import type { Supplier, TeamRole, UserProfile } from '../lib/types';
+import type { AccessRequest, BaseRole, Supplier, TeamRole, UserProfile } from '../lib/types';
 
 interface TeamManagementViewProps {
   profiles: UserProfile[];
+  accessRequests: AccessRequest[];
   suppliers: Supplier[];
   currentUserId: string;
   canApproveLoginEmails: boolean;
-  onInviteUserByEmail: (payload: {
-    name: string;
-    email: string;
-    side: 'importer' | 'supplier';
-    team_role: TeamRole;
-    supplier_id?: string | null;
-    country?: string;
-    timezone?: string;
-  }) => { ok: true } | { ok: false; error: string };
-  onReviewAccountApproval: (
+  onApproveAccessRequest: (
+    request: AccessRequest,
+    assignment: {
+      role: BaseRole;
+      team_role: TeamRole;
+      supplier_id: string | null;
+      country: string;
+      timezone: string;
+    },
+  ) => Promise<{ ok: true } | { ok: false; error: string }>;
+  onDeclineAccessRequest: (uid: string, reviewNote: string) => Promise<void>;
+  onRemoveUser: (userId: string) => Promise<void>;
+  onUpdateUserAssignment: (
     userId: string,
-    decision: 'approved' | 'rejected',
-    teamRole?: TeamRole,
-    supplierId?: string | null,
-  ) => { ok: true } | { ok: false; error: string };
-  onRemoveUser: (userId: string) => void;
-  onUpdateUserRole: (userId: string, teamRole: TeamRole) => void;
+    patch: { role: BaseRole; team_role: TeamRole; supplier_id: string | null },
+  ) => Promise<void>;
+}
+
+interface DraftApprovalState {
+  role: BaseRole;
+  team_role: TeamRole;
+  supplier_id: string;
+  country: string;
+  review_note: string;
 }
 
 export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
   profiles,
+  accessRequests,
   suppliers,
   currentUserId,
   canApproveLoginEmails,
-  onInviteUserByEmail,
-  onReviewAccountApproval,
+  onApproveAccessRequest,
+  onDeclineAccessRequest,
   onRemoveUser,
-  onUpdateUserRole,
+  onUpdateUserAssignment,
 }) => {
   const seatUsage = useMemo(() => getUserSeatUsage(profiles), [profiles]);
-  const pendingApprovals = useMemo(
-    () => profiles.filter((p) => p.approval_status === 'pending_approval'),
-    [profiles],
+  const pendingRequests = useMemo(
+    () => accessRequests.filter((r) => r.status === 'pending'),
+    [accessRequests],
+  );
+  const reviewedRequests = useMemo(
+    () => accessRequests.filter((r) => r.status === 'rejected'),
+    [accessRequests],
   );
   const directoryUsers = useMemo(
     () => profiles.filter((p) => p.approval_status !== 'pending_approval'),
     [profiles],
   );
 
-  const [side, setSide] = useState<'importer' | 'supplier'>('importer');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [teamRole, setTeamRole] = useState<TeamRole>('purchasing');
-  const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
-  const [country, setCountry] = useState('New Zealand');
-  const [error, setError] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, DraftApprovalState>>({});
   const [approvalError, setApprovalError] = useState('');
+  const [busyUid, setBusyUid] = useState<string | null>(null);
 
-  const handleSideChange = (nextSide: 'importer' | 'supplier') => {
-    setSide(nextSide);
-    setTeamRole(nextSide === 'importer' ? 'purchasing' : 'sales');
-    if (nextSide === 'importer') {
-      setCountry('New Zealand');
-    } else {
-      const supCountry = suppliers.find((s) => s.id === supplierId)?.country || 'China (Yiwu)';
-      setCountry(supCountry);
-    }
-    setError('');
+  const getDraft = (req: AccessRequest): DraftApprovalState => {
+    if (drafts[req.uid]) return drafts[req.uid];
+    const isSup = req.requested_side === 'supplier';
+    return {
+      role: isSup ? 'supplier' : 'employee',
+      team_role: isSup ? 'sales' : 'purchasing',
+      supplier_id: isSup ? suppliers[0]?.id || '' : '',
+      country: req.country || (isSup ? 'China (Yiwu)' : 'New Zealand'),
+      review_note: '',
+    };
   };
 
-  const sideAtLimit =
-    (side === 'importer' && seatUsage.importerRemaining === 0) ||
-    (side === 'supplier' && seatUsage.supplierRemaining === 0);
-
-  const handleCreateUser = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-
-    const check = validateUserSeatLimit(profiles, side, email);
-    if (!check.ok) {
-      setError(check.error);
-      return;
-    }
-
-    if (side === 'supplier' && !supplierId) {
-      setError('Select the exporter / supplier company for this user.');
-      return;
-    }
-
-    const res = onInviteUserByEmail({
-      name: name.trim(),
-      email: email.trim().toLowerCase(),
-      side,
-      team_role: teamRole,
-      supplier_id: side === 'supplier' ? supplierId : null,
-      country,
-      timezone: timezoneForCountry(country, side === 'supplier' ? 'supplier' : 'employee'),
-    });
-
-    if (!res.ok) {
-      setError(res.error);
-      return;
-    }
-
-    setName('');
-    setEmail('');
+  const setDraftField = (req: AccessRequest, patch: Partial<DraftApprovalState>) => {
+    const current = getDraft(req);
+    setDrafts((prev) => ({
+      ...prev,
+      [req.uid]: { ...current, ...patch },
+    }));
   };
 
   const supplierName = (id?: string | null) =>
     suppliers.find((s) => s.id === id)?.name || 'Importer (Global Waves)';
 
+  const handleApprove = async (req: AccessRequest) => {
+    setApprovalError('');
+    const d = getDraft(req);
+    const side: 'importer' | 'supplier' = d.role === 'supplier' ? 'supplier' : 'importer';
+    const check = validateUserSeatLimit(profiles, side, req.email, req.uid);
+    if (!check.ok) {
+      setApprovalError(check.error);
+      return;
+    }
+    if (d.role === 'supplier' && !d.supplier_id) {
+      setApprovalError('Select a supplier company before approving a supplier user.');
+      return;
+    }
+    setBusyUid(req.uid);
+    try {
+      const res = await onApproveAccessRequest(req, {
+        role: d.role,
+        team_role: d.team_role,
+        supplier_id: d.role === 'supplier' ? d.supplier_id : null,
+        country: d.country,
+        timezone: timezoneForCountry(d.country, d.role),
+      });
+      if (!res.ok) setApprovalError(res.error);
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const handleDecline = async (req: AccessRequest) => {
+    setApprovalError('');
+    const d = getDraft(req);
+    setBusyUid(req.uid);
+    try {
+      await onDeclineAccessRequest(req.uid, d.review_note.trim() || 'Declined by Importer Administration');
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-[#1C242B]">Team, Email Approvals &amp; Seat Limits</h1>
-        <p className="text-sm text-[#5C584F]">
-          Account login email approval authority remains strictly with Importer Administration. Users create their own password by email, up to 5 importer users and 5 exporter / supplier users.
+      <div className="border-b border-[#D5CEBE] pb-4">
+        <h1 className="text-[26px] font-bold text-[#1C242B]">Team, Google Access Approvals &amp; Seat Limits</h1>
+        <p className="mt-0.5 text-sm text-[#5C584F]">
+          Users sign in with Google and submit an access request. Importer Administration assigns every role and supplier ID (max 5 importer seats and 5 supplier seats); users cannot assign themselves a role or supplier ID.
         </p>
       </div>
 
       {/* Seat Quota Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-[#D5CEBE] bg-white p-4 space-y-2">
+        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1C242B]">
               <Users className="h-4 w-4 text-[#1B365D]" />
               Importer Side Users (Global Waves)
             </span>
             <span
-              className={`rounded-md px-2.5 py-0.5 text-xs font-bold font-mono-tabular ${
+              className={`rounded-[3px] px-2.5 py-0.5 text-xs font-bold font-mono-tabular ${
                 seatUsage.importerRemaining === 0
                   ? 'bg-red-50 text-red-700 border border-red-200'
                   : 'bg-[#F2F5FA] text-[#1B365D] border border-[#C4D0E2]'
@@ -167,14 +182,14 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#D5CEBE] bg-white p-4 space-y-2">
+        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1C242B]">
               <Users className="h-4 w-4 text-emerald-700" />
               Exporter / Supplier Side Users
             </span>
             <span
-              className={`rounded-md px-2.5 py-0.5 text-xs font-bold font-mono-tabular ${
+              className={`rounded-[3px] px-2.5 py-0.5 text-xs font-bold font-mono-tabular ${
                 seatUsage.supplierRemaining === 0
                   ? 'bg-red-50 text-red-700 border border-red-200'
                   : 'bg-emerald-50 text-emerald-800 border border-emerald-200'
@@ -197,297 +212,302 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
         </div>
       </div>
 
-      {/* Importer Administration Login Email Approval Queue */}
-      <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-5 space-y-3">
+      {/* Importer Administration Google Access Request Approval Queue */}
+      <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-amber-800" />
+            <ShieldCheck className="h-4 w-4 text-[#8C6D2E]" />
             <h2 className="text-base font-semibold text-[#1C242B]">
-              Pending Account Login Email Approvals ({pendingApprovals.length})
+              Pending Google Account Access Requests ({pendingRequests.length})
             </h2>
           </div>
-          <span className="text-xs font-medium text-amber-900">
-            Importer Administration authority required before login access is granted
+          <span className="text-xs font-medium text-[#7C5B1A]">
+            Assign role &amp; supplier scope below before granting portal access
           </span>
         </div>
 
-        {approvalError && <p className="text-xs font-medium text-red-600">{approvalError}</p>}
+        {approvalError && <p className="text-xs font-medium text-[#991B1B]">{approvalError}</p>}
 
-        {pendingApprovals.length === 0 ? (
+        {pendingRequests.length === 0 ? (
           <p className="text-xs text-[#5C584F]">
-            No pending email registrations awaiting Importer Administration approval.
+            No pending Google sign-in access requests. New users appear here automatically after signing in with Google and submitting their access request.
           </p>
         ) : (
-          <div className="space-y-2.5">
-            {pendingApprovals.map((req) => (
-              <div
-                key={req.id}
-                className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-white p-3.5 text-xs"
-              >
-                <div className="space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-[#1C242B]">{req.name}</span>
-                    <span className="font-mono-tabular text-[#5C584F]">{req.email}</span>
-                    <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900">
-                      <Clock className="h-3 w-3" /> Pending Admin Approval
-                    </span>
+          <div className="space-y-3">
+            {pendingRequests.map((req) => {
+              const d = getDraft(req);
+              const isBusy = busyUid === req.uid;
+              return (
+                <div
+                  key={req.uid}
+                  className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-semibold text-[#1C242B]">{req.name}</span>
+                        <span className="font-mono-tabular text-[#5C584F]">{req.email}</span>
+                        <span className="inline-flex items-center gap-1 rounded-[3px] border border-[#D4B475] bg-[#FDF9F0] px-2 py-0.5 font-medium text-[#7C5B1A]">
+                          <Clock className="h-3 w-3" /> Pending Admin Approval
+                        </span>
+                      </div>
+                      <div className="text-[#5C584F]">
+                        Requested Side: <strong>{req.requested_side === 'supplier' ? 'Exporter / Supplier' : 'Importer'}</strong>
+                        {req.company_note ? ` · Company Note: "${req.company_note}"` : ''} · Country: <strong>{req.country}</strong>
+                      </div>
+                    </div>
                   </div>
-                  <div className="text-[#5C584F]">
-                    Requested Side: <strong>{req.role === 'supplier' ? 'Exporter / Supplier Side' : 'Importer Side'}</strong> ·{' '}
-                    {req.role === 'supplier' ? supplierName(req.supplier_id) : 'Global Waves Limited'} · Location:{' '}
-                    <strong>{resolveUserLocation(req, suppliers).country}</strong> ({resolveUserLocation(req, suppliers).timingName})
-                  </div>
-                </div>
 
-                {canApproveLoginEmails ? (
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApprovalError('');
-                        const res = onReviewAccountApproval(req.id, 'approved', req.team_role, req.supplier_id);
-                        if (!res.ok) setApprovalError(res.error);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-                    >
-                      <CheckCircle2 className="h-3.5 w-3.5" /> Approve Email Login
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setApprovalError('');
-                        onReviewAccountApproval(req.id, 'rejected');
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100"
-                    >
-                      <XCircle className="h-3.5 w-3.5" /> Decline
-                    </button>
-                  </div>
-                ) : (
-                  <span className="text-xs italic text-[#6D675C]">Importer Administration approval required</span>
-                )}
-              </div>
-            ))}
+                  {canApproveLoginEmails ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <label className="block text-xs font-semibold text-[#36332C]">
+                          Assigned Account Role *
+                          <select
+                            value={d.role}
+                            onChange={(e) => {
+                              const nextRole = e.target.value as BaseRole;
+                              const nextTeamRole: TeamRole =
+                                nextRole === 'supplier'
+                                  ? 'sales'
+                                  : nextRole === 'importer'
+                                  ? 'admin'
+                                  : 'purchasing';
+                              setDraftField(req, {
+                                role: nextRole,
+                                team_role: nextTeamRole,
+                                supplier_id: nextRole === 'supplier' ? d.supplier_id || suppliers[0]?.id || '' : '',
+                              });
+                            }}
+                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            <option value="employee">Employee (Importer Staff)</option>
+                            <option value="importer">Importer Administrator</option>
+                            <option value="supplier">Supplier (Isolated to Assigned Company)</option>
+                          </select>
+                        </label>
+
+                        <label className="block text-xs font-semibold text-[#36332C]">
+                          Assigned Team Function *
+                          <select
+                            value={d.team_role}
+                            onChange={(e) => {
+                              const tr = e.target.value as TeamRole;
+                              setDraftField(req, {
+                                team_role: tr,
+                                role: d.role === 'supplier' ? 'supplier' : tr === 'admin' ? 'importer' : 'employee',
+                              });
+                            }}
+                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                          >
+                            {d.role === 'supplier' ? (
+                              <>
+                                <option value="sales">Sales Manager</option>
+                                <option value="logistics">Production &amp; Logistics</option>
+                              </>
+                            ) : (
+                              <>
+                                <option value="purchasing">Purchase Manager</option>
+                                <option value="accounts">Accounts &amp; Logistics</option>
+                                <option value="admin">Administrator</option>
+                              </>
+                            )}
+                          </select>
+                        </label>
+
+                        {d.role === 'supplier' ? (
+                          <label className="block text-xs font-semibold text-[#36332C]">
+                            Assigned Supplier Company *
+                            <select
+                              value={d.supplier_id}
+                              onChange={(e) => {
+                                const supC = suppliers.find((s) => s.id === e.target.value)?.country;
+                                setDraftField(req, {
+                                  supplier_id: e.target.value,
+                                  country: supC || d.country,
+                                });
+                              }}
+                              className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="">— Select Supplier —</option>
+                              {suppliers.map((s) => (
+                                <option key={s.id} value={s.id}>
+                                  {s.name} ({s.country})
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : (
+                          <label className="block text-xs font-semibold text-[#36332C]">
+                            Country &amp; Timezone
+                            <select
+                              value={d.country}
+                              onChange={(e) => setDraftField(req, { country: e.target.value })}
+                              className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                            >
+                              {COUNTRY_LOCATIONS.map((loc) => (
+                                <option key={loc.country} value={loc.country}>
+                                  {loc.label}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+
+                        <label className="block text-xs font-semibold text-[#36332C]">
+                          Decline Note (Optional)
+                          <input
+                            value={d.review_note}
+                            onChange={(e) => setDraftField(req, { review_note: e.target.value })}
+                            placeholder="Reason if declining..."
+                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                          />
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleDecline(req)}
+                          className="inline-flex items-center gap-1 rounded-[3px] border border-red-300 bg-red-50 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-50"
+                        >
+                          <XCircle className="h-3.5 w-3.5" /> Decline Request
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleApprove(req)}
+                          className="inline-flex items-center gap-1 rounded-[3px] bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-50"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" /> Approve &amp; Grant Profile
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <span className="text-xs italic text-[#6D675C]">Importer Administration approval required</span>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* Create User by Email Form (Pre-Approved by Importer Admin) */}
-      <form onSubmit={handleCreateUser} className="rounded-xl border border-[#D5CEBE] bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-          <div className="flex items-center gap-2">
-            <MailPlus className="h-4 w-4 text-[#1B365D]" />
-            <h2 className="text-base font-semibold text-[#1C242B]">Create User by Email (User Sets Own Password)</h2>
-          </div>
-          <span className="text-xs text-[#6D675C]">Importer Administration pre-approves the email; user sets their own password</span>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-          <label className="block text-xs font-medium text-[#36332C]">
-            Account Side *
-            <select
-              value={side}
-              onChange={(e) => handleSideChange(e.target.value as 'importer' | 'supplier')}
-              className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium"
-            >
-              <option value="importer">
-                Importer Side ({seatUsage.importerCount}/{seatUsage.importerMax})
-              </option>
-              <option value="supplier">
-                Exporter / Supplier Side ({seatUsage.supplierCount}/{seatUsage.supplierMax})
-              </option>
-            </select>
-          </label>
-
-          <label className="block text-xs font-medium text-[#36332C]">
-            User Full Name *
-            <input
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="e.g. Sarah Patel"
-              className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-xs"
-            />
-          </label>
-
-          <label className="block text-xs font-medium text-[#36332C]">
-            User Email Address *
-            <input
-              type="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder={side === 'importer' ? 'user@globalwaves.co.nz' : 'export@supplier.com'}
-              className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-xs"
-            />
-          </label>
-
-          <label className="block text-xs font-medium text-[#36332C]">
-            Assigned Role *
-            <select
-              value={teamRole}
-              onChange={(e) => setTeamRole(e.target.value as TeamRole)}
-              className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
-            >
-              {side === 'importer' ? (
-                <>
-                  <option value="purchasing">Purchase Manager</option>
-                  <option value="accounts">Accounts &amp; Logistics</option>
-                  <option value="admin">Administrator</option>
-                </>
-              ) : (
-                <>
-                  <option value="sales">Sales Manager (Exporter)</option>
-                  <option value="logistics">Production &amp; Logistics (Exporter)</option>
-                </>
-              )}
-            </select>
-          </label>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-          {side === 'supplier' && (
-            <label className="block text-xs font-medium text-[#36332C]">
-              Exporter / Supplier Company *
-              <select
-                value={supplierId}
-                onChange={(e) => {
-                  setSupplierId(e.target.value);
-                  const supCountry = suppliers.find((s) => s.id === e.target.value)?.country;
-                  if (supCountry) setCountry(supCountry);
-                }}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
-              >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} ({s.country})
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          <label className="block text-xs font-medium text-[#36332C]">
-            Country Location &amp; Timezone (Activity Log) *
-            <select
-              value={country}
-              onChange={(e) => setCountry(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
-            >
-              {COUNTRY_LOCATIONS.map((loc) => (
-                <option key={loc.country} value={loc.country}>
-                  {loc.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-
-        {error && <p className="text-xs font-medium text-red-600">{error}</p>}
-
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-xs text-[#6D675C]">
-            After creation, the user activates their email on the Sign-In portal and creates their own personal password.
-          </span>
-          <button
-            type="submit"
-            disabled={sideAtLimit}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50"
-          >
-            <MailPlus className="h-3.5 w-3.5" />
-            {sideAtLimit
-              ? `${side === 'importer' ? 'Importer' : 'Exporter/Supplier'} Limit Reached (5/5)`
-              : 'Create & Approve User Email'}
-          </button>
-        </div>
-      </form>
-
-      {/* Registered Users List */}
+      {/* Approved Users Directory */}
       <div className="space-y-3">
+        <h2 className="text-base font-semibold text-[#1C242B]">
+          Approved Firebase User Profiles ({directoryUsers.length})
+        </h2>
         {directoryUsers.map((member) => {
+          const isSelf = member.id === currentUserId;
           const isPrimaryAdmin =
-            member.id === currentUserId ||
+            isSelf ||
             (member.role === 'importer' &&
               member.team_role === 'admin' &&
-              profiles.filter((p) => p.role === 'importer').length === 1);
-          const passwordReady = member.password_set !== false;
+              profiles.filter((p) => p.role === 'importer' && p.team_role === 'admin').length === 1);
           const isRejected = member.approval_status === 'rejected';
+
           return (
-            <div key={member.id} className="rounded-xl border border-[#D5CEBE] bg-white p-4 space-y-2.5">
+            <div key={member.id} className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-[#1C242B]">{member.name}</span>
                     <span className="text-xs font-mono-tabular text-[#5C584F]">{member.email}</span>
                     <span
-                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium border ${
+                      className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium border ${
                         member.role === 'supplier'
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                           : 'bg-[#F2F5FA] text-[#1B365D] border-[#C4D0E2]'
                       }`}
                     >
-                      {member.role === 'supplier' ? 'Exporter / Supplier Side' : 'Importer Side'} ·{' '}
+                      {member.role === 'supplier' ? 'Supplier' : member.role === 'importer' ? 'Importer Admin' : 'Employee'} ·{' '}
                       {supplierName(member.supplier_id)}
                     </span>
                     <span
-                      className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium border ${
+                      className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium border ${
                         isRejected
                           ? 'bg-red-50 text-red-700 border-red-200'
-                          : passwordReady
-                          ? 'bg-[#FAF8F4] text-[#36332C] border-[#D5CEBE]'
-                          : 'bg-amber-50 text-amber-800 border-amber-200'
+                          : 'bg-[#FAF8F4] text-[#36332C] border-[#D5CEBE]'
                       }`}
                     >
                       {isRejected ? (
                         <>
-                          <XCircle className="h-3 w-3 text-red-600" /> Declined by Importer Admin
-                        </>
-                      ) : passwordReady ? (
-                        <>
-                          <UserCheck className="h-3 w-3 text-emerald-600" /> Approved · Password Set by User
+                          <XCircle className="h-3 w-3 text-red-600" /> Access Revoked
                         </>
                       ) : (
                         <>
-                          <KeyRound className="h-3 w-3 text-amber-600" /> Approved · Pending User Password
+                          <UserCheck className="h-3 w-3 text-emerald-600" /> Approved Google Account
                         </>
                       )}
                     </span>
-                    <span className="inline-flex items-center rounded border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] text-[#36332C]">
+                    <span className="inline-flex items-center rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] text-[#36332C]">
                       {resolveUserLocation(member, suppliers).country} · {resolveUserLocation(member, suppliers).timingName}
                     </span>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-[#5C584F]">
                     <Shield className="h-3.5 w-3.5 text-[#1B365D]" />
-                    {member.role === 'importer' && member.team_role === 'admin' ? (
+                    {isPrimaryAdmin ? (
                       <span>{ROLE_NAMES[member.team_role]}</span>
                     ) : (
-                      <select
-                        value={member.team_role}
-                        onChange={(e) => onUpdateUserRole(member.id, e.target.value as TeamRole)}
-                        className="rounded border border-[#B8AE9A] bg-white px-2 py-1 text-xs"
-                      >
-                        {member.role === 'supplier' ? (
-                          <>
-                            <option value="sales">Sales Manager</option>
-                            <option value="logistics">Production &amp; Logistics</option>
-                          </>
-                        ) : (
-                          <>
-                            <option value="purchasing">Purchase Manager</option>
-                            <option value="accounts">Accounts &amp; Logistics</option>
-                            <option value="admin">Administrator</option>
-                          </>
+                      <>
+                        <select
+                          value={member.team_role}
+                          onChange={(e) => {
+                            const nextRole = e.target.value as TeamRole;
+                            void onUpdateUserAssignment(member.id, {
+                              role: member.role === 'supplier' ? 'supplier' : nextRole === 'admin' ? 'importer' : 'employee',
+                              team_role: nextRole,
+                              supplier_id: member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null,
+                            });
+                          }}
+                          className="rounded-[3px] border border-[#B8AE9A] bg-white px-2 py-1 text-xs"
+                        >
+                          {member.role === 'supplier' ? (
+                            <>
+                              <option value="sales">Sales Manager</option>
+                              <option value="logistics">Production &amp; Logistics</option>
+                            </>
+                          ) : (
+                            <>
+                              <option value="purchasing">Purchase Manager</option>
+                              <option value="accounts">Accounts &amp; Logistics</option>
+                              <option value="admin">Administrator</option>
+                            </>
+                          )}
+                        </select>
+
+                        {member.role === 'supplier' && (
+                          <select
+                            value={member.supplier_id || ''}
+                            onChange={(e) => {
+                              void onUpdateUserAssignment(member.id, {
+                                role: 'supplier',
+                                team_role: member.team_role,
+                                supplier_id: e.target.value,
+                              });
+                            }}
+                            className="rounded-[3px] border border-[#B8AE9A] bg-white px-2 py-1 text-xs"
+                          >
+                            {suppliers.map((s) => (
+                              <option key={s.id} value={s.id}>
+                                {s.name}
+                              </option>
+                            ))}
+                          </select>
                         )}
-                      </select>
+                      </>
                     )}
                   </div>
                   {!isPrimaryAdmin && (
                     <button
                       type="button"
-                      onClick={() => onRemoveUser(member.id)}
-                      className="inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                      onClick={() => void onRemoveUser(member.id)}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
                     >
                       <Trash2 className="h-3 w-3" /> Remove Seat
                     </button>
@@ -499,7 +519,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                 {resolvePermissions(member).map((cap) => (
                   <span
                     key={cap}
-                    className="inline-flex items-center gap-1 rounded border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5"
                   >
                     <CheckCircle2 className="h-3 w-3 text-emerald-600" /> {PERMISSION_LABELS[cap]}
                   </span>
@@ -509,7 +529,27 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
           );
         })}
       </div>
+
+      {/* Recently Declined Requests */}
+      {reviewedRequests.length > 0 && (
+        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#5C584F]">
+            Declined Access Requests ({reviewedRequests.length})
+          </h3>
+          <div className="divide-y divide-[#EFECE4] text-xs">
+            {reviewedRequests.map((req) => (
+              <div key={req.uid} className="py-2 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <span className="font-semibold text-[#1C242B]">{req.name}</span>{' '}
+                  <span className="font-mono-tabular text-[#5C584F]">({req.email})</span>
+                  {req.review_note && <span className="ml-2 text-[#991B1B]">— {req.review_note}</span>}
+                </div>
+                <span className="text-[11px] text-[#6D675C]">Reviewed by {req.reviewed_by || 'Admin'}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
     </div>
   );
 };
-
