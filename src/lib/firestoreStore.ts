@@ -383,32 +383,33 @@ export async function saveProductInFirestore(product: CatalogueProduct, isUpdate
 
 export async function createPriceHistoryBatch(entries: PriceHistoryEntry[]): Promise<void> {
   if (!entries.length) return;
-  const CHUNK_SIZE = 5;
-  try {
-    for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      for (const e of entries.slice(i, i + CHUNK_SIZE)) {
-        batch.set(
-          doc(db, 'price_history', e.id),
-          stripUndefined({
-            id: e.id,
-            product_id: e.product_id || undefined,
-            internal_sku: e.internal_sku.slice(0, 80),
-            supplier_sku: e.supplier_sku?.slice(0, 80),
-            supplier_id: e.supplier_id || null,
-            currency: e.currency,
-            unit_price: String(e.unit_price).slice(0, 32),
-            source_type: e.source_type,
-            source_ref: e.source_ref.slice(0, 120),
-            recorded_at: e.recorded_at,
-            createdAt: serverTimestamp(),
-          }),
-        );
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, 'price_history');
+  const CONCURRENCY = 5;
+  for (let i = 0; i < entries.length; i += CONCURRENCY) {
+    await Promise.all(
+      entries.slice(i, i + CONCURRENCY).map(async (e) => {
+        const path = `price_history/${e.id}`;
+        try {
+          await setDoc(
+            doc(db, 'price_history', e.id),
+            stripUndefined({
+              id: e.id,
+              product_id: e.product_id || undefined,
+              internal_sku: e.internal_sku.slice(0, 80),
+              supplier_sku: e.supplier_sku?.slice(0, 80),
+              supplier_id: e.supplier_id || null,
+              currency: e.currency,
+              unit_price: String(e.unit_price).slice(0, 32),
+              source_type: e.source_type,
+              source_ref: e.source_ref.slice(0, 120),
+              recorded_at: e.recorded_at,
+              createdAt: serverTimestamp(),
+            }),
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
+      }),
+    );
   }
 }
 
@@ -490,45 +491,50 @@ export async function consolidateFreightBatchInFirestore(
   newShipment: SFRecord | null,
   allocations: Array<ShipmentAllocation & { supplier_id: string }>,
 ): Promise<void> {
-  try {
-    if (newShipment) {
+  if (newShipment) {
+    try {
       await setDoc(doc(db, 'records', newShipment.id), {
         ...sanitizeRecordForFirestore(newShipment),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, `records/${newShipment.id}`);
     }
-    // Each allocation triggers 2 existsAfter() rule checks plus profile checks;
-    // keep batches <= 4 allocations to stay strictly under Firestore's 20-lookup batch cap.
-    const CHUNK_SIZE = 4;
-    for (let i = 0; i < allocations.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      for (const alloc of allocations.slice(i, i + CHUNK_SIZE)) {
-        batch.set(
-          doc(db, 'allocations', alloc.id),
-          stripUndefined({
-            id: alloc.id,
-            shipment_id: alloc.shipment_id,
-            supplier_id: alloc.supplier_id,
-            freight_mode: alloc.freight_mode || 'Container',
-            container_id: alloc.container_id || null,
-            po_id: alloc.po_id,
-            po_line_id: alloc.po_line_id,
-            allocated_qty: String(alloc.allocated_qty),
-            cartons: Number(alloc.cartons || 0),
-            cbm: String(alloc.cbm),
-            gross_kg: String(alloc.gross_kg),
-            net_kg: String(alloc.net_kg),
-            created_by: alloc.created_by.slice(0, 120),
-            created_at: alloc.created_at,
-            createdAt: serverTimestamp(),
-          }),
-        );
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, 'allocations');
+  }
+  // Write each allocation as its own setDoc so every document gets a dedicated
+  // 1,000-expression and 10-lookup Firestore security-rule budget.
+  const CONCURRENCY = 5;
+  for (let i = 0; i < allocations.length; i += CONCURRENCY) {
+    await Promise.all(
+      allocations.slice(i, i + CONCURRENCY).map(async (alloc) => {
+        const path = `allocations/${alloc.id}`;
+        try {
+          await setDoc(
+            doc(db, 'allocations', alloc.id),
+            stripUndefined({
+              id: alloc.id,
+              shipment_id: alloc.shipment_id,
+              supplier_id: alloc.supplier_id,
+              freight_mode: alloc.freight_mode || 'Container',
+              container_id: alloc.container_id || null,
+              po_id: alloc.po_id,
+              po_line_id: alloc.po_line_id,
+              allocated_qty: String(alloc.allocated_qty),
+              cartons: Number(alloc.cartons || 0),
+              cbm: String(alloc.cbm),
+              gross_kg: String(alloc.gross_kg),
+              net_kg: String(alloc.net_kg),
+              created_by: alloc.created_by.slice(0, 120),
+              created_at: alloc.created_at,
+              createdAt: serverTimestamp(),
+            }),
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, path);
+        }
+      }),
+    );
   }
 }
 
@@ -661,17 +667,17 @@ export async function createAlertInFirestore(alert: AlertItem & { supplier_id: s
 
 export async function markAlertsSeenInFirestore(alertIds: string[]): Promise<void> {
   if (!alertIds.length) return;
-  const CHUNK_SIZE = 5;
-  try {
-    for (let i = 0; i < alertIds.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      for (const id of alertIds.slice(i, i + CHUNK_SIZE)) {
-        batch.update(doc(db, 'alerts', id), { seen: true });
-      }
-      await batch.commit();
-    }
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, 'alerts');
+  const CONCURRENCY = 5;
+  for (let i = 0; i < alertIds.length; i += CONCURRENCY) {
+    await Promise.all(
+      alertIds.slice(i, i + CONCURRENCY).map(async (id) => {
+        try {
+          await updateDoc(doc(db, 'alerts', id), { seen: true });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `alerts/${id}`);
+        }
+      }),
+    );
   }
 }
 
@@ -747,24 +753,26 @@ export interface SeedExistingIds {
 async function commitSeedChunk(
   stepPath: string,
   ops: Array<{ collection: string; id: string; data: Record<string, unknown> }>,
-  chunkSize: number,
+  concurrency: number,
 ): Promise<number> {
   if (ops.length === 0) return 0;
   let committed = 0;
-  try {
-    for (let i = 0; i < ops.length; i += chunkSize) {
-      const slice = ops.slice(i, i + chunkSize);
-      const batch = writeBatch(db);
-      for (const op of slice) {
-        batch.set(doc(db, op.collection, op.id), op.data);
-      }
-      await batch.commit();
-      committed += slice.length;
-    }
-    return committed;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, stepPath);
+  // Execute individual setDoc calls in bounded parallel waves rather than a single
+  // writeBatch so every document gets its own 1,000-expression and 10-lookup rule budget.
+  for (let i = 0; i < ops.length; i += concurrency) {
+    const slice = ops.slice(i, i + concurrency);
+    await Promise.all(
+      slice.map(async (op) => {
+        try {
+          await setDoc(doc(db, op.collection, op.id), op.data);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.CREATE, `${stepPath}/${op.id}`);
+        }
+      }),
+    );
+    committed += slice.length;
   }
+  return committed;
 }
 
 export async function seedSampleTestDataToFirestore(existing?: SeedExistingIds): Promise<number> {
