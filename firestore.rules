@@ -109,31 +109,32 @@ service cloud.firestore {
         (myProfile().team_role in allowedTeamRoles || permTrue(perm));
     }
 
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isStrOrNull(val, maxLen) {
+      return (val is string && val.size() <= maxLen) || val == null;
+    }
+
     function isReqStr(data, field, minLen, maxLen) {
-      return (field in data) &&
-        data[field] is string &&
-        data[field].size() >= minLen &&
-        data[field].size() <= maxLen;
+      return (field in data) && isStr(data[field], minLen, maxLen);
     }
 
     function isOptStr(data, field, maxLen) {
-      return !(field in data) ||
-        data[field] == null ||
-        (data[field] is string && data[field].size() <= maxLen);
+      return !(field in data) || isStrOrNull(data[field], maxLen);
     }
 
     function isOptBool(data, field) {
-      return !(field in data) || data[field] == null || data[field] is bool;
+      return !(field in data) || data[field] is bool || data[field] == null;
+    }
+
+    function isMapListOrNull(val, maxLen) {
+      return (val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map)) || val == null;
     }
 
     function isOptMapList(data, field, maxLen) {
-      return !(field in data) ||
-        data[field] == null ||
-        (
-          data[field] is list &&
-          data[field].size() <= maxLen &&
-          (data[field].size() == 0 || data[field][0] is map)
-        );
+      return !(field in data) || isMapListOrNull(data[field], maxLen);
     }
 
     // =========================================================================
@@ -261,39 +262,72 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
-    function isValidRecord(data, recordId) {
+    function isValidRecordCore(data, recordId) {
       return data.keys().hasAll([
           'id', 'kind', 'reference', 'title', 'supplier_id', 'status',
           'currency', 'progress', 'amount', 'created_at', 'updated_at',
           'createdAt', 'updatedAt'
         ]) &&
-        data.keys().hasOnly([
-          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
-          'progress', 'amount', 'due', 'eta', 'details', 'sf21_source',
-          'sf21_purchase_order', 'freight_mode', 'carrier_name', 'tracking_number',
-          'flight_number', 'incoterms', 'vessel', 'vessel_imo', 'vessel_mmsi',
-          'voyage', 'pol', 'pod', 'consignee', 'notify_party', 'importer_confirmed',
-          'importer_confirmed_by', 'importer_confirmed_at', 'supplier_confirmed',
-          'supplier_confirmed_by', 'supplier_confirmed_at', 'draft_bl_number',
-          'draft_bl_generated_at', 'claim_category', 'priority', 'claim_attachments',
-          'rfq_lines', 'po_lines', 'containers', 'created_at', 'updated_at',
-          'createdAt', 'updatedAt'
-        ]) &&
         data.id == recordId &&
-        data.kind in ['PO', 'RFQ', 'Shipment', 'Payment', 'Claim', 'Product'] &&
-        isReqStr(data, 'reference', 1, 120) &&
-        isReqStr(data, 'title', 1, 240) &&
-        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
-        isReqStr(data, 'status', 1, 64) &&
+        isStr(data.reference, 1, 120) &&
+        isStr(data.title, 1, 240) &&
+        isValidId(data.supplier_id) &&
+        isStr(data.status, 1, 64) &&
         data.currency in ['USD', 'NZD', 'CNY'] &&
         data.progress is number && data.progress >= 0 && data.progress <= 100 &&
-        isReqStr(data, 'amount', 1, 32) &&
+        isStr(data.amount, 1, 32) &&
+        isStr(data.created_at, 1, 64) &&
+        isStr(data.updated_at, 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRfqRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'rfq_lines',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'details', 4000) &&
+        isOptMapList(data, 'rfq_lines', 250);
+    }
+
+    function isValidPoRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_source',
+          'incoterms', 'pol', 'pod', 'po_lines',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
         isOptStr(data, 'due', 40) &&
         isOptStr(data, 'eta', 40) &&
         isOptStr(data, 'details', 4000) &&
         isOptStr(data, 'sf21_source', 80) &&
+        isOptStr(data, 'incoterms', 64) &&
+        isOptStr(data, 'pol', 120) &&
+        isOptStr(data, 'pod', 120) &&
+        isOptMapList(data, 'po_lines', 500);
+    }
+
+    function isValidShipmentRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_purchase_order',
+          'freight_mode', 'carrier_name', 'tracking_number', 'flight_number',
+          'incoterms', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+          'pol', 'pod', 'consignee', 'notify_party',
+          'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+          'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+          'draft_bl_number', 'draft_bl_generated_at', 'containers',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'details', 4000) &&
         isOptStr(data, 'sf21_purchase_order', 128) &&
-        (!('freight_mode' in data) || data.freight_mode == null || data.freight_mode in ['Container', 'Air Freight']) &&
+        (!('freight_mode' in data) || data.freight_mode in ['Container', 'Air Freight'] || data.freight_mode == null) &&
         isOptStr(data, 'carrier_name', 120) &&
         isOptStr(data, 'tracking_number', 120) &&
         isOptStr(data, 'flight_number', 64) &&
@@ -314,16 +348,55 @@ service cloud.firestore {
         isOptStr(data, 'supplier_confirmed_at', 64) &&
         isOptStr(data, 'draft_bl_number', 120) &&
         isOptStr(data, 'draft_bl_generated_at', 64) &&
+        isOptMapList(data, 'containers', 50);
+    }
+
+    function isValidPaymentRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_purchase_order',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'details', 4000) &&
+        isOptStr(data, 'sf21_purchase_order', 128);
+    }
+
+    function isValidClaimRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'details', 'sf21_purchase_order',
+          'claim_category', 'priority', 'claim_attachments',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'details', 4000) &&
+        isOptStr(data, 'sf21_purchase_order', 128) &&
         isOptStr(data, 'claim_category', 80) &&
-        (!('priority' in data) || data.priority == null || data.priority in ['Low', 'Medium', 'High', 'Critical']) &&
-        isOptMapList(data, 'claim_attachments', 20) &&
-        isOptMapList(data, 'rfq_lines', 250) &&
-        isOptMapList(data, 'po_lines', 500) &&
-        isOptMapList(data, 'containers', 50) &&
-        isReqStr(data, 'created_at', 1, 64) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
-        data.createdAt is timestamp &&
-        data.updatedAt is timestamp;
+        (!('priority' in data) || data.priority in ['Low', 'Medium', 'High', 'Critical'] || data.priority == null) &&
+        isOptMapList(data, 'claim_attachments', 20);
+    }
+
+    function isValidProductRecord(data) {
+      return data.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'details',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'details', 4000);
+    }
+
+    function isValidRecord(data, recordId) {
+      return isValidRecordCore(data, recordId) && (
+        (data.kind == 'RFQ' && isValidRfqRecord(data)) ||
+        (data.kind == 'PO' && isValidPoRecord(data)) ||
+        (data.kind == 'Shipment' && isValidShipmentRecord(data)) ||
+        (data.kind == 'Payment' && isValidPaymentRecord(data)) ||
+        (data.kind == 'Claim' && isValidClaimRecord(data)) ||
+        (data.kind == 'Product' && isValidProductRecord(data))
+      );
     }
 
     function isValidAllocation(data, allocationId) {

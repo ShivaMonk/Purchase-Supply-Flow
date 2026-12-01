@@ -699,6 +699,11 @@ export default function App() {
         messages: new Set(messages.map((m) => m.id)),
         activity: new Set(activity.map((a) => a.id)),
       });
+      try {
+        window.localStorage.setItem('sf22_sample_seeded_v2', '1');
+      } catch {
+        // Ignore storage restrictions inside sandboxed iframes
+      }
       if (inserted > 0) {
         notify(`Saved ${inserted} SupplyFlow V2.2 test records to Firestore.`);
       } else {
@@ -710,6 +715,45 @@ export default function App() {
       setSeedingBusy(false);
     }
   };
+
+  useEffect(() => {
+    if (!authReady || !authUser || !isImporterAdmin || seedingBusy) return;
+    let alreadySeeded = false;
+    try {
+      alreadySeeded = window.localStorage.getItem('sf22_sample_seeded_v2') === '1';
+    } catch {
+      alreadySeeded = false;
+    }
+    if (alreadySeeded) return;
+    let cancelled = false;
+    const runAutoSeed = async () => {
+      setSeedingBusy(true);
+      try {
+        const inserted = await seedSampleTestDataToFirestore();
+        if (cancelled) return;
+        try {
+          window.localStorage.setItem('sf22_sample_seeded_v2', '1');
+        } catch {
+          // Ignore storage restrictions
+        }
+        if (inserted > 0) {
+          notify(`Loaded ${inserted} SupplyFlow V2.2 sample records into Firestore for review.`);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setFatalError(err instanceof Error ? err : new Error(String(err)));
+        }
+      } finally {
+        if (!cancelled) {
+          setSeedingBusy(false);
+        }
+      }
+    };
+    void runAutoSeed();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, authUser, isImporterAdmin]);
 
   // =========================================================================
   // TEAM & ACCESS REQUEST ADMINISTRATION (FIRESTORE)

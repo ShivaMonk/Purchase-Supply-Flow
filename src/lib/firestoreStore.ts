@@ -1,6 +1,7 @@
 import {
   deleteDoc,
   doc,
+  getDoc,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -761,16 +762,20 @@ async function commitSeedChunk(
   // writeBatch so every document gets its own 1,000-expression and 10-lookup rule budget.
   for (let i = 0; i < ops.length; i += concurrency) {
     const slice = ops.slice(i, i + concurrency);
-    await Promise.all(
+    const results = await Promise.all(
       slice.map(async (op) => {
+        const ref = doc(db, op.collection, op.id);
         try {
-          await setDoc(doc(db, op.collection, op.id), op.data);
+          const existingSnap = await getDoc(ref);
+          if (existingSnap.exists()) return 0;
+          await setDoc(ref, op.data);
+          return 1;
         } catch (error) {
           handleFirestoreError(error, OperationType.CREATE, `${stepPath}/${op.id}`);
         }
       }),
     );
-    committed += slice.length;
+    for (const n of results) committed += n;
   }
   return committed;
 }
