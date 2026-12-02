@@ -365,7 +365,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#0F172A]">
-            {isStaff ? 'Supplier Credits' : 'Account Credit Balance'}
+            Supplier Credits
           </h1>
           <p className="mt-1 text-sm text-[#475569]">
             {isStaff

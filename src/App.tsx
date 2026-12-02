@@ -2428,7 +2428,7 @@ export default function App() {
   ).length;
   const canAccessSupplierCredits = isStaff
     ? has('payment_view') || has('payment_write') || has('claims') || isImporterAdmin
-    : has('payment_confirm') || has('claims');
+    : true;
   const activeCreditAccountsCount = (() => {
     const map = new Map<string, number>();
     for (const r of visibleRecords) {
@@ -2513,7 +2513,7 @@ export default function App() {
     },
     {
       id: 'Supplier Credits',
-      label: isStaff ? 'Supplier Credits' : 'Credit Balance',
+      label: 'Supplier Credits',
       icon: <BadgeDollarSign className="h-4 w-4" />,
       show: canAccessSupplierCredits,
       badge: activeCreditAccountsCount || undefined,
