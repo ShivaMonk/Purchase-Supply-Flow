@@ -50,6 +50,56 @@ export const TEAM_ROLE_DEFAULTS: Record<TeamRole, PermissionKey[]> = {
   logistics: ['production', 'confirm', 'shipping', 'customs', 'claims', 'chat', 'files'],
 };
 
+export const IMPORTER_AUTHORITY_KEYS: PermissionKey[] = [
+  'team',
+  'suppliers',
+  'orders',
+  'approve',
+  'production',
+  'confirm',
+  'shipping',
+  'customs',
+  'payment_view',
+  'payment_write',
+  'receipt',
+  'claims',
+  'chat',
+  'files',
+];
+
+export const SUPPLIER_AUTHORITY_KEYS: PermissionKey[] = [
+  'quote',
+  'production',
+  'confirm',
+  'shipping',
+  'customs',
+  'payment_confirm',
+  'claims',
+  'chat',
+  'files',
+];
+
+export function getAuthorityKeysForRole(role: BaseRole): PermissionKey[] {
+  return role === 'supplier' ? SUPPLIER_AUTHORITY_KEYS : IMPORTER_AUTHORITY_KEYS;
+}
+
+export function getDefaultAuthorityKeys(role: BaseRole, teamRole: TeamRole): PermissionKey[] {
+  const allowed = new Set(getAuthorityKeysForRole(role));
+  return (TEAM_ROLE_DEFAULTS[teamRole] || []).filter((k) => allowed.has(k));
+}
+
+export function buildPermissionsMap(
+  role: BaseRole,
+  selectedKeys: PermissionKey[],
+): Partial<Record<PermissionKey, boolean>> {
+  const selected = new Set(selectedKeys);
+  const result: Partial<Record<PermissionKey, boolean>> = {};
+  for (const key of getAuthorityKeysForRole(role)) {
+    result[key] = selected.has(key);
+  }
+  return result;
+}
+
 export function resolvePermissions(profile: UserProfile | null): PermissionKey[] {
   if (!profile) return [];
   const base = new Set<PermissionKey>(TEAM_ROLE_DEFAULTS[profile.team_role] || []);

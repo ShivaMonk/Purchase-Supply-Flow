@@ -8,6 +8,7 @@ import {
   ClipboardList,
   Clock,
   Database,
+  Eye,
   FileCheck2,
   FileWarning,
   PieChart,
@@ -65,6 +66,7 @@ interface DashboardViewProps {
   onOpenPO: (poId: string) => void;
   onOpenShipment: (shipmentId: string) => void;
   onSeedSampleData: () => void;
+  onPreviewSupplier?: () => void;
 }
 
 type DateRangeKey = '30d' | '90d' | 'all';
@@ -138,6 +140,7 @@ export function DashboardView({
   onOpenPO,
   onOpenShipment,
   onSeedSampleData,
+  onPreviewSupplier,
 }: DashboardViewProps) {
   const [dateRange, setDateRange] = useState<DateRangeKey>('all');
   const [hoveredDonut, setHoveredDonut] = useState<string | null>(null);
@@ -232,7 +235,7 @@ export function DashboardView({
   );
 
   const openRFQs = useMemo(
-    () => rfqs.filter((r) => !['Closed', 'Cancelled'].includes(r.status)),
+    () => rfqs.filter((r) => !['Closed', 'Cancelled', 'Converted'].includes(r.status)),
     [rfqs],
   );
   const quotedRfqsReady = useMemo(
@@ -537,7 +540,17 @@ export function DashboardView({
             <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400" />
           </div>
 
-          {isImporterAdmin && allRecordsCount < 9 && (
+          {isImporterAdmin && isStaff && onPreviewSupplier && suppliers.length > 0 && (
+            <button
+              type="button"
+              onClick={onPreviewSupplier}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 whitespace-nowrap cursor-pointer"
+            >
+              <Eye className="h-3.5 w-3.5" /> Preview Supplier View
+            </button>
+          )}
+
+          {isImporterAdmin && isStaff && allRecordsCount < 9 && (
             <button
               type="button"
               disabled={seedingBusy}
@@ -583,7 +596,9 @@ export function DashboardView({
             <ShoppingCart className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">Open POs</div>
+            <div className="text-xs font-semibold text-slate-600 truncate">
+              {isStaff ? 'Open POs' : 'Assigned POs'}
+            </div>
             <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
               {openPOs.length}
             </div>
@@ -593,7 +608,7 @@ export function DashboardView({
           </div>
         </button>
 
-        {/* 2. At-Risk POs */}
+        {/* 2. At-Risk POs / Needs Confirmation */}
         <button
           type="button"
           onClick={() => onNavigate('Purchase Orders')}
@@ -603,7 +618,9 @@ export function DashboardView({
             <AlertTriangle className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">At-Risk POs</div>
+            <div className="text-xs font-semibold text-slate-600 truncate">
+              {isStaff ? 'At-Risk POs' : 'Action Needed'}
+            </div>
             <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
               {atRiskPOs.length}
             </div>
@@ -612,7 +629,7 @@ export function DashboardView({
                 atRiskPOs.length > 0 ? 'text-rose-600' : 'text-emerald-600'
               }`}
             >
-              {atRiskPOs.length > 0 ? '▲ Needs confirmation' : 'All on track'}
+              {atRiskPOs.length > 0 ? '▲ Needs confirmation' : 'All confirmed'}
             </div>
           </div>
         </button>
@@ -637,7 +654,7 @@ export function DashboardView({
           </div>
         </button>
 
-        {/* 4. AP Due (30d) */}
+        {/* 4. AP Due (30d) / Receivables */}
         <button
           type="button"
           onClick={() => onNavigate('Payments')}
@@ -647,7 +664,9 @@ export function DashboardView({
             <Wallet className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">AP Due (30d)</div>
+            <div className="text-xs font-semibold text-slate-600 truncate">
+              {isStaff ? 'AP Due (30d)' : 'Balance Due'}
+            </div>
             <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
               {formatCompactMoney(apDueSummary.unpaidTotal)}
             </div>
@@ -685,7 +704,7 @@ export function DashboardView({
           </div>
         </button>
 
-        {/* 6. Open RFQs */}
+        {/* 6. Open RFQs / RFQs to Quote */}
         <button
           type="button"
           onClick={() => onNavigate('RFQs')}
@@ -695,12 +714,20 @@ export function DashboardView({
             <ClipboardList className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">Open RFQs</div>
+            <div className="text-xs font-semibold text-slate-600 truncate">
+              {isStaff ? 'Open RFQs' : 'RFQs to Quote'}
+            </div>
             <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
               {openRFQs.length}
             </div>
             <div className="mt-1 text-[11px] font-semibold text-amber-700 truncate">
-              {quotedRfqsReady > 0 ? `${quotedRfqsReady} quoted` : 'Awaiting quotes'}
+              {isStaff
+                ? quotedRfqsReady > 0
+                  ? `${quotedRfqsReady} quoted`
+                  : 'Awaiting quotes'
+                : openRFQs.length > 0
+                ? 'Submit pricing'
+                : 'All quoted'}
             </div>
           </div>
         </button>

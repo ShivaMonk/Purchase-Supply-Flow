@@ -257,6 +257,8 @@ export interface PaymentInstallment {
   supplier_confirmed_at?: string;
 }
 
+export type ClaimOutcome = 'Credit Added' | 'Replacement Issued' | 'Declined';
+
 export interface SFRecord {
   id: string;
   kind: RecordKind;
@@ -296,6 +298,12 @@ export interface SFRecord {
   claim_category?: string;
   priority?: 'Low' | 'Medium' | 'High' | 'Critical';
   claim_attachments?: MediaAttachment[];
+  claim_outcome?: ClaimOutcome;
+  claim_outcome_amount?: string;
+  claim_outcome_ref?: string;
+  claim_outcome_notes?: string;
+  claim_outcome_by?: string;
+  claim_outcome_at?: string;
   created_at: string;
   updated_at: string;
   rfq_lines?: RFQLine[];

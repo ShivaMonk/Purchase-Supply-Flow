@@ -79,8 +79,15 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const [negotiateNoteInput, setNegotiateNoteInput] = useState('');
   const [imageError, setImageError] = useState('');
 
-  const requestEditable = isStaff && canWrite && (!rfq || ['Open', 'Quoted'].includes(rfq.status));
-  const quoteEditable = !isStaff && canQuote && Boolean(rfq) && ['Open', 'Quoted'].includes(rfq?.status || '');
+  React.useEffect(() => {
+    if (rfq?.rfq_lines?.length) {
+      setLines(rfq.rfq_lines.map((l) => ({ ...l })));
+    }
+  }, [rfq?.id, rfq?.updated_at]);
+
+  const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
+  const requestEditable = isStaff && canWrite && (!rfq || !rfqLocked);
+  const quoteEditable = !isStaff && canQuote && Boolean(rfq) && !rfqLocked;
 
   const summary = useMemo(() => summarizeRFQLines(lines), [lines]);
 
@@ -246,6 +253,13 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            const submittedLines = quoteEditable
+              ? lines.map((l) =>
+                  l.approval_status === 'Negotiate' && String(l.price || '').trim() !== ''
+                    ? { ...l, approval_status: 'Pending' as const }
+                    : l,
+                )
+              : lines;
             onSaveRFQ({
               id: rfq?.id,
               reference,
@@ -255,7 +269,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               due,
               details,
               status: quoteEditable ? 'Quoted' : rfq?.status || 'Open',
-              lines,
+              lines: submittedLines,
             });
           }}
           className="space-y-4"
@@ -357,6 +371,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 <span className="font-mono-tabular">
                   {selectedLineIds.size} selected · {summary.approvedCount}/{lines.length} approved
                 </span>
+                <span className="hidden sm:inline text-[11px] text-emerald-700 font-medium">
+                  · Approved items move straight to Purchase Orders
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -371,7 +388,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   onClick={() => handleBulkDecision('Approved')}
                   className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
                 >
-                  <Check className="h-3.5 w-3.5" /> Bulk Approve ({selectedLineIds.size})
+                  <Check className="h-3.5 w-3.5" /> Approve &amp; Move to PO ({selectedLineIds.size})
                 </button>
                 <button
                   type="button"
@@ -399,7 +416,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               const suggestions = activeSuggestIndex === idx ? getSuggestions(line.internal_sku || line.supplier_sku || line.description) : [];
               const metrics = calculateLineMetrics({
                 quantity: line.quantity,
-                unit_price: line.price || line.target || '0',
+                unit_price: isStaff ? line.price || line.target || '0' : line.price || '0',
                 units_per_carton: line.units_per_carton || 1,
                 carton_cbm: line.carton_cbm || '0',
                 carton_gross_kg: line.carton_gross_kg || '0',
@@ -432,6 +449,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       >
                         {line.approval_status}
                       </span>
+                      {line.consolidated_po_id && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                            <Check className="h-3 w-3" /> Moved to PO
+                          </span>
+                        </>
+                      )}
                       {line.negotiation_note && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -450,14 +475,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       )}
                     </div>
                     <div className="flex items-center gap-2">
-                      {isStaff && canApprove && rfq && (
+                      {isStaff && canApprove && rfq && !line.consolidated_po_id && (
                         <>
                           <button
                             type="button"
                             onClick={() => handleSingleDecision(line.id, 'Approved')}
                             className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
                           >
-                            Approve
+                            Approve → PO
                           </button>
                           <button
                             type="button"
@@ -619,9 +644,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         step="0.01"
                         min="0"
                         disabled={!quoteEditable}
+                        placeholder={quoteEditable ? 'Enter unit price' : '—'}
                         value={line.price || ''}
                         onChange={(e) => updateLine(idx, { price: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                        className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] ${
+                          quoteEditable
+                            ? 'border-[#1D5CF0] bg-white ring-1 ring-[#1D5CF0]/20 focus:outline-none focus:ring-2 focus:ring-[#1D5CF0]/40'
+                            : 'border-[#CBD5E1]'
+                        }`}
                       />
                     </label>
                     <div className="text-xs font-mono-tabular text-[#475569] pb-1.5">
@@ -725,13 +755,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 {summary.totalCartons} ctns · {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM · {formatPlainScaled(summary.totalGrossKgScaled2, 2)} kg
               </span>
             </div>
-            {(requestEditable || quoteEditable) && (
+            {(requestEditable || quoteEditable) ? (
               <button
                 type="submit"
                 className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
               >
                 {quoteEditable ? 'Submit Supplier Quotation' : 'Save RFQ'}
               </button>
+            ) : (
+              <span className="text-xs text-[#64748B]">
+                {rfqLocked
+                  ? `Read-only (${rfq?.status})`
+                  : !isStaff && !canQuote
+                  ? 'Quoting permission required to enter supplier prices'
+                  : 'Read-only view'}
+              </span>
             )}
           </div>
         </form>

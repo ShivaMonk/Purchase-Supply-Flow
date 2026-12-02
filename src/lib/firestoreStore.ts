@@ -123,6 +123,12 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
   if (rec.claim_attachments !== undefined) {
     cleaned.claim_attachments = rec.claim_attachments.slice(0, 20).map(sanitizeAttachmentForFirestore);
   }
+  if (rec.claim_outcome !== undefined) cleaned.claim_outcome = rec.claim_outcome;
+  if (rec.claim_outcome_amount !== undefined) cleaned.claim_outcome_amount = String(rec.claim_outcome_amount).slice(0, 32);
+  if (rec.claim_outcome_ref !== undefined) cleaned.claim_outcome_ref = rec.claim_outcome_ref.slice(0, 120);
+  if (rec.claim_outcome_notes !== undefined) cleaned.claim_outcome_notes = rec.claim_outcome_notes.slice(0, 1000);
+  if (rec.claim_outcome_by !== undefined) cleaned.claim_outcome_by = rec.claim_outcome_by.slice(0, 120);
+  if (rec.claim_outcome_at !== undefined) cleaned.claim_outcome_at = rec.claim_outcome_at.slice(0, 64);
   if (rec.rfq_lines !== undefined) {
     cleaned.rfq_lines = rec.rfq_lines.slice(0, 250).map((line) =>
       stripUndefined({
@@ -219,6 +225,7 @@ export async function approveAccessRequestInFirestore(
     supplier_id: string | null;
     country: string;
     timezone: string;
+    permissions?: Partial<Record<PermissionKey, boolean>>;
   },
   hasExistingProfile: boolean,
 ): Promise<void> {
@@ -234,7 +241,7 @@ export async function approveAccessRequestInFirestore(
     email: request.email.toLowerCase(),
     supplier_id: assignment.role === 'supplier' ? assignment.supplier_id : null,
     team_role: assignment.team_role,
-    permissions: {},
+    permissions: assignment.permissions || {},
     approval_status: 'approved' as const,
     country: assignment.country.slice(0, 80),
     timezone: assignment.timezone.slice(0, 80),

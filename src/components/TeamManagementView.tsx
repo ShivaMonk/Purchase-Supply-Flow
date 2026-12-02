@@ -2,14 +2,19 @@ import React, { useMemo, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
+  Save,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   UserCheck,
   Users,
   XCircle,
 } from 'lucide-react';
 import {
+  buildPermissionsMap,
+  getAuthorityKeysForRole,
+  getDefaultAuthorityKeys,
   getUserSeatUsage,
   PERMISSION_LABELS,
   resolvePermissions,
@@ -17,7 +22,7 @@ import {
   validateUserSeatLimit,
 } from '../lib/permissions';
 import { COUNTRY_LOCATIONS, resolveUserLocation, timezoneForCountry } from '../lib/timezone';
-import type { AccessRequest, BaseRole, Supplier, TeamRole, UserProfile } from '../lib/types';
+import type { AccessRequest, BaseRole, PermissionKey, Supplier, TeamRole, UserProfile } from '../lib/types';
 
 interface TeamManagementViewProps {
   profiles: UserProfile[];
@@ -33,13 +38,19 @@ interface TeamManagementViewProps {
       supplier_id: string | null;
       country: string;
       timezone: string;
+      permissions?: Partial<Record<PermissionKey, boolean>>;
     },
   ) => Promise<{ ok: true } | { ok: false; error: string }>;
   onDeclineAccessRequest: (uid: string, reviewNote: string) => Promise<void>;
   onRemoveUser: (userId: string) => Promise<void>;
   onUpdateUserAssignment: (
     userId: string,
-    patch: { role: BaseRole; team_role: TeamRole; supplier_id: string | null },
+    patch: {
+      role: BaseRole;
+      team_role: TeamRole;
+      supplier_id: string | null;
+      permissions?: Partial<Record<PermissionKey, boolean>>;
+    },
   ) => Promise<void>;
 }
 
@@ -49,6 +60,14 @@ interface DraftApprovalState {
   supplier_id: string;
   country: string;
   review_note: string;
+  selected_permissions: PermissionKey[];
+}
+
+interface MemberAuthorityDraft {
+  role: BaseRole;
+  team_role: TeamRole;
+  supplier_id: string | null;
+  selected_permissions: PermissionKey[];
 }
 
 export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
@@ -77,18 +96,24 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
   );
 
   const [drafts, setDrafts] = useState<Record<string, DraftApprovalState>>({});
+  const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
+  const [memberDraft, setMemberDraft] = useState<MemberAuthorityDraft | null>(null);
+  const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
   const [approvalError, setApprovalError] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
 
   const getDraft = (req: AccessRequest): DraftApprovalState => {
     if (drafts[req.uid]) return drafts[req.uid];
     const isSup = req.requested_side === 'supplier';
+    const role: BaseRole = isSup ? 'supplier' : 'employee';
+    const teamRole: TeamRole = isSup ? 'sales' : 'purchasing';
     return {
-      role: isSup ? 'supplier' : 'employee',
-      team_role: isSup ? 'sales' : 'purchasing',
+      role,
+      team_role: teamRole,
       supplier_id: isSup ? suppliers[0]?.id || '' : '',
       country: req.country || (isSup ? 'China (Yiwu)' : 'New Zealand'),
       review_note: '',
+      selected_permissions: getDefaultAuthorityKeys(role, teamRole),
     };
   };
 
@@ -98,6 +123,58 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
       ...prev,
       [req.uid]: { ...current, ...patch },
     }));
+  };
+
+  const toggleDraftPermission = (req: AccessRequest, perm: PermissionKey) => {
+    const current = getDraft(req);
+    const exists = current.selected_permissions.includes(perm);
+    const next = exists
+      ? current.selected_permissions.filter((k) => k !== perm)
+      : [...current.selected_permissions, perm];
+    setDraftField(req, { selected_permissions: next });
+  };
+
+  const startEditingMember = (member: UserProfile) => {
+    setEditingMemberId(member.id);
+    setMemberDraft({
+      role: member.role,
+      team_role: member.team_role,
+      supplier_id: member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null,
+      selected_permissions: resolvePermissions(member),
+    });
+  };
+
+  const cancelEditingMember = () => {
+    setEditingMemberId(null);
+    setMemberDraft(null);
+  };
+
+  const toggleMemberDraftPermission = (perm: PermissionKey) => {
+    if (!memberDraft) return;
+    const exists = memberDraft.selected_permissions.includes(perm);
+    setMemberDraft({
+      ...memberDraft,
+      selected_permissions: exists
+        ? memberDraft.selected_permissions.filter((k) => k !== perm)
+        : [...memberDraft.selected_permissions, perm],
+    });
+  };
+
+  const handleSaveMemberAuthorities = async (member: UserProfile) => {
+    if (!memberDraft) return;
+    setSavingMemberId(member.id);
+    try {
+      await onUpdateUserAssignment(member.id, {
+        role: memberDraft.role,
+        team_role: memberDraft.team_role,
+        supplier_id: memberDraft.role === 'supplier' ? memberDraft.supplier_id : null,
+        permissions: buildPermissionsMap(memberDraft.role, memberDraft.selected_permissions),
+      });
+      setEditingMemberId(null);
+      setMemberDraft(null);
+    } finally {
+      setSavingMemberId(null);
+    }
   };
 
   const supplierName = (id?: string | null) =>
@@ -124,6 +201,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
         supplier_id: d.role === 'supplier' ? d.supplier_id : null,
         country: d.country,
         timezone: timezoneForCountry(d.country, d.role),
+        permissions: buildPermissionsMap(d.role, d.selected_permissions),
       });
       if (!res.ok) setApprovalError(res.error);
     } finally {
@@ -277,6 +355,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                                 role: nextRole,
                                 team_role: nextTeamRole,
                                 supplier_id: nextRole === 'supplier' ? d.supplier_id || suppliers[0]?.id || '' : '',
+                                selected_permissions: getDefaultAuthorityKeys(nextRole, nextTeamRole),
                               });
                             }}
                             className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
@@ -293,9 +372,12 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                             value={d.team_role}
                             onChange={(e) => {
                               const tr = e.target.value as TeamRole;
+                              const nextRole: BaseRole =
+                                d.role === 'supplier' ? 'supplier' : tr === 'admin' ? 'importer' : 'employee';
                               setDraftField(req, {
                                 team_role: tr,
-                                role: d.role === 'supplier' ? 'supplier' : tr === 'admin' ? 'importer' : 'employee',
+                                role: nextRole,
+                                selected_permissions: getDefaultAuthorityKeys(nextRole, tr),
                               });
                             }}
                             className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
@@ -363,6 +445,72 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                             className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                           />
                         </label>
+                      </div>
+
+                      {/* Granular Authorities Selection */}
+                      <div className="rounded-[4px] border border-[#E2E8F0] bg-[#F8FAFC] p-3 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
+                            <SlidersHorizontal className="h-3.5 w-3.5 text-[#1D5CF0]" />
+                            <span>
+                              Select Authorities to Grant ({d.selected_permissions.length} / {getAuthorityKeysForRole(d.role).length})
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftField(req, {
+                                  selected_permissions: getAuthorityKeysForRole(d.role),
+                                })
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#EFF6FF] hover:text-[#1D5CF0]"
+                            >
+                              Select All
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDraftField(req, {
+                                  selected_permissions: getDefaultAuthorityKeys(d.role, d.team_role),
+                                })
+                              }
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#EFF6FF] hover:text-[#1D5CF0]"
+                            >
+                              Role Defaults
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setDraftField(req, { selected_permissions: [] })}
+                              className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#64748B] hover:bg-red-50 hover:text-red-700"
+                            >
+                              Clear
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                          {getAuthorityKeysForRole(d.role).map((perm) => {
+                            const checked = d.selected_permissions.includes(perm);
+                            return (
+                              <label
+                                key={perm}
+                                className={`flex cursor-pointer items-center gap-2 rounded-[3px] border px-2.5 py-1.5 text-xs transition-colors ${
+                                  checked
+                                    ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#0F172A] font-medium'
+                                    : 'border-[#E2E8F0] bg-white text-[#64748B] hover:border-[#CBD5E1]'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => toggleDraftPermission(req, perm)}
+                                  className="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#1D5CF0] focus:ring-[#1D5CF0]"
+                                />
+                                <span>{PERMISSION_LABELS[perm]}</span>
+                              </label>
+                            );
+                          })}
+                        </div>
                       </div>
 
                       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -451,18 +599,29 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-[#475569]">
                     <Shield className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                    {isPrimaryAdmin ? (
+                    {isPrimaryAdmin || !canApproveLoginEmails ? (
                       <span>{ROLE_NAMES[member.team_role]}</span>
                     ) : (
                       <>
                         <select
-                          value={member.team_role}
+                          value={editingMemberId === member.id && memberDraft ? memberDraft.team_role : member.team_role}
                           onChange={(e) => {
-                            const nextRole = e.target.value as TeamRole;
-                            void onUpdateUserAssignment(member.id, {
-                              role: member.role === 'supplier' ? 'supplier' : nextRole === 'admin' ? 'importer' : 'employee',
-                              team_role: nextRole,
-                              supplier_id: member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null,
+                            const nextTeamRole = e.target.value as TeamRole;
+                            const nextRole: BaseRole =
+                              member.role === 'supplier'
+                                ? 'supplier'
+                                : nextTeamRole === 'admin'
+                                ? 'importer'
+                                : 'employee';
+                            const nextSupplierId =
+                              member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null;
+                            const defaultPerms = getDefaultAuthorityKeys(nextRole, nextTeamRole);
+                            setEditingMemberId(member.id);
+                            setMemberDraft({
+                              role: nextRole,
+                              team_role: nextTeamRole,
+                              supplier_id: nextSupplierId,
+                              selected_permissions: defaultPerms,
                             });
                           }}
                           className="rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
@@ -483,13 +642,22 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
                         {member.role === 'supplier' && (
                           <select
-                            value={member.supplier_id || ''}
+                            value={
+                              editingMemberId === member.id && memberDraft
+                                ? memberDraft.supplier_id || ''
+                                : member.supplier_id || ''
+                            }
                             onChange={(e) => {
-                              void onUpdateUserAssignment(member.id, {
-                                role: 'supplier',
-                                team_role: member.team_role,
-                                supplier_id: e.target.value,
-                              });
+                              const nextSupplierId = e.target.value;
+                              if (editingMemberId === member.id && memberDraft) {
+                                setMemberDraft({ ...memberDraft, supplier_id: nextSupplierId });
+                              } else {
+                                void onUpdateUserAssignment(member.id, {
+                                  role: 'supplier',
+                                  team_role: member.team_role,
+                                  supplier_id: nextSupplierId,
+                                });
+                              }
                             }}
                             className="rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
                           >
@@ -503,28 +671,138 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                       </>
                     )}
                   </div>
-                  {!isPrimaryAdmin && (
-                    <button
-                      type="button"
-                      onClick={() => void onRemoveUser(member.id)}
-                      className="inline-flex items-center gap-1 rounded-[3px] border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
-                    >
-                      <Trash2 className="h-3 w-3" /> Remove Seat
-                    </button>
+                  {!isPrimaryAdmin && canApproveLoginEmails && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          editingMemberId === member.id ? cancelEditingMember() : startEditingMember(member)
+                        }
+                        className={`inline-flex items-center gap-1 rounded-[3px] border px-2.5 py-1 text-xs font-medium ${
+                          editingMemberId === member.id
+                            ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
+                            : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <SlidersHorizontal className="h-3 w-3" />
+                        {editingMemberId === member.id ? 'Close Editor' : 'Edit Authorities'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void onRemoveUser(member.id)}
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
+                      >
+                        <Trash2 className="h-3 w-3" /> Remove Seat
+                      </button>
+                    </>
                   )}
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 text-[11px] text-[#475569]">
-                {resolvePermissions(member).map((cap) => (
-                  <span
-                    key={cap}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5"
-                  >
-                    <CheckCircle2 className="h-3 w-3 text-emerald-600" /> {PERMISSION_LABELS[cap]}
-                  </span>
-                ))}
-              </div>
+              {editingMemberId === member.id && memberDraft ? (
+                <div className="rounded-[4px] border border-[#BFDBFE] bg-[#F8FAFC] p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
+                      <SlidersHorizontal className="h-3.5 w-3.5 text-[#1D5CF0]" />
+                      <span>
+                        Authorities for {member.name} ({ROLE_NAMES[memberDraft.team_role]}) —{' '}
+                        {memberDraft.selected_permissions.length} / {getAuthorityKeysForRole(memberDraft.role).length} granted
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMemberDraft({
+                            ...memberDraft,
+                            selected_permissions: getAuthorityKeysForRole(memberDraft.role),
+                          })
+                        }
+                        className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#EFF6FF] hover:text-[#1D5CF0]"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMemberDraft({
+                            ...memberDraft,
+                            selected_permissions: getDefaultAuthorityKeys(memberDraft.role, memberDraft.team_role),
+                          })
+                        }
+                        className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#EFF6FF] hover:text-[#1D5CF0]"
+                      >
+                        Role Defaults
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setMemberDraft({ ...memberDraft, selected_permissions: [] })}
+                        className="rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#64748B] hover:bg-red-50 hover:text-red-700"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {getAuthorityKeysForRole(memberDraft.role).map((perm) => {
+                      const checked = memberDraft.selected_permissions.includes(perm);
+                      return (
+                        <label
+                          key={perm}
+                          className={`flex cursor-pointer items-center gap-2 rounded-[3px] border px-2.5 py-1.5 text-xs transition-colors ${
+                            checked
+                              ? 'border-[#93C5FD] bg-[#EFF6FF] text-[#0F172A] font-medium'
+                              : 'border-[#E2E8F0] bg-white text-[#64748B] hover:border-[#CBD5E1]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleMemberDraftPermission(perm)}
+                            className="h-3.5 w-3.5 rounded border-[#CBD5E1] text-[#1D5CF0] focus:ring-[#1D5CF0]"
+                          />
+                          <span>{PERMISSION_LABELS[perm]}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={cancelEditingMember}
+                      className="rounded-[3px] border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#475569] hover:bg-[#F1F5F9]"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingMemberId === member.id}
+                      onClick={() => void handleSaveMemberAuthorities(member)}
+                      className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50"
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      {savingMemberId === member.id ? 'Saving...' : 'Save Role & Authorities'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-1.5 text-[11px] text-[#475569]">
+                  {resolvePermissions(member).length > 0 ? (
+                    resolvePermissions(member).map((cap) => (
+                      <span
+                        key={cap}
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5"
+                      >
+                        <CheckCircle2 className="h-3 w-3 text-emerald-600" /> {PERMISSION_LABELS[cap]}
+                      </span>
+                    ))
+                  ) : (
+                    <span className="italic text-[#94A3B8]">No authorities assigned (read-only access)</span>
+                  )}
+                </div>
+              )}
             </div>
           );
         })}

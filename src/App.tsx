@@ -121,6 +121,7 @@ import type {
   AlertItem,
   BaseRole,
   CatalogueProduct,
+  ClaimOutcome,
   ContainerRecord,
   CurrencyCode,
   CustomDocument,
@@ -806,6 +807,7 @@ export default function App() {
       supplier_id: string | null;
       country: string;
       timezone: string;
+      permissions?: Partial<Record<PermissionKey, boolean>>;
     },
   ): Promise<{ ok: true } | { ok: false; error: string }> => {
     if (!activeProfile || !canApproveLoginEmails(activeProfile)) {
@@ -867,7 +869,12 @@ export default function App() {
 
   const handleUpdateUserAssignment = async (
     userId: string,
-    patch: { role: BaseRole; team_role: TeamRole; supplier_id: string | null },
+    patch: {
+      role: BaseRole;
+      team_role: TeamRole;
+      supplier_id: string | null;
+      permissions?: Partial<Record<PermissionKey, boolean>>;
+    },
   ) => {
     const target = profiles.find((p) => p.id === userId);
     if (!target) return;
@@ -879,10 +886,10 @@ export default function App() {
       'USER_ROLE_UPDATED',
       `Updated ${target.name} to ${patch.role} (${ROLE_NAMES[patch.team_role]})${
         patch.supplier_id ? ` · ${supplierName(patch.supplier_id)}` : ''
-      }.`,
+      }${patch.permissions ? ' with custom authorities' : ''}.`,
       patch.supplier_id || '',
     );
-    notify(`Updated assignment for ${target.name}.`);
+    notify(`Updated role & authorities for ${target.name}.`);
   };
 
   // =========================================================================
@@ -1006,6 +1013,7 @@ export default function App() {
         : {
             status: data.status,
             amount: amountStr,
+            details: data.details,
             updated_at: now,
             rfq_lines: mergedLines,
           };
@@ -1097,6 +1105,160 @@ export default function App() {
     );
 
     runAsync(async () => {
+      if (decision === 'Approved') {
+        const linesToMove = updatedLines.filter(
+          (l) => lineIds.includes(l.id) && l.approval_status === 'Approved' && !l.consolidated_po_id,
+        );
+
+        let movedPoRef = '';
+        let finalLines = updatedLines;
+
+        if (linesToMove.length > 0) {
+          // Reuse an existing Draft PO already started from this RFQ (same supplier & currency), or create a new PO straight away
+          const existingDraftPo = records.find(
+            (r) =>
+              r.kind === 'PO' &&
+              r.status === 'Draft' &&
+              r.supplier_id === targetRfq.supplier_id &&
+              r.currency === targetRfq.currency &&
+              (r.po_lines || []).some((pl) => pl.source_rfq_id === targetRfq.id),
+          );
+
+          const targetPoId = existingDraftPo ? existingDraftPo.id : `rec-po-${Date.now()}`;
+          const targetPoRef = existingDraftPo
+            ? existingDraftPo.reference
+            : `PO-2026-${Math.floor(120 + (Date.now() % 850))}`;
+          movedPoRef = targetPoRef;
+
+          const startLineNo = existingDraftPo ? (existingDraftPo.po_lines?.length || 0) + 1 : 1;
+          const newPoLines: POLine[] = linesToMove.map((l, idx) => ({
+            id: `pol-${Date.now()}-${idx + 1}`,
+            po_id: targetPoId,
+            line_no: startLineNo + idx,
+            source_rfq_id: targetRfq.id,
+            source_rfq_ref: targetRfq.reference,
+            source_rfq_line_id: l.id,
+            product_id: l.product_id,
+            internal_sku: l.internal_sku,
+            supplier_sku: l.supplier_sku,
+            name: l.description,
+            quantity: l.approved_qty || l.quantity,
+            unit: l.unit,
+            unit_price: l.price || l.target || '0.00',
+            units_per_carton: l.units_per_carton || 1,
+            carton_cbm: l.carton_cbm || '0.0000',
+            carton_gross_kg: l.carton_gross_kg || '0.00',
+            carton_net_kg: l.carton_net_kg || '0.00',
+            supplier_confirmed: false,
+            importer_confirmed: true,
+            importer_confirmed_by: activeProfile.name,
+            importer_confirmed_at: now,
+            production_status: 'Pending',
+          }));
+
+          if (existingDraftPo) {
+            const mergedPoLines = [...(existingDraftPo.po_lines || []), ...newPoLines];
+            const summary = summarizePOLines(mergedPoLines);
+            await updateRecordInFirestore(existingDraftPo.id, {
+              po_lines: mergedPoLines,
+              amount: formatPlainScaled(summary.totalAmountCents, 2),
+              updated_at: now,
+            });
+          } else {
+            const summary = summarizePOLines(newPoLines);
+            const newPO: SFRecord = {
+              id: targetPoId,
+              kind: 'PO',
+              reference: targetPoRef,
+              title: targetRfq.title,
+              supplier_id: targetRfq.supplier_id,
+              status: 'Draft',
+              currency: targetRfq.currency,
+              progress: 10,
+              amount: formatPlainScaled(summary.totalAmountCents, 2),
+              incoterms: 'FOB',
+              sf21_source: 'rfq-auto',
+              details: `Automatically created from approved items on ${targetRfq.reference}.`,
+              created_at: now,
+              updated_at: now,
+              po_lines: newPoLines,
+            };
+            await createRecordInFirestore(newPO);
+          }
+
+          const movedIds = new Set(linesToMove.map((l) => l.id));
+          finalLines = updatedLines.map((l) =>
+            movedIds.has(l.id) ? { ...l, consolidated_po_id: targetPoId } : l,
+          );
+
+          const newPrices: PriceHistoryEntry[] = newPoLines.map((l, i) => ({
+            id: `ph-po-${Date.now()}-${i}`,
+            product_id: l.product_id,
+            internal_sku: l.internal_sku,
+            supplier_sku: l.supplier_sku,
+            supplier_id: targetRfq.supplier_id,
+            currency: targetRfq.currency,
+            unit_price: l.unit_price,
+            source_type: 'PO',
+            source_ref: targetPoRef,
+            recorded_at: now,
+          }));
+          await createPriceHistoryBatch(newPrices);
+
+          await createAlertInFirestore({
+            id: `al-po-${Date.now()}`,
+            record_id: targetPoId,
+            supplier_id: targetRfq.supplier_id,
+            user_id: activeProfile.id,
+            body: `${targetRfq.reference}: ${linesToMove.length} approved item(s) moved straight to ${targetPoRef}`,
+            seen: false,
+            created_at: now,
+          });
+
+          logActivity(
+            'PO',
+            targetPoId,
+            targetPoRef,
+            'RFQ_APPROVED_TO_PO',
+            `Approved ${linesToMove.length} line(s) from ${targetRfq.reference} and moved straight to ${targetPoRef}.`,
+            targetRfq.supplier_id,
+          );
+        }
+
+        const approvedCount = finalLines.filter((l) => l.approval_status === 'Approved').length;
+        const hasPendingOrNegotiate = finalLines.some(
+          (l) => l.approval_status === 'Pending' || l.approval_status === 'Negotiate',
+        );
+        const nextRfqStatus =
+          !hasPendingOrNegotiate && approvedCount > 0 ? 'Converted' : targetRfq.status;
+        const nextRfqProgress =
+          finalLines.length > 0 ? Math.round((approvedCount / finalLines.length) * 100) : 100;
+
+        await updateRecordInFirestore(rfqId, {
+          rfq_lines: finalLines,
+          status: nextRfqStatus,
+          progress: nextRfqProgress,
+          updated_at: now,
+        });
+
+        logActivity(
+          'RFQ',
+          rfqId,
+          targetRfq.reference,
+          'RFQ_LINES_APPROVED',
+          movedPoRef
+            ? `Approved ${lineIds.length} product line(s) on ${targetRfq.reference} and moved straight to ${movedPoRef}.`
+            : `Approved ${lineIds.length} product line(s) on ${targetRfq.reference}.`,
+          targetRfq.supplier_id,
+        );
+        notify(
+          movedPoRef
+            ? `Approved ${lineIds.length} item(s) and moved straight to Purchase Order ${movedPoRef}.`
+            : `Approved ${lineIds.length} RFQ line(s).`,
+        );
+        return;
+      }
+
       await updateRecordInFirestore(rfqId, {
         rfq_lines: updatedLines,
         updated_at: now,
@@ -1785,6 +1947,75 @@ export default function App() {
     });
   };
 
+  const handleRecordClaimOutcome = (
+    claimId: string,
+    payload: {
+      outcome: ClaimOutcome;
+      outcome_amount?: string;
+      outcome_ref?: string;
+      outcome_notes?: string;
+      closeCase?: boolean;
+    },
+  ) => {
+    if (!activeProfile) return;
+    const now = new Date().toISOString();
+    const rec = records.find((r) => r.id === claimId);
+    if (!rec) return;
+
+    const nextStatus = payload.closeCase
+      ? 'Closed'
+      : !isStaff
+      ? 'Supplier Responded'
+      : rec.status === 'Open'
+      ? 'Reviewing'
+      : rec.status;
+    const nextProgress = payload.closeCase ? 100 : Math.max(rec.progress ?? 25, 75);
+
+    const patch: Record<string, unknown> = {
+      status: nextStatus,
+      progress: nextProgress,
+      claim_outcome: payload.outcome,
+      claim_outcome_amount: payload.outcome_amount ? String(payload.outcome_amount).trim().slice(0, 32) : '',
+      claim_outcome_ref: payload.outcome_ref ? payload.outcome_ref.trim().slice(0, 120) : '',
+      claim_outcome_notes: payload.outcome_notes ? payload.outcome_notes.trim().slice(0, 1000) : '',
+      claim_outcome_by: activeProfile.name.slice(0, 120),
+      claim_outcome_at: now,
+      updated_at: now,
+    };
+
+    runAsync(async () => {
+      await updateRecordInFirestore(claimId, patch);
+      await createAlertInFirestore({
+        id: `al-clm-out-${Date.now()}`,
+        record_id: claimId,
+        supplier_id: rec.supplier_id,
+        user_id: activeProfile.id,
+        body: `Claim ${rec.reference}: Final outcome set to "${payload.outcome}"${
+          payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
+        }${payload.closeCase ? ' and case closed' : ''}`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Claim',
+        claimId,
+        rec.reference,
+        payload.closeCase ? 'CLAIM_CLOSED_WITH_OUTCOME' : 'CLAIM_OUTCOME_RECORDED',
+        `Recorded final claim outcome "${payload.outcome}"${
+          payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
+        }${payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''}${
+          payload.closeCase ? ' and closed case.' : '.'
+        }`,
+        rec.supplier_id,
+      );
+      notify(
+        payload.closeCase
+          ? `Recorded outcome "${payload.outcome}" and closed ${rec.reference}.`
+          : `Saved final outcome "${payload.outcome}" on ${rec.reference}.`,
+      );
+    });
+  };
+
   const handleRecordPayment = (payload: {
     payment_record_id?: string;
     create_new_record?: boolean;
@@ -2186,7 +2417,9 @@ export default function App() {
   const activePO = visibleRecords.find((r) => r.id === activePOId) || null;
   const activeShipment = visibleRecords.find((r) => r.id === activeShipmentId) || null;
   const pendingRequestCount = accessRequests.filter((r) => r.status === 'pending').length;
-  const openRfqCount = visibleRecords.filter((r) => r.kind === 'RFQ' && r.status !== 'Closed').length;
+  const openRfqCount = visibleRecords.filter(
+    (r) => r.kind === 'RFQ' && !['Closed', 'Cancelled', 'Converted'].includes(r.status),
+  ).length;
   const openPoCount = visibleRecords.filter(
     (r) => r.kind === 'PO' && !['Completed', 'Cancelled', 'Received'].includes(r.status),
   ).length;
@@ -3166,12 +3399,14 @@ export default function App() {
               messages={visibleMessages}
               isStaff={isStaff}
               canRaiseClaim={has('claims') || isStaff || activeProfile.role === 'supplier'}
+              canRecordOutcome={has('claims') || isStaff}
               canChat={has('chat')}
               viewerTimezone={viewerLocation.timezone}
               lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
               onRaiseClaimTicket={handleRaiseClaimTicket}
               onSendClaimMessage={handleSendClaimMessage}
               onUpdateClaimStatus={handleUpdateClaimStatus}
+              onRecordClaimOutcome={handleRecordClaimOutcome}
             />
           )}
 
@@ -3382,7 +3617,11 @@ export default function App() {
       {/* Modals */}
       {activeRFQ && (
         <RFQModal
-          rfq={activeRFQ === 'new' ? null : activeRFQ}
+          rfq={
+            activeRFQ === 'new'
+              ? null
+              : records.find((r) => r.id === activeRFQ.id) || activeRFQ
+          }
           suppliers={visibleSuppliers}
           catalogue={visibleProducts}
           priceHistory={priceHistory}

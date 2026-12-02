@@ -49,64 +49,238 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/profiles/$(request.auth.uid)).data;
     }
 
-    function isApprovedUser() {
-      return hasProfile() && myProfile().approval_status == 'approved';
+    // Pure profile-parameterized helpers (0 extra get()/exists() calls)
+    function profileIsApproved(p) {
+      return p.approval_status == 'approved';
     }
 
-    function isImporterAdmin() {
-      return isBootstrapAdmin() || (
-        isApprovedUser() &&
-        myProfile().role == 'importer' &&
-        myProfile().team_role == 'admin'
+    function profileIsImporterAdmin(p) {
+      return profileIsApproved(p) &&
+        p.role == 'importer' &&
+        p.team_role == 'admin';
+    }
+
+    function profileIsStaff(p) {
+      return profileIsApproved(p) &&
+        (p.role == 'importer' || p.role == 'employee');
+    }
+
+    function profileIsSupplier(p) {
+      return profileIsApproved(p) &&
+        p.role == 'supplier' &&
+        p.supplier_id is string &&
+        p.supplier_id.size() >= 1;
+    }
+
+    function profileIsOwnSupplier(p, supplierId) {
+      return profileIsSupplier(p) &&
+        supplierId is string &&
+        supplierId == p.supplier_id;
+    }
+
+    function profilePermTrue(p, perm) {
+      return p.permissions is map &&
+        (perm in p.permissions) &&
+        p.permissions[perm] == true;
+    }
+
+    function profilePermFalse(p, perm) {
+      return p.permissions is map &&
+        (perm in p.permissions) &&
+        p.permissions[perm] == false;
+    }
+
+    function profileStaffHasPerm(p, perm, allowedTeamRoles) {
+      return profileIsImporterAdmin(p) || (
+        profileIsStaff(p) &&
+        !profilePermFalse(p, perm) &&
+        (p.team_role in allowedTeamRoles || profilePermTrue(p, perm))
       );
+    }
+
+    function profileSupplierHasPerm(p, perm, allowedTeamRoles) {
+      return profileIsSupplier(p) &&
+        !profilePermFalse(p, perm) &&
+        (p.team_role in allowedTeamRoles || profilePermTrue(p, perm));
+    }
+
+    // Single-lookup wrappers (at most 1 exists() + 1 get())
+    function isImporterAdmin() {
+      return isBootstrapAdmin() || (hasProfile() && profileIsImporterAdmin(myProfile()));
     }
 
     function isStaffUser() {
-      return isBootstrapAdmin() || (
-        isApprovedUser() &&
-        (myProfile().role == 'importer' || myProfile().role == 'employee')
-      );
+      return isBootstrapAdmin() || (hasProfile() && profileIsStaff(myProfile()));
     }
 
     function isApprovedSupplier() {
-      return isApprovedUser() &&
-        myProfile().role == 'supplier' &&
-        myProfile().supplier_id is string &&
-        myProfile().supplier_id.size() >= 1;
-    }
-
-    function isOwnSupplier(supplierId) {
-      return isApprovedSupplier() &&
-        supplierId is string &&
-        supplierId == myProfile().supplier_id;
-    }
-
-    function permTrue(perm) {
-      return hasProfile() &&
-        myProfile().permissions is map &&
-        (perm in myProfile().permissions) &&
-        myProfile().permissions[perm] == true;
-    }
-
-    function permFalse(perm) {
-      return hasProfile() &&
-        myProfile().permissions is map &&
-        (perm in myProfile().permissions) &&
-        myProfile().permissions[perm] == false;
+      return hasProfile() && profileIsSupplier(myProfile());
     }
 
     function staffHasPerm(perm, allowedTeamRoles) {
-      return isImporterAdmin() || (
-        isStaffUser() &&
-        !permFalse(perm) &&
-        (myProfile().team_role in allowedTeamRoles || permTrue(perm))
+      return isBootstrapAdmin() || (hasProfile() && profileStaffHasPerm(myProfile(), perm, allowedTeamRoles));
+    }
+
+    function canReadSupplierScoped(supplierId) {
+      return isBootstrapAdmin() || (
+        hasProfile() && canReadSupplierScopedWithProfile(myProfile(), supplierId)
       );
     }
 
-    function supplierHasPerm(perm, allowedTeamRoles) {
-      return isApprovedSupplier() &&
-        !permFalse(perm) &&
-        (myProfile().team_role in allowedTeamRoles || permTrue(perm));
+    function canReadSupplierScopedWithProfile(p, supplierId) {
+      return profileIsStaff(p) || profileIsOwnSupplier(p, supplierId);
+    }
+
+    function canCreateRecordWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (incoming().kind == 'RFQ' && profileStaffHasPerm(p, 'orders', ['admin', 'purchasing'])) ||
+        (incoming().kind == 'PO' && profileStaffHasPerm(p, 'approve', ['admin', 'purchasing'])) ||
+        (incoming().kind == 'Shipment' && (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) || profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']))) ||
+        (incoming().kind == 'Payment' && profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts'])) ||
+        (incoming().kind == 'Claim' && (profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) || (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']))));
+    }
+
+    function canUpdateRecordWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        // Action: Staff updating RFQ (edit or approve/negotiate/consolidate link)
+        (
+          existing().kind == 'RFQ' &&
+          (profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(p, 'approve', ['admin', 'purchasing'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['reference', 'title', 'currency', 'due', 'details', 'status', 'amount', 'progress', 'rfq_lines', 'updated_at', 'updatedAt'])
+        ) ||
+        // Action: Supplier quoting their own RFQ
+        (
+          existing().kind == 'RFQ' &&
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          profileSupplierHasPerm(p, 'quote', ['sales']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['rfq_lines', 'amount', 'status', 'details', 'updated_at', 'updatedAt'])
+        ) ||
+        // Action: Staff updating PO lines / confirmation / status
+        (
+          existing().kind == 'PO' &&
+          (profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'updated_at', 'updatedAt'])
+        ) ||
+        // Action: Supplier confirming PO lines / updating production on their own PO
+        (
+          existing().kind == 'PO' &&
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          (profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics']) || profileSupplierHasPerm(p, 'production', ['logistics'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'updated_at', 'updatedAt'])
+        ) ||
+        // Action: Staff updating Shipment metadata, containers, confirmation, or Draft B/L
+        (
+          existing().kind == 'Shipment' &&
+          (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) || profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+            'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
+            'eta', 'status', 'progress', 'details', 'containers',
+            'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+            'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+          ])
+        ) ||
+        // Action: Supplier updating own Shipment logistics / supplier confirmation / Draft B/L
+        (
+          existing().kind == 'Shipment' &&
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          (profileSupplierHasPerm(p, 'shipping', ['logistics']) || profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics'])) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+            'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
+            'eta', 'status', 'containers',
+            'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+            'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+          ])
+        ) ||
+        // Action: Staff updating Payment record status/progress
+        (
+          existing().kind == 'Payment' &&
+          profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'amount', 'due', 'details', 'updated_at', 'updatedAt'])
+        ) ||
+        // Action: Staff or Own Supplier updating open Claim status / final outcome (locked once Closed)
+        (
+          existing().kind == 'Claim' &&
+          existing().status != 'Closed' &&
+          (
+            profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) ||
+            (profileIsOwnSupplier(p, existing().supplier_id) && profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']))
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'progress',
+            'claim_outcome', 'claim_outcome_amount', 'claim_outcome_ref',
+            'claim_outcome_notes', 'claim_outcome_by', 'claim_outcome_at',
+            'updated_at', 'updatedAt'
+          ])
+        );
+    }
+
+    function canCreateAllocationWithProfile(p) {
+      return profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+        profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['logistics']));
+    }
+
+    function canCreateCustomDocWithProfile(p) {
+      return profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) ||
+        profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+        (
+          profileIsOwnSupplier(p, incoming().supplier_id) &&
+          profileSupplierHasPerm(p, 'customs', ['sales', 'logistics']) &&
+          (
+            incoming().review_status == 'Uploaded' ||
+            (incoming().review_status == 'Approved' && incoming().auto_generated == true)
+          )
+        );
+    }
+
+    function canUpdateCustomDocWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (
+          profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['review_status', 'review_notes', 'updatedAt'])
+        );
+    }
+
+    function canDeleteCustomDocWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) && existing().auto_generated == true) ||
+        (profileIsOwnSupplier(p, existing().supplier_id) && existing().auto_generated == true);
+    }
+
+    function canReadPaymentInstallmentWithProfile(p) {
+      return profileStaffHasPerm(p, 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+        profileIsOwnSupplier(p, existing().supplier_id);
+    }
+
+    function canUpdatePaymentInstallmentWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          profileSupplierHasPerm(p, 'payment_confirm', ['sales']) &&
+          incoming().supplier_confirmed == true &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at', 'updatedAt'
+          ])
+        );
+    }
+
+    function canCreateMessageWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (
+          incoming().author_id == request.auth.uid &&
+          (
+            profileStaffHasPerm(p, 'chat', ['admin', 'purchasing', 'accounts']) ||
+            (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'chat', ['sales', 'logistics']))
+          )
+        );
+    }
+
+    function canCreateActivityWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (profileIsStaff(p) && incoming().actor_id == request.auth.uid) ||
+        (profileIsOwnSupplier(p, incoming().supplier_id) && incoming().actor_id == request.auth.uid);
     }
 
     function isStr(val, minLen, maxLen) {
@@ -368,6 +542,8 @@ service cloud.firestore {
           'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
           'progress', 'amount', 'due', 'details', 'sf21_purchase_order',
           'claim_category', 'priority', 'claim_attachments',
+          'claim_outcome', 'claim_outcome_amount', 'claim_outcome_ref',
+          'claim_outcome_notes', 'claim_outcome_by', 'claim_outcome_at',
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         isOptStr(data, 'due', 40) &&
@@ -375,7 +551,13 @@ service cloud.firestore {
         isOptStr(data, 'sf21_purchase_order', 128) &&
         isOptStr(data, 'claim_category', 80) &&
         (!('priority' in data) || data.priority in ['Low', 'Medium', 'High', 'Critical'] || data.priority == null) &&
-        isOptMapList(data, 'claim_attachments', 20);
+        isOptMapList(data, 'claim_attachments', 20) &&
+        (!('claim_outcome' in data) || data.claim_outcome in ['Credit Added', 'Replacement Issued', 'Declined'] || data.claim_outcome == null) &&
+        isOptStr(data, 'claim_outcome_amount', 32) &&
+        isOptStr(data, 'claim_outcome_ref', 120) &&
+        isOptStr(data, 'claim_outcome_notes', 1000) &&
+        isOptStr(data, 'claim_outcome_by', 120) &&
+        isOptStr(data, 'claim_outcome_at', 64);
     }
 
     function isValidProductRecord(data) {
@@ -650,7 +832,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /suppliers/{supplierId} {
-      allow get: if isEmailVerified() && isValidId(supplierId) && (isStaffUser() || isOwnSupplier(supplierId));
+      allow get: if isEmailVerified() && isValidId(supplierId) && canReadSupplierScoped(supplierId);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -666,10 +848,16 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        staffHasPerm('suppliers', ['admin', 'purchasing']) &&
         (
-          isImporterAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'email', 'updated_at', 'updatedAt'])
+          isBootstrapAdmin() ||
+          (
+            hasProfile() &&
+            profileStaffHasPerm(myProfile(), 'suppliers', ['admin', 'purchasing']) &&
+            (
+              profileIsImporterAdmin(myProfile()) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'email', 'updated_at', 'updatedAt'])
+            )
+          )
         );
 
       allow delete: if isEmailVerified() && isValidId(supplierId) && isImporterAdmin();
@@ -680,7 +868,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /products/{productId} {
-      allow get: if isEmailVerified() && isValidId(productId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(productId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -701,15 +889,21 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        staffHasPerm('orders', ['admin', 'purchasing']) &&
         (
-          isImporterAdmin() ||
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'internal_sku', 'supplier_sku', 'name', 'description', 'supplier_id',
-            'unit', 'default_currency', 'last_unit_price', 'last_price_source',
-            'last_price_date', 'units_per_carton', 'carton_cbm', 'carton_gross_kg',
-            'carton_net_kg', 'status', 'updated_at', 'updatedAt'
-          ])
+          isBootstrapAdmin() ||
+          (
+            hasProfile() &&
+            profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing']) &&
+            (
+              profileIsImporterAdmin(myProfile()) ||
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'internal_sku', 'supplier_sku', 'name', 'description', 'supplier_id',
+                'unit', 'default_currency', 'last_unit_price', 'last_price_source',
+                'last_price_date', 'units_per_carton', 'carton_cbm', 'carton_gross_kg',
+                'carton_net_kg', 'status', 'updated_at', 'updatedAt'
+              ])
+            )
+          )
         );
 
       allow delete: if isEmailVerified() && isValidId(productId) && isImporterAdmin();
@@ -720,7 +914,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /price_history/{entryId} {
-      allow get: if isEmailVerified() && isValidId(entryId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(entryId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -738,7 +932,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /records/{recordId} {
-      allow get: if isEmailVerified() && isValidId(recordId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(recordId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -748,12 +942,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
         (
-          isImporterAdmin() ||
-          (incoming().kind == 'RFQ' && staffHasPerm('orders', ['admin', 'purchasing'])) ||
-          (incoming().kind == 'PO' && staffHasPerm('approve', ['admin', 'purchasing'])) ||
-          (incoming().kind == 'Shipment' && (staffHasPerm('shipping', ['admin', 'accounts']) || staffHasPerm('orders', ['admin', 'purchasing']))) ||
-          (incoming().kind == 'Payment' && staffHasPerm('payment_write', ['admin', 'purchasing', 'accounts'])) ||
-          (incoming().kind == 'Claim' && (staffHasPerm('claims', ['admin', 'purchasing', 'accounts']) || (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('claims', ['sales', 'logistics']))))
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateRecordWithProfile(myProfile()))
         );
 
       allow update: if isEmailVerified() &&
@@ -765,75 +955,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          // Importer Admin override
-          isImporterAdmin() ||
-          // Action: Staff updating RFQ (edit or approve/negotiate/consolidate link)
-          (
-            existing().kind == 'RFQ' &&
-            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('approve', ['admin', 'purchasing'])) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['reference', 'title', 'currency', 'due', 'details', 'status', 'amount', 'progress', 'rfq_lines', 'updated_at', 'updatedAt'])
-          ) ||
-          // Action: Supplier quoting their own RFQ
-          (
-            existing().kind == 'RFQ' &&
-            isOwnSupplier(existing().supplier_id) &&
-            supplierHasPerm('quote', ['sales']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['rfq_lines', 'amount', 'status', 'updated_at', 'updatedAt'])
-          ) ||
-          // Action: Staff updating PO lines / confirmation / status
-          (
-            existing().kind == 'PO' &&
-            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'updated_at', 'updatedAt'])
-          ) ||
-          // Action: Supplier confirming PO lines on their own PO
-          (
-            existing().kind == 'PO' &&
-            isOwnSupplier(existing().supplier_id) &&
-            supplierHasPerm('confirm', ['sales', 'logistics']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'updated_at', 'updatedAt'])
-          ) ||
-          // Action: Staff updating Shipment metadata, containers, confirmation, or Draft B/L
-          (
-            existing().kind == 'Shipment' &&
-            (staffHasPerm('shipping', ['admin', 'accounts']) || staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
-              'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
-              'eta', 'status', 'progress', 'details', 'containers',
-              'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
-              'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
-            ])
-          ) ||
-          // Action: Supplier updating own Shipment logistics / supplier confirmation / Draft B/L
-          (
-            existing().kind == 'Shipment' &&
-            isOwnSupplier(existing().supplier_id) &&
-            (supplierHasPerm('shipping', ['logistics']) || supplierHasPerm('confirm', ['sales', 'logistics'])) &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
-              'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
-              'eta', 'status', 'containers',
-              'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
-              'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
-            ])
-          ) ||
-          // Action: Staff updating Payment record status/progress
-          (
-            existing().kind == 'Payment' &&
-            staffHasPerm('payment_write', ['admin', 'purchasing', 'accounts']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'amount', 'due', 'details', 'updated_at', 'updatedAt'])
-          ) ||
-          // Action: Staff or Own Supplier updating open Claim status (locked once Closed)
-          (
-            existing().kind == 'Claim' &&
-            existing().status != 'Closed' &&
-            (
-              staffHasPerm('claims', ['admin', 'purchasing', 'accounts']) ||
-              (isOwnSupplier(existing().supplier_id) && supplierHasPerm('claims', ['sales', 'logistics']))
-            ) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updated_at', 'updatedAt'])
-          )
+          isBootstrapAdmin() ||
+          (hasProfile() && canUpdateRecordWithProfile(myProfile()))
         );
 
       allow delete: if isEmailVerified() && isValidId(recordId) && isImporterAdmin();
@@ -844,7 +967,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /allocations/{allocationId} {
-      allow get: if isEmailVerified() && isValidId(allocationId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(allocationId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -854,9 +977,8 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
         existsAfter(/databases/$(database)/documents/records/$(incoming().po_id)) &&
         (
-          staffHasPerm('shipping', ['admin', 'accounts']) ||
-          staffHasPerm('orders', ['admin', 'purchasing']) ||
-          (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('shipping', ['logistics']))
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateAllocationWithProfile(myProfile()))
         );
 
       allow update: if false;
@@ -868,7 +990,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /custom_docs/{docId} {
-      allow get: if isEmailVerified() && isValidId(docId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(docId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -878,16 +1000,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/records/$(incoming().record_id)) &&
         (
-          staffHasPerm('customs', ['admin', 'purchasing', 'accounts']) ||
-          staffHasPerm('shipping', ['admin', 'accounts']) ||
-          (
-            isOwnSupplier(incoming().supplier_id) &&
-            supplierHasPerm('customs', ['sales', 'logistics']) &&
-            (
-              incoming().review_status == 'Uploaded' ||
-              (incoming().review_status == 'Approved' && incoming().auto_generated == true)
-            )
-          )
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateCustomDocWithProfile(myProfile()))
         );
 
       allow update: if isEmailVerified() &&
@@ -899,17 +1013,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isImporterAdmin() ||
-          (
-            staffHasPerm('customs', ['admin', 'purchasing', 'accounts']) &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['review_status', 'review_notes', 'updatedAt'])
-          )
+          isBootstrapAdmin() ||
+          (hasProfile() && canUpdateCustomDocWithProfile(myProfile()))
         );
 
       allow delete: if isEmailVerified() && isValidId(docId) && (
-        isImporterAdmin() ||
-        (staffHasPerm('shipping', ['admin', 'accounts']) && existing().auto_generated == true) ||
-        (isOwnSupplier(existing().supplier_id) && existing().auto_generated == true)
+        isBootstrapAdmin() ||
+        (hasProfile() && canDeleteCustomDocWithProfile(myProfile()))
       );
     }
 
@@ -919,8 +1029,8 @@ service cloud.firestore {
 
     match /payment_installments/{installmentId} {
       allow get: if isEmailVerified() && isValidId(installmentId) && (
-        staffHasPerm('payment_view', ['admin', 'purchasing', 'accounts']) ||
-        isOwnSupplier(existing().supplier_id)
+        isBootstrapAdmin() ||
+        (hasProfile() && canReadPaymentInstallmentWithProfile(myProfile()))
       );
       allow list: if staffHasPerm('payment_view', ['admin', 'purchasing', 'accounts']) ||
         (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
@@ -944,15 +1054,8 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isImporterAdmin() ||
-          (
-            isOwnSupplier(existing().supplier_id) &&
-            supplierHasPerm('payment_confirm', ['sales']) &&
-            incoming().supplier_confirmed == true &&
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at', 'updatedAt'
-            ])
-          )
+          isBootstrapAdmin() ||
+          (hasProfile() && canUpdatePaymentInstallmentWithProfile(myProfile()))
         );
 
       allow delete: if isEmailVerified() && isValidId(installmentId) && isImporterAdmin();
@@ -963,14 +1066,14 @@ service cloud.firestore {
     // =========================================================================
 
     match /alerts/{alertId} {
-      allow get: if isEmailVerified() && isValidId(alertId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(alertId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
         isValidId(alertId) &&
         isValidAlert(incoming(), alertId) &&
         incoming().createdAt == request.time &&
-        (isStaffUser() || isOwnSupplier(incoming().supplier_id));
+        canReadSupplierScoped(incoming().supplier_id);
 
       allow update: if isEmailVerified() &&
         isValidId(alertId) &&
@@ -979,7 +1082,7 @@ service cloud.firestore {
         incoming().record_id == existing().record_id &&
         incoming().supplier_id == existing().supplier_id &&
         incoming().createdAt == existing().createdAt &&
-        (isStaffUser() || isOwnSupplier(existing().supplier_id)) &&
+        canReadSupplierScoped(existing().supplier_id) &&
         incoming().diff(existing()).affectedKeys().hasOnly(['seen']);
 
       allow delete: if isEmailVerified() && isValidId(alertId) && isImporterAdmin();
@@ -990,7 +1093,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /messages/{messageId} {
-      allow get: if isEmailVerified() && isValidId(messageId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(messageId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -999,14 +1102,8 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         existsAfter(/databases/$(database)/documents/records/$(incoming().record_id)) &&
         (
-          isImporterAdmin() ||
-          (
-            incoming().author_id == request.auth.uid &&
-            (
-              staffHasPerm('chat', ['admin', 'purchasing', 'accounts']) ||
-              (isOwnSupplier(incoming().supplier_id) && supplierHasPerm('chat', ['sales', 'logistics']))
-            )
-          )
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateMessageWithProfile(myProfile()))
         );
 
       allow update: if false;
@@ -1018,7 +1115,7 @@ service cloud.firestore {
     // =========================================================================
 
     match /activity/{activityId} {
-      allow get: if isEmailVerified() && isValidId(activityId) && (isStaffUser() || isOwnSupplier(existing().supplier_id));
+      allow get: if isEmailVerified() && isValidId(activityId) && canReadSupplierScoped(existing().supplier_id);
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -1026,9 +1123,8 @@ service cloud.firestore {
         isValidActivity(incoming(), activityId) &&
         incoming().createdAt == request.time &&
         (
-          isImporterAdmin() ||
-          (isStaffUser() && incoming().actor_id == request.auth.uid) ||
-          (isOwnSupplier(incoming().supplier_id) && incoming().actor_id == request.auth.uid)
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateActivityWithProfile(myProfile()))
         );
 
       allow update: if false;
