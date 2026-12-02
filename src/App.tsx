@@ -1971,11 +1971,25 @@ export default function App() {
     const rec = records.find((r) => r.id === claimId);
     if (!rec) return;
 
+    const cleanedValue =
+      payload.outcome === 'Declined'
+        ? ''
+        : payload.outcome_amount
+        ? String(payload.outcome_amount).trim().slice(0, 32)
+        : '';
+
+    const outcomeValueLabel =
+      payload.outcome === 'Replacement Issued' && cleanedValue
+        ? ` (${Number(cleanedValue).toLocaleString()} unit${Number(cleanedValue) === 1 ? '' : 's'})`
+        : payload.outcome === 'Credit Added' && cleanedValue
+        ? ` (${rec.currency} ${cleanedValue})`
+        : '';
+
     const patch: Record<string, unknown> = {
       status: 'Supplier Responded',
       progress: Math.max(rec.progress ?? 25, 75),
       claim_outcome: payload.outcome,
-      claim_outcome_amount: payload.outcome_amount ? String(payload.outcome_amount).trim().slice(0, 32) : '',
+      claim_outcome_amount: cleanedValue,
       claim_outcome_ref: payload.outcome_ref ? payload.outcome_ref.trim().slice(0, 120) : '',
       claim_outcome_notes: payload.outcome_notes ? payload.outcome_notes.trim().slice(0, 1000) : '',
       claim_outcome_by: activeProfile.name.slice(0, 120),
@@ -1990,9 +2004,7 @@ export default function App() {
         record_id: claimId,
         supplier_id: rec.supplier_id,
         user_id: activeProfile.id,
-        body: `Claim ${rec.reference}: Supplier recorded final outcome "${payload.outcome}"${
-          payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
-        }`,
+        body: `Claim ${rec.reference}: Supplier recorded final outcome "${payload.outcome}"${outcomeValueLabel}`,
         seen: false,
         created_at: now,
       });
@@ -2001,12 +2013,12 @@ export default function App() {
         claimId,
         rec.reference,
         'CLAIM_OUTCOME_RECORDED',
-        `Supplier recorded final claim outcome "${payload.outcome}"${
-          payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
-        }${payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''}.`,
+        `Supplier recorded final claim outcome "${payload.outcome}"${outcomeValueLabel}${
+          payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''
+        }.`,
         rec.supplier_id,
       );
-      notify(`Submitted final outcome "${payload.outcome}" on ${rec.reference}.`);
+      notify(`Submitted final outcome "${payload.outcome}"${outcomeValueLabel} on ${rec.reference}.`);
     });
   };
 

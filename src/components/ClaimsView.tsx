@@ -136,8 +136,15 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     setReplyText('');
     setReplyAttachments([]);
     setCloseBlockedNotice(null);
-    setTicketOutcomeChoice(c.claim_outcome || 'Credit Added');
-    setTicketOutcomeAmount(c.claim_outcome_amount || c.amount || '');
+    const initialChoice: ClaimOutcome = c.claim_outcome || 'Credit Added';
+    setTicketOutcomeChoice(initialChoice);
+    setTicketOutcomeAmount(
+      initialChoice === 'Credit Added'
+        ? c.claim_outcome_amount || c.amount || ''
+        : initialChoice === 'Replacement Issued'
+        ? c.claim_outcome_amount || ''
+        : '',
+    );
     setTicketOutcomeRef(c.claim_outcome_ref || '');
     setTicketOutcomeNotes(c.claim_outcome_notes || '');
     setShowTicketOutcomeEditor(!isStaff && canRecordOutcome && !isPastStatus(c.status) && !c.claim_outcome);
@@ -244,10 +251,15 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
       (sum, c) => sum + Number(c.claim_outcome_amount || c.amount || 0),
       0,
     );
+    const totalReplacementUnits = replacementClaims.reduce(
+      (sum, c) => sum + Number(c.claim_outcome_amount || 0),
+      0,
+    );
     return {
       creditCount: creditClaims.length,
       totalCreditAmount,
       replacementCount: replacementClaims.length,
+      totalReplacementUnits,
       declinedCount: declinedClaims.length,
       pendingCount: pendingClaims.length,
     };
@@ -445,7 +457,13 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               <div className="mt-1.5 text-2xl font-bold font-mono-tabular text-[#0F172A]">
                 {outcomeStats.replacementCount}
               </div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">Replacement stock approved</div>
+              <div className="text-[11px] font-mono-tabular text-[#64748B] mt-0.5">
+                {outcomeStats.totalReplacementUnits > 0
+                  ? `${outcomeStats.totalReplacementUnits.toLocaleString()} replacement unit${
+                      outcomeStats.totalReplacementUnits === 1 ? '' : 's'
+                    }`
+                  : 'Same-item unit replacement'}
+              </div>
             </button>
 
             <button
@@ -529,7 +547,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <th className="px-4 py-2.5">Supplier</th>
                 <th className="px-4 py-2.5 text-right">Claimed</th>
                 <th className="px-4 py-2.5">Final Outcome</th>
-                <th className="px-4 py-2.5">Outcome Value &amp; Ref</th>
+                <th className="px-4 py-2.5">Credit / Units &amp; Ref</th>
                 <th className="px-4 py-2.5">Outcome Notes &amp; Recorded By</th>
                 <th className="px-4 py-2.5">Case Status</th>
                 <th className="px-4 py-2.5 text-right">Actions</th>
@@ -549,14 +567,19 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   </td>
                   <td className="px-4 py-2.5 whitespace-nowrap">{renderOutcomeBadge(c.claim_outcome)}</td>
                   <td className="px-4 py-2.5 text-xs font-mono-tabular text-[#334155]">
-                    {c.claim_outcome_amount ? (
-                      <div className="font-semibold text-[#0F172A]">
+                    {c.claim_outcome === 'Replacement Issued' && c.claim_outcome_amount ? (
+                      <div className="font-semibold text-[#1D5CF0]">
+                        {Number(c.claim_outcome_amount).toLocaleString()} unit
+                        {Number(c.claim_outcome_amount) === 1 ? '' : 's'}
+                      </div>
+                    ) : c.claim_outcome === 'Credit Added' && c.claim_outcome_amount ? (
+                      <div className="font-semibold text-emerald-700">
                         {c.currency} {Number(c.claim_outcome_amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                       </div>
                     ) : null}
                     {c.claim_outcome_ref ? (
                       <div className="text-[#475569]">Ref: {c.claim_outcome_ref}</div>
-                    ) : !c.claim_outcome_amount ? (
+                    ) : !c.claim_outcome_amount || c.claim_outcome === 'Declined' ? (
                       <span className="text-[#94A3B8]">—</span>
                     ) : null}
                   </td>
@@ -1078,12 +1101,30 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     <div className="mt-0.5 font-semibold text-[#0F172A]">{activeClaim.claim_outcome}</div>
                   </div>
                   <div>
-                    <div className="text-[#64748B]">Credit Amount / Reference</div>
+                    <div className="text-[#64748B]">
+                      {activeClaim.claim_outcome === 'Replacement Issued'
+                        ? 'Replacement Units / Reference'
+                        : activeClaim.claim_outcome === 'Credit Added'
+                        ? 'Credit Amount / Reference'
+                        : 'Reference'}
+                    </div>
                     <div className="mt-0.5 font-mono-tabular font-semibold text-[#0F172A]">
-                      {activeClaim.claim_outcome_amount
-                        ? `${activeClaim.currency} ${Number(activeClaim.claim_outcome_amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}`
-                        : '—'}
-                      {activeClaim.claim_outcome_ref ? ` · ${activeClaim.claim_outcome_ref}` : ''}
+                      {activeClaim.claim_outcome === 'Replacement Issued'
+                        ? activeClaim.claim_outcome_amount
+                          ? `${Number(activeClaim.claim_outcome_amount).toLocaleString()} unit${
+                              Number(activeClaim.claim_outcome_amount) === 1 ? '' : 's'
+                            }`
+                          : '—'
+                        : activeClaim.claim_outcome === 'Credit Added'
+                        ? activeClaim.claim_outcome_amount
+                          ? `${activeClaim.currency} ${Number(activeClaim.claim_outcome_amount).toLocaleString(undefined, {
+                              minimumFractionDigits: 2,
+                            })}`
+                          : '—'
+                        : activeClaim.claim_outcome_ref || '—'}
+                      {activeClaim.claim_outcome !== 'Declined' && activeClaim.claim_outcome_ref
+                        ? ` · ${activeClaim.claim_outcome_ref}`
+                        : ''}
                     </div>
                   </div>
                   <div>
@@ -1121,8 +1162,25 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       <button
                         key={opt}
                         type="button"
-                        onClick={() => setTicketOutcomeChoice(opt)}
-                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                        onClick={() => {
+                          setTicketOutcomeChoice(opt);
+                          if (opt === 'Credit Added') {
+                            setTicketOutcomeAmount(
+                              activeClaim.claim_outcome === 'Credit Added'
+                                ? activeClaim.claim_outcome_amount || activeClaim.amount || ''
+                                : activeClaim.amount || '',
+                            );
+                          } else if (opt === 'Replacement Issued') {
+                            setTicketOutcomeAmount(
+                              activeClaim.claim_outcome === 'Replacement Issued'
+                                ? activeClaim.claim_outcome_amount || ''
+                                : '',
+                            );
+                          } else {
+                            setTicketOutcomeAmount('');
+                          }
+                        }}
+                        className={`flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                           ticketOutcomeChoice === opt
                             ? opt === 'Credit Added'
                               ? 'border-emerald-600 bg-emerald-50 text-emerald-800'
@@ -1140,29 +1198,51 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className={`grid grid-cols-1 ${ticketOutcomeChoice === 'Declined' ? '' : 'sm:grid-cols-2'} gap-3`}>
+                    {ticketOutcomeChoice === 'Credit Added' && (
+                      <label className="block text-xs font-medium text-[#334155]">
+                        Credit Amount ({activeClaim.currency}) *
+                        <input
+                          type="number"
+                          min="0.01"
+                          step="0.01"
+                          value={ticketOutcomeAmount}
+                          onChange={(e) => setTicketOutcomeAmount(e.target.value)}
+                          placeholder={activeClaim.amount}
+                          className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-mono-tabular"
+                        />
+                      </label>
+                    )}
+                    {ticketOutcomeChoice === 'Replacement Issued' && (
+                      <label className="block text-xs font-medium text-[#334155]">
+                        Replacement Quantity (Units of Same Item) *
+                        <input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={ticketOutcomeAmount}
+                          onChange={(e) => setTicketOutcomeAmount(e.target.value)}
+                          placeholder="e.g. 5"
+                          className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-mono-tabular"
+                        />
+                      </label>
+                    )}
                     <label className="block text-xs font-medium text-[#334155]">
                       {ticketOutcomeChoice === 'Credit Added'
-                        ? `Credit Amount (${activeClaim.currency})`
+                        ? 'Credit Note Reference'
                         : ticketOutcomeChoice === 'Replacement Issued'
-                        ? `Replacement Value (${activeClaim.currency}, optional)`
-                        : `Approved Amount (${activeClaim.currency}, optional)`}
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={ticketOutcomeAmount}
-                        onChange={(e) => setTicketOutcomeAmount(e.target.value)}
-                        placeholder={ticketOutcomeChoice === 'Declined' ? '0.00' : activeClaim.amount}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-mono-tabular"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Credit Note / Replacement Reference
+                        ? 'Replacement Shipment / Next PO Reference'
+                        : 'Decline Reference (Optional)'}
                       <input
                         value={ticketOutcomeRef}
                         onChange={(e) => setTicketOutcomeRef(e.target.value)}
-                        placeholder="e.g. CN-2026-14 or REPL-SHP-09"
+                        placeholder={
+                          ticketOutcomeChoice === 'Credit Added'
+                            ? 'e.g. CN-2026-14'
+                            : ticketOutcomeChoice === 'Replacement Issued'
+                            ? 'e.g. REPL-SHP-09 or PO-2026-105'
+                            : 'e.g. QC-RPT-04'
+                        }
                         className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-mono-tabular"
                       />
                     </label>
@@ -1174,7 +1254,13 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       rows={2}
                       value={ticketOutcomeNotes}
                       onChange={(e) => setTicketOutcomeNotes(e.target.value)}
-                      placeholder="Explain credit note deduction on next PO, replacement shipment schedule, or decline reason..."
+                      placeholder={
+                        ticketOutcomeChoice === 'Replacement Issued'
+                          ? 'Specify replacement item SKU, unit count, and which shipment or PO the replacement units will be packed with...'
+                          : ticketOutcomeChoice === 'Credit Added'
+                          ? 'Explain credit note deduction on next PO or account balance...'
+                          : 'Explain reason for declining this claim...'
+                      }
                       className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs"
                     />
                   </label>
@@ -1183,22 +1269,28 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setShowTicketOutcomeEditor(false)}
-                      className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-medium text-[#475569]"
+                      className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs font-medium text-[#475569] cursor-pointer"
                     >
                       Cancel
                     </button>
                     <button
                       type="button"
+                      disabled={
+                        (ticketOutcomeChoice === 'Replacement Issued' &&
+                          (!ticketOutcomeAmount || Number(ticketOutcomeAmount) <= 0)) ||
+                        (ticketOutcomeChoice === 'Credit Added' &&
+                          (!ticketOutcomeAmount || Number(ticketOutcomeAmount) <= 0))
+                      }
                       onClick={() => {
                         onRecordClaimOutcome(activeClaim.id, {
                           outcome: ticketOutcomeChoice,
-                          outcome_amount: ticketOutcomeAmount,
+                          outcome_amount: ticketOutcomeChoice === 'Declined' ? '' : ticketOutcomeAmount,
                           outcome_ref: ticketOutcomeRef,
                           outcome_notes: ticketOutcomeNotes,
                         });
                         setShowTicketOutcomeEditor(false);
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0]"
+                      className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5" /> Submit Final Outcome
                     </button>
