@@ -19,11 +19,20 @@ import {
   XCircle,
 } from 'lucide-react';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
-import type { ClaimOutcome, CurrencyCode, MediaAttachment, MessageItem, SFRecord, Supplier } from '../lib/types';
+import type {
+  CatalogueProduct,
+  ClaimOutcome,
+  CurrencyCode,
+  MediaAttachment,
+  MessageItem,
+  SFRecord,
+  Supplier,
+} from '../lib/types';
 
 interface ClaimsViewProps {
   claims: SFRecord[];
   ordersAndShipments: SFRecord[];
+  products: CatalogueProduct[];
   suppliers: Supplier[];
   messages: MessageItem[];
   isStaff: boolean;
@@ -100,6 +109,7 @@ async function filesToMediaAttachments(files: File[]): Promise<MediaAttachment[]
 export const ClaimsView: React.FC<ClaimsViewProps> = ({
   claims,
   ordersAndShipments,
+  products,
   suppliers,
   messages,
   isStaff,
@@ -196,7 +206,6 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   const [reference, setReference] = useState(`CLM-2026-${Math.floor(15 + Math.random() * 80)}`);
   const [supplierId, setSupplierId] = useState(lockedSupplierId || suppliers[0]?.id || '');
   const [linkedRecordId, setLinkedRecordId] = useState('');
-  const [title, setTitle] = useState('');
   const [category, setCategory] = useState(CLAIM_CATEGORIES[0]);
   const [priority, setPriority] = useState<'Low' | 'Medium' | 'High' | 'Critical'>('High');
   const [currency, setCurrency] = useState<CurrencyCode>('USD');
@@ -204,11 +213,136 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   const [details, setDetails] = useState('');
   const [ticketFiles, setTicketFiles] = useState<MediaAttachment[]>([]);
 
+  // Searchable auto-select item state (SKU / Product Name)
+  const [itemSearch, setItemSearch] = useState('');
+  const [itemDropdownOpen, setItemDropdownOpen] = useState(false);
+  const [highlightedItemIndex, setHighlightedItemIndex] = useState(0);
+  const [selectedItem, setSelectedItem] = useState<{
+    key: string;
+    internal_sku: string;
+    supplier_sku: string;
+    name: string;
+    supplier_id: string | null;
+    currency?: CurrencyCode;
+    last_unit_price?: string;
+    fromLinkedPo?: boolean;
+  } | null>(null);
+
   // Reply thread state
   const [replyText, setReplyText] = useState('');
   const [replyAttachments, setReplyAttachments] = useState<MediaAttachment[]>([]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
+
+  const claimableItems = useMemo(() => {
+    const activeSupId = lockedSupplierId || supplierId;
+    const linkedRec = ordersAndShipments.find((r) => r.id === linkedRecordId);
+    const linkedSkus = new Set(
+      (linkedRec?.po_lines || []).map((l) => l.internal_sku.trim().toLowerCase()).filter(Boolean),
+    );
+
+    const byKey = new Map<
+      string,
+      {
+        key: string;
+        internal_sku: string;
+        supplier_sku: string;
+        name: string;
+        supplier_id: string | null;
+        currency?: CurrencyCode;
+        last_unit_price?: string;
+        fromLinkedPo?: boolean;
+      }
+    >();
+
+    // Include lines from linked PO first if selected
+    if (linkedRec?.po_lines?.length) {
+      for (const l of linkedRec.po_lines) {
+        const key = (l.internal_sku || l.name).trim().toLowerCase();
+        if (!key || byKey.has(key)) continue;
+        byKey.set(key, {
+          key,
+          internal_sku: l.internal_sku,
+          supplier_sku: l.supplier_sku || '',
+          name: l.name,
+          supplier_id: linkedRec.supplier_id,
+          currency: linkedRec.currency,
+          last_unit_price: l.unit_price,
+          fromLinkedPo: true,
+        });
+      }
+    }
+
+    // Include master catalogue products
+    for (const p of products) {
+      const key = (p.internal_sku || p.name).trim().toLowerCase();
+      if (!key) continue;
+      if (byKey.has(key)) continue;
+      byKey.set(key, {
+        key,
+        internal_sku: p.internal_sku,
+        supplier_sku: p.supplier_sku || '',
+        name: p.name,
+        supplier_id: p.supplier_id,
+        currency: p.default_currency,
+        last_unit_price: p.last_unit_price,
+        fromLinkedPo: linkedSkus.has(key),
+      });
+    }
+
+    // Include any additional PO line items not yet in catalogue
+    for (const rec of ordersAndShipments) {
+      if (rec.kind !== 'PO' || !rec.po_lines?.length) continue;
+      for (const l of rec.po_lines) {
+        const key = (l.internal_sku || l.name).trim().toLowerCase();
+        if (!key || byKey.has(key)) continue;
+        byKey.set(key, {
+          key,
+          internal_sku: l.internal_sku,
+          supplier_sku: l.supplier_sku || '',
+          name: l.name,
+          supplier_id: rec.supplier_id,
+          currency: rec.currency,
+          last_unit_price: l.unit_price,
+          fromLinkedPo: linkedSkus.has(key),
+        });
+      }
+    }
+
+    return Array.from(byKey.values()).sort((a, b) => {
+      if (Boolean(b.fromLinkedPo) !== Boolean(a.fromLinkedPo)) return b.fromLinkedPo ? 1 : -1;
+      const aMatch = activeSupId && a.supplier_id === activeSupId ? 1 : 0;
+      const bMatch = activeSupId && b.supplier_id === activeSupId ? 1 : 0;
+      if (bMatch !== aMatch) return bMatch - aMatch;
+      return a.internal_sku.localeCompare(b.internal_sku);
+    });
+  }, [products, ordersAndShipments, linkedRecordId, lockedSupplierId, supplierId]);
+
+  const matchingClaimableItems = useMemo(() => {
+    const q = itemSearch.trim().toLowerCase();
+    const activeSupId = lockedSupplierId || supplierId;
+    const filtered = claimableItems.filter((item) => {
+      if (lockedSupplierId && item.supplier_id && item.supplier_id !== lockedSupplierId) return false;
+      if (!q) return !activeSupId || !item.supplier_id || item.supplier_id === activeSupId || item.fromLinkedPo;
+      return [item.internal_sku, item.supplier_sku, item.name].some((v) =>
+        String(v || '').toLowerCase().includes(q),
+      );
+    });
+    return (filtered.length > 0 ? filtered : claimableItems.filter((i) => !lockedSupplierId || i.supplier_id === lockedSupplierId)).slice(0, 12);
+  }, [claimableItems, itemSearch, lockedSupplierId, supplierId]);
+
+  const selectClaimableItem = (item: (typeof claimableItems)[number]) => {
+    setSelectedItem(item);
+    setItemSearch(`${item.internal_sku} · ${item.name}`);
+    setItemDropdownOpen(false);
+    setHighlightedItemIndex(0);
+    if (!lockedSupplierId && item.supplier_id) {
+      setSupplierId(item.supplier_id);
+    }
+    if (item.currency) {
+      setCurrency(item.currency);
+    }
+  };
   const activeClaim = useMemo(() => claims.find((c) => c.id === activeClaimId) || null, [claims, activeClaimId]);
   const claimMessages = useMemo(
     () => (activeClaim ? messages.filter((m) => m.record_id === activeClaim.id) : []),
@@ -341,8 +475,15 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             onClick={() => {
               setReference(`CLM-2026-${Math.floor(15 + Math.random() * 80)}`);
               setSupplierId(lockedSupplierId || suppliers[0]?.id || '');
+              setLinkedRecordId('');
+              setCategory(CLAIM_CATEGORIES[0]);
+              setPriority('High');
+              setAmount('0.00');
+              setSelectedItem(null);
+              setItemSearch('');
+              setItemDropdownOpen(false);
+              setHighlightedItemIndex(0);
               setTicketFiles([]);
-              setTitle('');
               setDetails('');
               setShowCreateModal(true);
             }}
@@ -543,7 +684,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-4 py-2.5">Ticket Ref</th>
-                <th className="px-4 py-2.5">Title &amp; Category</th>
+                <th className="px-4 py-2.5">Item &amp; Claim Category</th>
                 <th className="px-4 py-2.5">Supplier</th>
                 <th className="px-4 py-2.5 text-right">Claimed</th>
                 <th className="px-4 py-2.5">Final Outcome</th>
@@ -652,7 +793,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-4 py-2.5">Ticket Ref</th>
-                <th className="px-4 py-2.5">Title &amp; Category</th>
+                <th className="px-4 py-2.5">Item &amp; Claim Category</th>
                 <th className="px-4 py-2.5">Supplier</th>
                 <th className="px-4 py-2.5">Priority</th>
                 <th className="px-4 py-2.5 text-right">Claim Amount</th>
@@ -774,9 +915,14 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const autoTitle = selectedItem
+                  ? `${selectedItem.internal_sku} · ${selectedItem.name}`
+                  : itemSearch.trim()
+                  ? `${category} — ${itemSearch.trim()}`
+                  : category;
                 onRaiseClaimTicket({
                   reference: reference.trim(),
-                  title: title.trim(),
+                  title: autoTitle.slice(0, 240),
                   supplier_id: lockedSupplierId || supplierId,
                   linked_record_id: linkedRecordId || undefined,
                   claim_category: category,
@@ -805,7 +951,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   <select
                     disabled={Boolean(lockedSupplierId)}
                     value={lockedSupplierId || supplierId}
-                    onChange={(e) => setSupplierId(e.target.value)}
+                    onChange={(e) => {
+                      setSupplierId(e.target.value);
+                      setLinkedRecordId('');
+                    }}
                     className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
                   >
                     {suppliers.map((s) => (
@@ -817,24 +966,14 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 </label>
               </div>
 
-              <label className="block text-xs font-medium text-[#334155]">
-                Ticket Title *
-                <input
-                  required
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Water damage on 12 cartons in MSKU4829104"
-                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
-                />
-              </label>
-
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <label className="block text-xs font-medium text-[#334155]">
-                  Category
+                  Claim Category *
                   <select
+                    required
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#0F172A]"
                   >
                     {CLAIM_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -874,6 +1013,133 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       ))}
                   </select>
                 </label>
+              </div>
+
+              {/* Searchable Auto-Select Item SKU & Product Name */}
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#334155]">
+                  Affected Item — Search SKU or Product Name (Press Tab or Click to Auto-Select)
+                </label>
+                <div className="relative">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    value={itemSearch}
+                    onFocus={() => setItemDropdownOpen(true)}
+                    onBlur={() => {
+                      setTimeout(() => setItemDropdownOpen(false), 160);
+                    }}
+                    onChange={(e) => {
+                      setItemSearch(e.target.value);
+                      setSelectedItem(null);
+                      setItemDropdownOpen(true);
+                      setHighlightedItemIndex(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!itemDropdownOpen || matchingClaimableItems.length === 0) return;
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        setHighlightedItemIndex((idx) => (idx + 1) % matchingClaimableItems.length);
+                      } else if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        setHighlightedItemIndex(
+                          (idx) => (idx - 1 + matchingClaimableItems.length) % matchingClaimableItems.length,
+                        );
+                      } else if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const pick = matchingClaimableItems[highlightedItemIndex] || matchingClaimableItems[0];
+                        if (pick) selectClaimableItem(pick);
+                      } else if (e.key === 'Tab' && !selectedItem && itemSearch.trim()) {
+                        const pick = matchingClaimableItems[highlightedItemIndex] || matchingClaimableItems[0];
+                        if (pick) selectClaimableItem(pick);
+                      } else if (e.key === 'Escape') {
+                        setItemDropdownOpen(false);
+                      }
+                    }}
+                    placeholder="Type Internal SKU, Supplier SKU, or Product Name (e.g. GW-MAR-1003 or Bilge Pump)..."
+                    className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-9 py-2 text-sm text-[#0F172A]"
+                  />
+                  {(itemSearch || selectedItem) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedItem(null);
+                        setItemSearch('');
+                        setHighlightedItemIndex(0);
+                      }}
+                      title="Clear selected item"
+                      className="absolute right-2.5 top-2 rounded p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+
+                  {itemDropdownOpen && matchingClaimableItems.length > 0 && (
+                    <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-y-auto rounded-lg border border-[#CBD5E1] bg-white shadow-lg divide-y divide-[#F1F5F9]">
+                      {matchingClaimableItems.map((item, idx) => (
+                        <button
+                          key={item.key}
+                          type="button"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectClaimableItem(item);
+                          }}
+                          className={`flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors cursor-pointer ${
+                            idx === highlightedItemIndex ? 'bg-[#EFF6FF]' : 'hover:bg-[#F8FAFC]'
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono-tabular font-bold text-[#1D5CF0]">
+                                {item.internal_sku}
+                              </span>
+                              {item.supplier_sku && (
+                                <span className="font-mono-tabular text-[11px] text-[#64748B]">
+                                  ({item.supplier_sku})
+                                </span>
+                              )}
+                              {item.fromLinkedPo && (
+                                <span className="rounded bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700">
+                                  On Linked PO
+                                </span>
+                              )}
+                            </div>
+                            <div className="truncate font-medium text-[#0F172A] mt-0.5">{item.name}</div>
+                          </div>
+                          <div className="shrink-0 text-right text-[11px] text-[#64748B]">
+                            {item.supplier_id && <div>{supplierName(item.supplier_id)}</div>}
+                            {item.last_unit_price && item.currency && (
+                              <div className="font-mono-tabular font-medium text-[#334155]">
+                                {item.currency} {item.last_unit_price}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {selectedItem && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs">
+                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#1D5CF0]" />
+                      <span className="font-mono-tabular font-bold text-[#0F172A]">
+                        {selectedItem.internal_sku}
+                      </span>
+                      {selectedItem.supplier_sku && (
+                        <span className="font-mono-tabular text-[#475569]">
+                          · Sup SKU: {selectedItem.supplier_sku}
+                        </span>
+                      )}
+                      <span className="text-[#0F172A] font-medium truncate">{selectedItem.name}</span>
+                    </div>
+                    {selectedItem.last_unit_price && selectedItem.currency && (
+                      <span className="font-mono-tabular text-[11px] font-semibold text-[#1D5CF0] shrink-0">
+                        Unit Ref: {selectedItem.currency} {selectedItem.last_unit_price}
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

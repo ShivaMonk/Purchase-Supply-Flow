@@ -3439,6 +3439,7 @@ export default function App() {
             <ClaimsView
               claims={visibleRecords.filter((r) => r.kind === 'Claim')}
               ordersAndShipments={visibleRecords.filter((r) => r.kind === 'PO' || r.kind === 'Shipment')}
+              products={visibleProducts}
               suppliers={visibleSuppliers}
               messages={visibleMessages}
               isStaff={isStaff}
