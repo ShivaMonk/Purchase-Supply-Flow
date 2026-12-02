@@ -27,6 +27,7 @@ import {
   Clock,
   ExternalLink,
   FileCheck2,
+  FolderOpen,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -63,6 +64,7 @@ import {
   roundedCents,
   summarizePOLines,
 } from './lib/calculations';
+import { buildCustomDocLinkIndex, getCustomDocsForRecord } from './lib/customDocLinks';
 import { buildDraftBillOfLadingXlsx } from './lib/excelBL';
 import {
   auth,
@@ -90,6 +92,7 @@ import {
   deleteCustomDocInFirestore,
   deleteProfileInFirestore,
   markAlertsSeenInFirestore,
+  reuploadCustomDocInFirestore,
   saveProductInFirestore,
   seedSampleTestDataToFirestore,
   submitAccessRequest,
@@ -229,6 +232,8 @@ export default function App() {
   const [activeRFQ, setActiveRFQ] = useState<SFRecord | null | 'new'>(null);
   const [activePOId, setActivePOId] = useState<string | null>(null);
   const [activeShipmentId, setActiveShipmentId] = useState<string | null>(null);
+  const [activeCustomDocId, setActiveCustomDocId] = useState<string | null>(null);
+  const [customDocRecordFilterId, setCustomDocRecordFilterId] = useState<string | null>(null);
   const [showConsolidator, setShowConsolidator] = useState(false);
   const [freightConsolidatorConfig, setFreightConsolidatorConfig] = useState<{
     initialPO: SFRecord | null;
@@ -654,13 +659,37 @@ export default function App() {
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
 
-  const openRecordFromNotification = (recordId: string) => {
-    const rec = recordById(recordId);
-    if (!rec) return;
-    const unseenIds = visibleAlerts.filter((a) => a.record_id === recordId && !a.seen).map((a) => a.id);
+  const openRecordFromNotification = (recordId: string, alertItem?: AlertItem) => {
+    const unseenIds = alertItem
+      ? visibleAlerts.filter((a) => (a.id === alertItem.id || a.record_id === recordId) && !a.seen).map((a) => a.id)
+      : visibleAlerts.filter((a) => a.record_id === recordId && !a.seen).map((a) => a.id);
     if (unseenIds.length) {
       runAsync(() => markAlertsSeenInFirestore(unseenIds));
     }
+
+    const isCustomDocAlert = Boolean(
+      alertItem &&
+        (alertItem.id.startsWith('al-doc') ||
+          alertItem.id.startsWith('al-bl-') ||
+          /correction needed on|custom doc|bill of lading|corrected .*\(/i.test(alertItem.body)),
+    );
+
+    if (isCustomDocAlert) {
+      const matchingDocs = visibleCustomDocs.filter((d) => d.record_id === recordId);
+      const exactByFilename = alertItem
+        ? matchingDocs.find((d) => alertItem.body.toLowerCase().includes(d.filename.toLowerCase()))
+        : undefined;
+      const correctionDoc = matchingDocs.find((d) => d.review_status === 'Corrections Requested');
+      const targetDoc = exactByFilename || correctionDoc || matchingDocs[0];
+      if (targetDoc) {
+        setActiveCustomDocId(targetDoc.id);
+      }
+      setPage('Custom Docs');
+      return;
+    }
+
+    const rec = recordById(recordId);
+    if (!rec) return;
     if (rec.kind === 'RFQ') setActiveRFQ(rec);
     else if (rec.kind === 'PO') setActivePOId(rec.id);
     else if (rec.kind === 'Shipment') setActiveShipmentId(rec.id);
@@ -997,9 +1026,25 @@ export default function App() {
       const mergedLines = !isStaff
         ? data.lines.map((l) => {
             const orig = existingRfq?.rfq_lines?.find((o) => o.id === l.id);
-            return orig?.target !== undefined ? { ...l, target: orig.target } : l;
+            if (!orig) return l;
+            // Supplier owns supplier_sku and quoted price; Importer owns internal_sku, specs, and private target
+            return {
+              ...orig,
+              supplier_sku: (l.supplier_sku || '').trim(),
+              price: l.price,
+              approval_status: l.approval_status,
+            };
           })
-        : data.lines;
+        : data.lines.map((l) => {
+            const orig = existingRfq?.rfq_lines?.find((o) => o.id === l.id);
+            if (!orig) return l;
+            // Importer owns internal_sku & specs; preserve Supplier's supplier_sku unless switched to a different catalogue product
+            const switchedCatalogueProduct = Boolean(l.product_id && l.product_id !== orig.product_id);
+            return {
+              ...l,
+              supplier_sku: switchedCatalogueProduct ? l.supplier_sku : orig.supplier_sku || l.supplier_sku,
+            };
+          });
 
       const patch = isStaff
         ? {
@@ -1752,7 +1797,10 @@ export default function App() {
   const handleUploadCustomDoc = (
     docInput: Omit<CustomDocument, 'id' | 'uploaded_by' | 'uploaded_role' | 'uploaded_at' | 'review_status'>,
   ) => {
-    if (!activeProfile) return;
+    if (!activeProfile || isStaff) {
+      notify('Custom documents can only be uploaded from the Supplier Portal.');
+      return;
+    }
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === docInput.record_id);
     const entry: CustomDocument = {
@@ -1828,6 +1876,62 @@ export default function App() {
         }
         notify(detailText);
       }
+    });
+  };
+
+  const handleReuploadCustomDoc = (
+    docId: string,
+    payload: {
+      doc_title: string;
+      filename: string;
+      mime_type: string;
+      size_bytes: number;
+      data_url?: string;
+      fixNote?: string;
+    },
+  ) => {
+    if (!activeProfile || isStaff) {
+      notify('Only the supplier can upload a corrected version of this document.');
+      return;
+    }
+    const targetDoc = customDocs.find((d) => d.id === docId);
+    if (!targetDoc) return;
+    const now = new Date().toISOString();
+    const rec = records.find((r) => r.id === targetDoc.record_id);
+
+    runAsync(async () => {
+      await reuploadCustomDocInFirestore(docId, {
+        doc_title: payload.doc_title,
+        filename: payload.filename,
+        mime_type: payload.mime_type,
+        size_bytes: payload.size_bytes,
+        data_url: payload.data_url,
+        uploaded_by: activeProfile.name,
+        uploaded_role: ROLE_NAMES[activeProfile.team_role],
+        uploaded_at: now,
+      });
+      await createAlertInFirestore({
+        id: `al-docfix-resub-${Date.now()}`,
+        record_id: targetDoc.record_id,
+        supplier_id: targetDoc.supplier_id,
+        user_id: activeProfile.id,
+        body: `${activeProfile.name} uploaded corrected ${targetDoc.doc_category} (${payload.filename}) for ${
+          rec?.reference || targetDoc.record_id
+        }${payload.fixNote ? ` — ${payload.fixNote}` : ''}`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Document',
+        targetDoc.record_id,
+        rec?.reference || targetDoc.record_id,
+        'CUSTOM_DOC_CORRECTED',
+        `Supplier re-uploaded corrected ${targetDoc.doc_category} (${payload.filename})${
+          payload.fixNote ? `: ${payload.fixNote}` : '.'
+        }`,
+        targetDoc.supplier_id,
+      );
+      notify(`Corrected ${targetDoc.doc_category} uploaded and submitted for importer approval.`);
     });
   };
 
@@ -2422,6 +2526,24 @@ export default function App() {
   // =========================================================================
   const activePO = visibleRecords.find((r) => r.id === activePOId) || null;
   const activeShipment = visibleRecords.find((r) => r.id === activeShipmentId) || null;
+  const visibleRecordById = new Map(visibleRecords.map((r) => [r.id, r]));
+  const customDocLinkIndex = buildCustomDocLinkIndex(visibleCustomDocs, visibleRecords, allocations);
+  const openCustomDocsForRecord = (recordId: string, docId?: string) => {
+    setActivePOId(null);
+    setActiveShipmentId(null);
+    setCustomDocRecordFilterId(recordId);
+    if (docId) setActiveCustomDocId(docId);
+    setPage('Custom Docs');
+  };
+  const openLinkedRecordFromCustomDocs = (recordId: string) => {
+    const target = visibleRecordById.get(recordId);
+    if (!target) return;
+    if (target.kind === 'PO') {
+      setActivePOId(target.id);
+    } else if (target.kind === 'Shipment') {
+      setActiveShipmentId(target.id);
+    }
+  };
   const pendingRequestCount = accessRequests.filter((r) => r.status === 'pending').length;
   const openRfqCount = visibleRecords.filter(
     (r) => r.kind === 'RFQ' && !['Closed', 'Cancelled', 'Converted'].includes(r.status),
@@ -3095,12 +3217,16 @@ export default function App() {
                       <th className="px-4 py-3 text-right">Lines</th>
                       <th className="px-4 py-3 text-right">Amount</th>
                       <th className="px-4 py-3">ETA</th>
+                      <th className="px-4 py-3">Custom Docs</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-5 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {filteredTableRecords('PO').map((po) => (
+                    {filteredTableRecords('PO').map((po) => {
+                      const poDocs = getCustomDocsForRecord(po.id, visibleCustomDocs, customDocLinkIndex, 'PO');
+                      const poFixCount = poDocs.filter((d) => d.review_status === 'Corrections Requested').length;
+                      return (
                       <tr key={po.id} className="hover:bg-[#F8FAFC]">
                         <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                           {po.reference}
@@ -3115,6 +3241,25 @@ export default function App() {
                         </td>
                         <td className="px-4 py-3.5 font-mono-tabular text-slate-500 whitespace-nowrap">
                           {po.eta || po.due || '—'}
+                        </td>
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => openCustomDocsForRecord(po.id)}
+                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                              poFixCount > 0
+                                ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                                : poDocs.length > 0
+                                ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D5CF0] hover:bg-blue-100'
+                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                            }`}
+                          >
+                            <FolderOpen className="h-3 w-3" />
+                            <span>
+                              {poDocs.length} {poDocs.length === 1 ? 'Doc' : 'Docs'}
+                            </span>
+                            {poFixCount > 0 && <span>· {poFixCount} Fix</span>}
+                          </button>
                         </td>
                         <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(po.status)}`}>
                           {po.status}
@@ -3138,10 +3283,11 @@ export default function App() {
                           </div>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                     {filteredTableRecords('PO').length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-5 py-8 text-center text-sm text-slate-400">
+                        <td colSpan={9} className="px-5 py-8 text-center text-sm text-slate-400">
                           No Purchase Orders match this filter.
                         </td>
                       </tr>
@@ -3211,6 +3357,7 @@ export default function App() {
                       <th className="px-4 py-3">Route</th>
                       <th className="px-4 py-3">Cargo Totals</th>
                       <th className="px-4 py-3">ETA</th>
+                      <th className="px-4 py-3">Custom Docs</th>
                       <th className="px-4 py-3">Status</th>
                       <th className="px-5 py-3 text-right">Actions</th>
                     </tr>
@@ -3220,6 +3367,8 @@ export default function App() {
                       const isAir = shp.freight_mode === 'Air Freight';
                       const cnts = shp.containers || [];
                       const shpAllocs = allocations.filter((a) => a.shipment_id === shp.id);
+                      const shpDocs = getCustomDocsForRecord(shp.id, visibleCustomDocs, customDocLinkIndex, 'Shipment');
+                      const shpFixCount = shpDocs.filter((d) => d.review_status === 'Corrections Requested').length;
                       const unitsSum = shpAllocs.reduce((s, a) => s + Number(a.allocated_qty || 0), 0);
                       const cartonsSum = shpAllocs.reduce((s, a) => s + (a.cartons || 0), 0);
                       const cbmSum = shpAllocs.reduce((s, a) => s + Number(a.cbm || 0), 0);
@@ -3307,6 +3456,25 @@ export default function App() {
                           <td className="px-4 py-3.5 font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                             {shp.eta || '—'}
                           </td>
+                          <td className="px-4 py-3.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => openCustomDocsForRecord(shp.id)}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                                shpFixCount > 0
+                                  ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
+                                  : shpDocs.length > 0
+                                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D5CF0] hover:bg-blue-100'
+                                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
+                              }`}
+                            >
+                              <FolderOpen className="h-3 w-3" />
+                              <span>
+                                {shpDocs.length} {shpDocs.length === 1 ? 'Doc' : 'Docs'}
+                              </span>
+                              {shpFixCount > 0 && <span>· {shpFixCount} Fix</span>}
+                            </button>
+                          </td>
                           <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(shp.status)}`}>
                             {shp.status}
                           </td>
@@ -3345,7 +3513,7 @@ export default function App() {
                     })}
                     {filteredTableRecords('Shipment').length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-5 py-8 text-center text-sm text-slate-400">
+                        <td colSpan={9} className="px-5 py-8 text-center text-sm text-slate-400">
                           No shipments match this filter.
                         </td>
                       </tr>
@@ -3411,9 +3579,15 @@ export default function App() {
               suppliers={visibleSuppliers}
               allocations={allocations}
               isStaff={isStaff}
-              canUpload={isStaff ? has('customs') || has('shipping') || activeProfile.team_role === 'admin' : has('customs') || true}
+              canUpload={!isStaff && has('customs')}
               viewerTimezone={viewerLocation.timezone}
+              initialOpenDocId={activeCustomDocId}
+              onClearInitialOpenDoc={() => setActiveCustomDocId(null)}
+              initialRecordFilterId={customDocRecordFilterId}
+              onClearInitialRecordFilter={() => setCustomDocRecordFilterId(null)}
+              onOpenRecord={openLinkedRecordFromCustomDocs}
               onUploadDoc={handleUploadCustomDoc}
+              onReuploadDoc={handleReuploadCustomDoc}
               onReviewDoc={handleReviewCustomDoc}
             />
           )}
@@ -3580,7 +3754,7 @@ export default function App() {
                           </div>
                         </div>
                         <button
-                          onClick={() => openRecordFromNotification(a.record_id)}
+                          onClick={() => openRecordFromNotification(a.record_id, a)}
                           className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
                         >
                           Open
@@ -3734,6 +3908,8 @@ export default function App() {
           messages={messages.filter((m) => m.record_id === activePO.id)}
           activity={visibleActivity}
           allocations={allocations}
+          linkedCustomDocs={getCustomDocsForRecord(activePO.id, visibleCustomDocs, customDocLinkIndex, 'PO')}
+          recordById={visibleRecordById}
           isStaff={isStaff}
           canWriteOrders={has('orders')}
           canConfirm={has('confirm') || (isStaff && has('orders'))}
@@ -3747,6 +3923,8 @@ export default function App() {
           onOpenConsolidateFreight={(po, preselectedIds) => {
             setFreightConsolidatorConfig({ initialPO: po, initialLineIds: preselectedIds });
           }}
+          onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
+          onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
           onSendMessage={handleSendMessage}
           onLogDocument={(docType, docNum, po) => {
             logActivity(
@@ -3768,11 +3946,15 @@ export default function App() {
           supplier={suppliers.find((s) => s.id === activeShipment.supplier_id)}
           supplierPOs={visibleRecords.filter((r) => r.kind === 'PO' && r.supplier_id === activeShipment.supplier_id)}
           allocations={allocations}
+          linkedCustomDocs={getCustomDocsForRecord(activeShipment.id, visibleCustomDocs, customDocLinkIndex, 'Shipment')}
+          recordById={visibleRecordById}
           isStaff={isStaff}
           canShip={has('shipping')}
           canConfirm={has('confirm') || (isStaff && has('shipping'))}
           viewerTimezone={viewerLocation.timezone}
           onClose={() => setActiveShipmentId(null)}
+          onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
+          onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
           onAddAllocation={handleAddAllocation}
           onAddContainer={handleAddContainer}
           onUpdateShipmentMeta={handleUpdateShipmentMeta}

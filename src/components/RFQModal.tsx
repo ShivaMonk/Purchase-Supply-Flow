@@ -78,6 +78,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const [activeSuggestIndex, setActiveSuggestIndex] = useState<number | null>(null);
   const [negotiateNoteInput, setNegotiateNoteInput] = useState('');
   const [imageError, setImageError] = useState('');
+  const [skuError, setSkuError] = useState('');
 
   React.useEffect(() => {
     if (rfq?.rfq_lines?.length) {
@@ -88,6 +89,18 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
   const requestEditable = isStaff && canWrite && (!rfq || !rfqLocked);
   const quoteEditable = !isStaff && canQuote && Boolean(rfq) && !rfqLocked;
+
+  const isNewProductLine = (line: RFQLine) => {
+    if (line.product_id && catalogue.some((p) => p.id === line.product_id)) return false;
+    const cleanInternal = line.internal_sku.trim().toLowerCase();
+    if (!cleanInternal) return true;
+    const matched = catalogue.find(
+      (p) =>
+        p.internal_sku.trim().toLowerCase() === cleanInternal &&
+        (!supplierId || p.supplier_id === supplierId),
+    );
+    return !matched;
+  };
 
   const summary = useMemo(() => summarizeRFQLines(lines), [lines]);
 
@@ -242,7 +255,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               {rfq ? `RFQ · ${rfq.reference}` : '+ New RFQ'}
             </h2>
             <p className="text-xs text-[#64748B]">
-              Type an Internal or Supplier SKU to auto-detect product specs and previous unit prices.
+              {isStaff
+                ? 'Importer manages Internal SKUs; Supplier enters Supplier SKUs (required for new products) and unit quotes.'
+                : 'Enter your Supplier SKU (required for new products) and quoted unit price for each line.'}
             </p>
           </div>
           <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]">
@@ -253,13 +268,31 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setSkuError('');
+            if (quoteEditable) {
+              const missingIdx = lines.findIndex(
+                (l) => isNewProductLine(l) && !String(l.supplier_sku || '').trim(),
+              );
+              if (missingIdx !== -1) {
+                const missingLine = lines[missingIdx];
+                setSkuError(
+                  `Line ${missingIdx + 1} (${missingLine.description || missingLine.internal_sku || 'New Product'}) is a new product — please enter your Supplier SKU before submitting your quotation.`,
+                );
+                return;
+              }
+            }
+            const normalizedLines = lines.map((l) => ({
+              ...l,
+              internal_sku: l.internal_sku.trim(),
+              supplier_sku: (l.supplier_sku || '').trim(),
+            }));
             const submittedLines = quoteEditable
-              ? lines.map((l) =>
+              ? normalizedLines.map((l) =>
                   l.approval_status === 'Negotiate' && String(l.price || '').trim() !== ''
                     ? { ...l, approval_status: 'Pending' as const }
                     : l,
                 )
-              : lines;
+              : normalizedLines;
             onSaveRFQ({
               id: rfq?.id,
               reference,
@@ -354,6 +387,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               {imageError}
             </div>
           )}
+          {skuError && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              {skuError}
+            </div>
+          )}
 
           {isStaff && canApprove && rfq && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
@@ -413,7 +451,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           <div className="space-y-3">
             {lines.map((line, idx) => {
               const prevPrice = findPreviousPrice(line.internal_sku);
-              const suggestions = activeSuggestIndex === idx ? getSuggestions(line.internal_sku || line.supplier_sku || line.description) : [];
+              const isNewProduct = isNewProductLine(line);
+              const needsSupplierSku = isNewProduct && !String(line.supplier_sku || '').trim();
+              const suggestions = activeSuggestIndex === idx && requestEditable ? getSuggestions(line.internal_sku || line.description) : [];
               const metrics = calculateLineMetrics({
                 quantity: line.quantity,
                 unit_price: isStaff ? line.price || line.target || '0' : line.price || '0',
@@ -449,6 +489,19 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       >
                         {line.approval_status}
                       </span>
+                      {isNewProduct && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0]">
+                            New Product
+                          </span>
+                        </>
+                      )}
+                      {needsSupplierSku && (
+                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                          {quoteEditable ? 'Supplier SKU Required' : 'Awaiting Supplier SKU'}
+                        </span>
+                      )}
                       {line.consolidated_po_id && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -515,32 +568,75 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative">
                     <label className="block text-xs font-medium text-[#334155]">
-                      Internal SKU *
+                      <span className="flex items-center justify-between gap-1">
+                        <span>Internal SKU *</span>
+                        <span className="text-[10px] font-normal text-[#64748B]">Importer</span>
+                      </span>
                       <input
                         required
                         disabled={!requestEditable}
                         value={line.internal_sku}
-                        onFocus={() => setActiveSuggestIndex(idx)}
+                        onFocus={() => requestEditable && setActiveSuggestIndex(idx)}
                         onChange={(e) => {
                           setActiveSuggestIndex(idx);
-                          updateLine(idx, { internal_sku: e.target.value });
+                          const nextSku = e.target.value;
+                          const matchedCat = line.product_id
+                            ? catalogue.find((p) => p.id === line.product_id)
+                            : undefined;
+                          const detached =
+                            matchedCat &&
+                            matchedCat.internal_sku.trim().toLowerCase() !== nextSku.trim().toLowerCase();
+                          updateLine(idx, {
+                            internal_sku: nextSku,
+                            ...(detached
+                              ? {
+                                  product_id: undefined,
+                                  supplier_sku: rfq ? line.supplier_sku : '',
+                                }
+                              : {}),
+                          });
                         }}
-                        placeholder="Search SKU (e.g. GW-MAR-1001)"
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                        placeholder="Search or enter Internal SKU (e.g. GW-MAR-1001)"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569]"
                       />
                     </label>
                     <label className="block text-xs font-medium text-[#334155]">
-                      Supplier SKU
+                      <span className="flex items-center justify-between gap-1">
+                        <span>
+                          Supplier SKU{quoteEditable && isNewProduct ? ' *' : ''}
+                        </span>
+                        <span
+                          className={`text-[10px] ${
+                            quoteEditable && needsSupplierSku
+                              ? 'font-semibold text-amber-700'
+                              : 'font-normal text-[#64748B]'
+                          }`}
+                        >
+                          {quoteEditable && isNewProduct ? 'Supplier · Required for new product' : 'Supplier'}
+                        </span>
+                      </span>
                       <input
-                        disabled={!requestEditable}
+                        required={quoteEditable && isNewProduct}
+                        disabled={!quoteEditable}
                         value={line.supplier_sku}
-                        onFocus={() => setActiveSuggestIndex(idx)}
                         onChange={(e) => {
-                          setActiveSuggestIndex(idx);
+                          setSkuError('');
                           updateLine(idx, { supplier_sku: e.target.value });
                         }}
-                        placeholder="Factory SKU"
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                        placeholder={
+                          quoteEditable
+                            ? isNewProduct
+                              ? 'Enter Supplier SKU (required)'
+                              : 'Confirm or update Supplier SKU'
+                            : 'Entered by supplier'
+                        }
+                        className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569] ${
+                          quoteEditable
+                            ? needsSupplierSku
+                              ? 'border-amber-400 bg-amber-50/40 ring-1 ring-amber-300/60 focus:outline-none focus:ring-2 focus:ring-amber-400/50'
+                              : 'border-[#1D5CF0] bg-white ring-1 ring-[#1D5CF0]/20 focus:outline-none focus:ring-2 focus:ring-[#1D5CF0]/40'
+                            : 'border-[#CBD5E1]'
+                        }`}
                       />
                     </label>
                     <label className="block text-xs font-medium text-[#334155]">

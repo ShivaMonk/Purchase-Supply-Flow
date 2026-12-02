@@ -233,9 +233,11 @@ service cloud.firestore {
     }
 
     function canCreateCustomDocWithProfile(p) {
-      return profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) ||
-        profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
-        (
+      return (
+          (profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(p, 'shipping', ['admin', 'accounts'])) &&
+          incoming().auto_generated == true
+        ) || (
           profileIsOwnSupplier(p, incoming().supplier_id) &&
           profileSupplierHasPerm(p, 'customs', ['sales', 'logistics']) &&
           (
@@ -250,6 +252,17 @@ service cloud.firestore {
         (
           profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['review_status', 'review_notes', 'updatedAt'])
+        ) ||
+        (
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          profileSupplierHasPerm(p, 'customs', ['sales', 'logistics']) &&
+          existing().review_status == 'Corrections Requested' &&
+          incoming().review_status == 'Uploaded' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'doc_title', 'filename', 'mime_type', 'size_bytes', 'data_url',
+            'uploaded_by', 'uploaded_role', 'uploaded_at',
+            'review_status', 'review_notes', 'updatedAt'
+          ])
         );
     }
 

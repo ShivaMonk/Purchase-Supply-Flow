@@ -597,6 +597,42 @@ export async function updateCustomDocReviewInFirestore(
   }
 }
 
+export async function reuploadCustomDocInFirestore(
+  docId: string,
+  patch: {
+    doc_title: string;
+    filename: string;
+    mime_type: string;
+    size_bytes: number;
+    data_url?: string;
+    uploaded_by: string;
+    uploaded_role: string;
+    uploaded_at: string;
+  },
+): Promise<void> {
+  const path = `custom_docs/${docId}`;
+  try {
+    await updateDoc(
+      doc(db, 'custom_docs', docId),
+      stripUndefined({
+        doc_title: patch.doc_title.slice(0, 200),
+        filename: patch.filename.slice(0, 200),
+        mime_type: patch.mime_type.slice(0, 120),
+        size_bytes: patch.size_bytes,
+        data_url: patch.data_url ? patch.data_url.slice(0, 600000) : '',
+        uploaded_by: patch.uploaded_by.slice(0, 120),
+        uploaded_role: patch.uploaded_role.slice(0, 80),
+        uploaded_at: patch.uploaded_at.slice(0, 64),
+        review_status: 'Uploaded',
+        review_notes: '',
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteCustomDocInFirestore(docId: string): Promise<void> {
   const path = `custom_docs/${docId}`;
   try {

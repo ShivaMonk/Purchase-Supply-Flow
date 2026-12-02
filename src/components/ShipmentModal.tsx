@@ -3,8 +3,10 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Eye,
   FileSpreadsheet,
   FileText,
+  FolderOpen,
   MapPin,
   PackagePlus,
   Plane,
@@ -22,18 +24,22 @@ import {
   getMarineTrafficVesselUrl,
 } from '../lib/marineTraffic';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
-import type { ContainerRecord, FreightMode, SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
+import type { ContainerRecord, CustomDocument, FreightMode, SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
 
 interface ShipmentModalProps {
   shipment: SFRecord;
   supplier: Supplier | undefined;
   supplierPOs: SFRecord[];
   allocations: ShipmentAllocation[];
+  linkedCustomDocs?: CustomDocument[];
+  recordById?: Map<string, SFRecord>;
   isStaff: boolean;
   canShip: boolean;
   canConfirm: boolean;
   viewerTimezone?: string;
   onClose: () => void;
+  onOpenCustomDoc?: (docId: string, recordId: string) => void;
+  onViewAllCustomDocs?: (recordId: string) => void;
   onAddAllocation: (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => void;
   onAddContainer: (container: Omit<ContainerRecord, 'id'>) => void;
   onUpdateShipmentMeta?: (
@@ -61,11 +67,15 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   supplier,
   supplierPOs,
   allocations,
+  linkedCustomDocs = [],
+  recordById,
   isStaff,
   canShip,
   canConfirm,
   viewerTimezone = NZ_TIMEZONE,
   onClose,
+  onOpenCustomDoc,
+  onViewAllCustomDocs,
   onAddAllocation,
   onAddContainer,
   onUpdateShipmentMeta,
@@ -288,6 +298,16 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 {downloadingBL ? 'Building Excel B/L...' : 'Download Draft Excel B/L (.xlsx)'}
+              </button>
+            )}
+            {onViewAllCustomDocs && (
+              <button
+                type="button"
+                onClick={() => onViewAllCustomDocs(shipment.id)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 whitespace-nowrap cursor-pointer"
+              >
+                <FolderOpen className="h-3.5 w-3.5" />
+                Custom Docs ({linkedCustomDocs.length})
               </button>
             )}
             <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]">
@@ -896,6 +916,78 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Linked Custom Documents (Shipment & Allocated POs) */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FolderOpen className="h-4 w-4 text-[#1D5CF0]" />
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Linked Custom Documents ({linkedCustomDocs.length})
+              </h3>
+              <span className="text-[11px] text-[#64748B]">
+                Includes docs uploaded to {shipment.reference} and its allocated Purchase Orders
+              </span>
+            </div>
+            {onViewAllCustomDocs && (
+              <button
+                type="button"
+                onClick={() => onViewAllCustomDocs(shipment.id)}
+                className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF] cursor-pointer"
+              >
+                Open in Custom Docs <ExternalLink className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          {linkedCustomDocs.length > 0 ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+              {linkedCustomDocs.map((doc) => {
+                const sourceRec = recordById?.get(doc.record_id);
+                return (
+                  <div
+                    key={doc.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold text-[#0F172A]">{doc.doc_category}</span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                            doc.review_status === 'Approved'
+                              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                              : doc.review_status === 'Corrections Requested'
+                              ? 'bg-red-50 text-red-700 border border-red-200'
+                              : 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
+                          }`}
+                        >
+                          {doc.review_status}
+                        </span>
+                      </div>
+                      <div className="truncate text-[#334155] mt-0.5">{doc.doc_title}</div>
+                      <div className="font-mono-tabular text-[11px] text-[#64748B]">
+                        {doc.filename}
+                        {sourceRec && sourceRec.id !== shipment.id ? ` · via ${sourceRec.reference}` : ''}
+                      </div>
+                    </div>
+                    {onOpenCustomDoc && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCustomDoc(doc.id, shipment.id)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] shrink-0 cursor-pointer"
+                      >
+                        <Eye className="h-3 w-3" /> Open
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs text-[#64748B]">
+              No custom documents uploaded for {shipment.reference} yet.
+            </p>
+          )}
         </div>
       </div>
     </div>
