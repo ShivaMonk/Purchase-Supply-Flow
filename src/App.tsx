@@ -16,6 +16,7 @@ import {
 import {
   Activity,
   Archive,
+  BadgeDollarSign,
   Bell,
   Boxes,
   Building2,
@@ -53,6 +54,7 @@ import { PaymentsView } from './components/PaymentsView';
 import { PODetailModal } from './components/PODetailModal';
 import { RFQModal } from './components/RFQModal';
 import { ShipmentModal } from './components/ShipmentModal';
+import { SupplierCreditsView } from './components/SupplierCreditsView';
 import { TeamManagementView } from './components/TeamManagementView';
 import {
   calculateFreightConsolidationSummary,
@@ -150,6 +152,7 @@ type NavPage =
   | 'Suppliers'
   | 'Payments'
   | 'Claims'
+  | 'Supplier Credits'
   | 'Activity History'
   | 'Team'
   | 'Alerts'
@@ -381,7 +384,7 @@ export default function App() {
   const activeRole = activeProfile?.role || '';
   const activeTeamRole = activeProfile?.team_role || '';
   const activeSupplierId = activeProfile?.supplier_id || '';
-  const canViewPayments = has('payment_view');
+  const canViewPayments = has('payment_view') || has('payment_write') || has('claims');
 
   useEffect(() => {
     if (!authReady || !authUser || !activeUid || !activeRole) return;
@@ -1927,6 +1930,10 @@ export default function App() {
   const handleUpdateClaimStatus = (claimId: string, status: string) => {
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
+    if ((status === 'Closed' || status === 'Resolved') && !rec?.claim_outcome) {
+      notify('Cannot close claim yet — waiting for the supplier to record the final outcome (Credit Added, Replacement Issued, or Declined).');
+      return;
+    }
     const nextProgress = status === 'Resolved' || status === 'Closed' ? 100 : rec?.progress ?? 25;
 
     runAsync(async () => {
@@ -1941,7 +1948,7 @@ export default function App() {
       );
       notify(
         status === 'Closed' || status === 'Resolved'
-          ? `Claim ${rec?.reference || ''} ${status.toLowerCase()} and moved to Closed Cases.`
+          ? `Claim ${rec?.reference || ''} ${status.toLowerCase()} with outcome "${rec?.claim_outcome}" and moved to Closed Cases.`
           : `Claim status updated to ${status}.`,
       );
     });
@@ -1954,26 +1961,19 @@ export default function App() {
       outcome_amount?: string;
       outcome_ref?: string;
       outcome_notes?: string;
-      closeCase?: boolean;
     },
   ) => {
-    if (!activeProfile) return;
+    if (!activeProfile || isStaff) {
+      notify('Only the supplier can record the final claim outcome.');
+      return;
+    }
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
     if (!rec) return;
 
-    const nextStatus = payload.closeCase
-      ? 'Closed'
-      : !isStaff
-      ? 'Supplier Responded'
-      : rec.status === 'Open'
-      ? 'Reviewing'
-      : rec.status;
-    const nextProgress = payload.closeCase ? 100 : Math.max(rec.progress ?? 25, 75);
-
     const patch: Record<string, unknown> = {
-      status: nextStatus,
-      progress: nextProgress,
+      status: 'Supplier Responded',
+      progress: Math.max(rec.progress ?? 25, 75),
       claim_outcome: payload.outcome,
       claim_outcome_amount: payload.outcome_amount ? String(payload.outcome_amount).trim().slice(0, 32) : '',
       claim_outcome_ref: payload.outcome_ref ? payload.outcome_ref.trim().slice(0, 120) : '',
@@ -1990,9 +1990,9 @@ export default function App() {
         record_id: claimId,
         supplier_id: rec.supplier_id,
         user_id: activeProfile.id,
-        body: `Claim ${rec.reference}: Final outcome set to "${payload.outcome}"${
+        body: `Claim ${rec.reference}: Supplier recorded final outcome "${payload.outcome}"${
           payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
-        }${payload.closeCase ? ' and case closed' : ''}`,
+        }`,
         seen: false,
         created_at: now,
       });
@@ -2000,19 +2000,13 @@ export default function App() {
         'Claim',
         claimId,
         rec.reference,
-        payload.closeCase ? 'CLAIM_CLOSED_WITH_OUTCOME' : 'CLAIM_OUTCOME_RECORDED',
-        `Recorded final claim outcome "${payload.outcome}"${
+        'CLAIM_OUTCOME_RECORDED',
+        `Supplier recorded final claim outcome "${payload.outcome}"${
           payload.outcome_amount ? ` (${rec.currency} ${payload.outcome_amount})` : ''
-        }${payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''}${
-          payload.closeCase ? ' and closed case.' : '.'
-        }`,
+        }${payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''}.`,
         rec.supplier_id,
       );
-      notify(
-        payload.closeCase
-          ? `Recorded outcome "${payload.outcome}" and closed ${rec.reference}.`
-          : `Saved final outcome "${payload.outcome}" on ${rec.reference}.`,
-      );
+      notify(`Submitted final outcome "${payload.outcome}" on ${rec.reference}.`);
     });
   };
 
@@ -2432,6 +2426,35 @@ export default function App() {
   const openClaimsCount = visibleRecords.filter(
     (r) => r.kind === 'Claim' && !['Closed', 'Resolved'].includes(r.status),
   ).length;
+  const canAccessSupplierCredits = isStaff
+    ? has('payment_view') || has('payment_write') || has('claims') || isImporterAdmin
+    : has('payment_confirm') || has('claims');
+  const activeCreditAccountsCount = (() => {
+    const map = new Map<string, number>();
+    for (const r of visibleRecords) {
+      if (r.kind === 'Claim' && r.claim_outcome === 'Credit Added') {
+        const amt = Number(r.claim_outcome_amount || r.amount || 0);
+        if (Number.isFinite(amt) && amt > 0) {
+          const key = `${r.supplier_id}::${r.currency}`;
+          map.set(key, (map.get(key) || 0) + amt);
+        }
+      }
+    }
+    for (const inst of visiblePaymentInstallments) {
+      if (inst.method === 'Credit Note Offset') {
+        const amt = Number(inst.amount || 0);
+        if (Number.isFinite(amt) && amt > 0) {
+          const key = `${inst.supplier_id}::${inst.currency}`;
+          map.set(key, (map.get(key) || 0) - amt);
+        }
+      }
+    }
+    let count = 0;
+    for (const bal of map.values()) {
+      if (bal > 0.005) count += 1;
+    }
+    return count;
+  })();
   const unreadAlerts = visibleAlerts.filter((a) => !a.seen);
 
   const sidebarItems: Array<{
@@ -2487,6 +2510,13 @@ export default function App() {
       icon: <ShieldCheck className="h-4 w-4" />,
       show: has('claims') || activeProfile.team_role === 'admin' || true,
       badge: openClaimsCount || undefined,
+    },
+    {
+      id: 'Supplier Credits',
+      label: isStaff ? 'Supplier Credits' : 'Credit Balance',
+      icon: <BadgeDollarSign className="h-4 w-4" />,
+      show: canAccessSupplierCredits,
+      badge: activeCreditAccountsCount || undefined,
     },
     {
       id: 'Suppliers',
@@ -3380,6 +3410,7 @@ export default function App() {
             <PaymentsView
               payments={visibleRecords.filter((r) => r.kind === 'Payment')}
               purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+              claims={visibleRecords.filter((r) => r.kind === 'Claim')}
               suppliers={visibleSuppliers}
               installments={visiblePaymentInstallments}
               isStaff={isStaff}
@@ -3388,6 +3419,7 @@ export default function App() {
               viewerTimezone={viewerLocation.timezone}
               onRecordPayment={handleRecordPayment}
               onConfirmPaymentReceipt={handleConfirmPaymentReceipt}
+              onOpenSupplierCredits={canAccessSupplierCredits ? () => setPage('Supplier Credits') : undefined}
             />
           )}
 
@@ -3399,7 +3431,7 @@ export default function App() {
               messages={visibleMessages}
               isStaff={isStaff}
               canRaiseClaim={has('claims') || isStaff || activeProfile.role === 'supplier'}
-              canRecordOutcome={has('claims') || isStaff}
+              canRecordOutcome={!isStaff && has('claims')}
               canChat={has('chat')}
               viewerTimezone={viewerLocation.timezone}
               lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
@@ -3407,6 +3439,29 @@ export default function App() {
               onSendClaimMessage={handleSendClaimMessage}
               onUpdateClaimStatus={handleUpdateClaimStatus}
               onRecordClaimOutcome={handleRecordClaimOutcome}
+              onOpenSupplierCredits={canAccessSupplierCredits ? () => setPage('Supplier Credits') : undefined}
+            />
+          )}
+
+          {page === 'Supplier Credits' && canAccessSupplierCredits && (
+            <SupplierCreditsView
+              claims={visibleRecords.filter((r) => r.kind === 'Claim')}
+              payments={visibleRecords.filter((r) => r.kind === 'Payment')}
+              purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+              suppliers={visibleSuppliers}
+              installments={visiblePaymentInstallments}
+              isStaff={isStaff}
+              canWritePayment={has('payment_write')}
+              viewerTimezone={viewerLocation.timezone}
+              onApplyCreditPayment={handleRecordPayment}
+              onNavigateToClaims={() => setPage('Claims')}
+              onNavigateToPayments={
+                isStaff
+                  ? has('payment_view') || has('payment_write')
+                    ? () => setPage('Payments')
+                    : undefined
+                  : () => setPage('Payments')
+              }
             />
           )}
 

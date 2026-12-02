@@ -39,6 +39,7 @@ export type DashboardTargetPage =
   | 'Suppliers'
   | 'Payments'
   | 'Claims'
+  | 'Supplier Credits'
   | 'Activity History'
   | 'Team'
   | 'Alerts'

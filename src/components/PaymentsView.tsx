@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, CreditCard, Download, FileImage, Plus, Search, X } from 'lucide-react';
+import { BadgeDollarSign, CheckCircle2, CreditCard, Download, FileImage, Plus, Search, X } from 'lucide-react';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
 import type { CurrencyCode, MediaAttachment, PaymentInstallment, SFRecord, Supplier } from '../lib/types';
 
 interface PaymentsViewProps {
   payments: SFRecord[];
   purchaseOrders: SFRecord[];
+  claims?: SFRecord[];
   suppliers: Supplier[];
   installments: PaymentInstallment[];
   isStaff: boolean;
@@ -29,6 +30,7 @@ interface PaymentsViewProps {
     confirmation_images: MediaAttachment[];
   }) => void;
   onConfirmPaymentReceipt: (installmentId: string) => void;
+  onOpenSupplierCredits?: () => void;
 }
 
 async function filesToAttachments(files: File[]): Promise<MediaAttachment[]> {
@@ -58,6 +60,7 @@ async function filesToAttachments(files: File[]): Promise<MediaAttachment[]> {
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
   payments,
   purchaseOrders,
+  claims = [],
   suppliers,
   installments,
   isStaff,
@@ -66,6 +69,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   viewerTimezone = NZ_TIMEZONE,
   onRecordPayment,
   onConfirmPaymentReceipt,
+  onOpenSupplierCredits,
 }) => {
   const [search, setSearch] = useState('');
   const [activePaymentId, setActivePaymentId] = useState<string | null>(null);
@@ -98,6 +102,51 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     }
     return map;
   }, [installments]);
+
+  const availableCreditBySupplierCurrency = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of claims) {
+      if (c.claim_outcome === 'Credit Added') {
+        const amt = Number(c.claim_outcome_amount || c.amount || 0);
+        if (Number.isFinite(amt) && amt > 0) {
+          const key = `${c.supplier_id}::${c.currency}`;
+          map.set(key, (map.get(key) || 0) + amt);
+        }
+      }
+    }
+    for (const i of installments) {
+      if (i.method === 'Credit Note Offset') {
+        const amt = Number(i.amount || 0);
+        if (Number.isFinite(amt) && amt > 0) {
+          const key = `${i.supplier_id}::${i.currency}`;
+          map.set(key, (map.get(key) || 0) - amt);
+        }
+      }
+    }
+    const clean = new Map<string, number>();
+    for (const [k, v] of map.entries()) {
+      const rounded = Math.round((v + Number.EPSILON) * 100) / 100;
+      if (rounded > 0) clean.set(k, rounded);
+    }
+    return clean;
+  }, [claims, installments]);
+
+  const totalCreditSummaryByCurrency = useMemo(() => {
+    const map = new Map<CurrencyCode, number>();
+    for (const [key, val] of availableCreditBySupplierCurrency.entries()) {
+      const cur = key.split('::')[1] as CurrencyCode;
+      map.set(cur, Math.round(((map.get(cur) || 0) + val + Number.EPSILON) * 100) / 100);
+    }
+    return Array.from(map.entries());
+  }, [availableCreditBySupplierCurrency]);
+
+  const activeModalCredit = useMemo(() => {
+    const existing = targetMode === 'existing' ? payments.find((p) => p.id === paymentRecordId) : null;
+    const sup = existing?.supplier_id || supplierId;
+    const cur = existing?.currency || currency;
+    if (!sup || !cur) return 0;
+    return availableCreditBySupplierCurrency.get(`${sup}::${cur}`) || 0;
+  }, [targetMode, payments, paymentRecordId, supplierId, currency, availableCreditBySupplierCurrency]);
 
   const filteredPayments = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -166,6 +215,34 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           </button>
         )}
       </div>
+
+      {totalCreditSummaryByCurrency.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-emerald-900">
+            <BadgeDollarSign className="h-4 w-4 shrink-0 text-emerald-700" />
+            <span className="font-semibold">
+              {isStaff ? 'Available Supplier Credits:' : 'Available Account Credit Balance:'}
+            </span>
+            {totalCreditSummaryByCurrency.map(([cur, amt]) => (
+              <span
+                key={cur}
+                className="rounded border border-emerald-200 bg-white px-2 py-0.5 font-mono-tabular font-bold text-emerald-800"
+              >
+                {cur} {amt.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </span>
+            ))}
+          </div>
+          {onOpenSupplierCredits && (
+            <button
+              type="button"
+              onClick={onOpenSupplierCredits}
+              className="rounded-lg border border-emerald-300 bg-white px-3 py-1 font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+            >
+              Open Supplier Credits →
+            </button>
+          )}
+        </div>
+      )}
 
       <div className="relative max-w-md">
         <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -491,6 +568,33 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   </select>
                 </label>
               </div>
+
+              {activeModalCredit > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-900">
+                  <span className="inline-flex items-center gap-1.5 font-medium">
+                    <BadgeDollarSign className="h-4 w-4 text-emerald-700" />
+                    Available supplier credit:{' '}
+                    <strong className="font-mono-tabular">
+                      {currency} {activeModalCredit.toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                    </strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMethod('Credit Note Offset');
+                      const curAmt = Number(amount || 0);
+                      const useAmt = curAmt > 0 ? Math.min(curAmt, activeModalCredit) : activeModalCredit;
+                      setAmount(useAmt.toFixed(2));
+                      setPaymentRef(
+                        `CN-OFFSET-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(100 + Math.random() * 899)}`,
+                      );
+                    }}
+                    className="rounded-md bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    Use Credit Note Offset
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="block text-xs font-medium text-[#334155]">

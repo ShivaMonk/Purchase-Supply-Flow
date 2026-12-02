@@ -199,20 +199,30 @@ service cloud.firestore {
           profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'amount', 'due', 'details', 'updated_at', 'updatedAt'])
         ) ||
-        // Action: Staff or Own Supplier updating open Claim status / final outcome (locked once Closed)
+        // Action: Own Supplier recording final outcome or responding on open Claim (cannot close case)
         (
           existing().kind == 'Claim' &&
           existing().status != 'Closed' &&
-          (
-            profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) ||
-            (profileIsOwnSupplier(p, existing().supplier_id) && profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']))
-          ) &&
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']) &&
+          !(incoming().status in ['Closed', 'Resolved']) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'progress',
             'claim_outcome', 'claim_outcome_amount', 'claim_outcome_ref',
             'claim_outcome_notes', 'claim_outcome_by', 'claim_outcome_at',
             'updated_at', 'updatedAt'
           ])
+        ) ||
+        // Action: Staff updating open Claim status (cannot overwrite supplier claim_outcome; requires supplier outcome before closing)
+        (
+          existing().kind == 'Claim' &&
+          existing().status != 'Closed' &&
+          profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) &&
+          (
+            !(incoming().status in ['Closed', 'Resolved']) ||
+            (('claim_outcome' in existing()) && existing().claim_outcome in ['Credit Added', 'Replacement Issued', 'Declined'])
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'updated_at', 'updatedAt'])
         );
     }
 
@@ -251,6 +261,8 @@ service cloud.firestore {
 
     function canReadPaymentInstallmentWithProfile(p) {
       return profileStaffHasPerm(p, 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+        profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+        profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) ||
         profileIsOwnSupplier(p, existing().supplier_id);
     }
 
@@ -1032,8 +1044,15 @@ service cloud.firestore {
         isBootstrapAdmin() ||
         (hasProfile() && canReadPaymentInstallmentWithProfile(myProfile()))
       );
-      allow list: if staffHasPerm('payment_view', ['admin', 'purchasing', 'accounts']) ||
-        (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+      allow list: if isBootstrapAdmin() ||
+        (
+          hasProfile() && (
+            profileStaffHasPerm(myProfile(), 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(myProfile(), 'claims', ['admin', 'purchasing', 'accounts']) ||
+            (profileIsSupplier(myProfile()) && existing().supplier_id == myProfile().supplier_id)
+          )
+        );
 
       allow create: if isEmailVerified() &&
         isValidId(installmentId) &&
