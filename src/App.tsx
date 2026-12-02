@@ -18,16 +18,15 @@ import {
   Archive,
   Bell,
   Boxes,
+  Building2,
   CheckCircle2,
+  ChevronsLeft,
+  ChevronsRight,
   ClipboardList,
   Clock,
-  Database,
   ExternalLink,
   FileCheck2,
-  FileSpreadsheet,
-  FolderUp,
   LayoutDashboard,
-  Layers,
   Lock,
   LogOut,
   MessageSquare,
@@ -37,8 +36,10 @@ import {
   Send,
   ShieldCheck,
   Ship,
+  ShoppingCart,
   Truck,
   Users,
+  Wallet,
   XCircle,
 } from 'lucide-react';
 import { CatalogueView } from './components/CatalogueView';
@@ -46,6 +47,7 @@ import { ClaimsView } from './components/ClaimsView';
 import { ConsolidateFreightModal, type FreightConsolidationPayload } from './components/ConsolidateFreightModal';
 import { ConsolidatePOModal } from './components/ConsolidatePOModal';
 import { CustomDocsView } from './components/CustomDocsView';
+import { DashboardView } from './components/DashboardView';
 import { DeliverablesView } from './components/DeliverablesView';
 import { PaymentsView } from './components/PaymentsView';
 import { PODetailModal } from './components/PODetailModal';
@@ -156,6 +158,23 @@ function sortDescByIso<T>(items: T[], getKey: (item: T) => string | undefined): 
   return [...items].sort((a, b) => (getKey(b) || '').localeCompare(getKey(a) || ''));
 }
 
+function statusTextClass(status: string): string {
+  const s = (status || '').toLowerCase();
+  if (['approved', 'confirmed', 'completed', 'paid', 'received', 'resolved', 'closed'].includes(s)) {
+    return 'text-emerald-700 font-semibold';
+  }
+  if (['quoted', 'booked', 'in transit', 'delivered'].includes(s)) {
+    return 'text-[#1D5CF0] font-semibold';
+  }
+  if (['pending', 'in production', 'part paid', 'reviewing', 'under review', 'open'].includes(s)) {
+    return 'text-amber-700 font-semibold';
+  }
+  if (['corrections requested', 'rejected', 'cancelled', 'overdue', 'critical', 'high'].includes(s)) {
+    return 'text-red-700 font-semibold';
+  }
+  return 'text-slate-600 font-medium';
+}
+
 export default function App() {
   // Firebase Authentication & Admin-Approved Profile Gate State
   const [authUser, setAuthUser] = useState<FirebaseUser | null>(null);
@@ -193,6 +212,10 @@ export default function App() {
   // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
   const [searchQuery, setSearchQuery] = useState('');
+  const [globalSearch, setGlobalSearch] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const globalSearchRef = useRef<HTMLInputElement | null>(null);
   const [toast, setToast] = useState('');
   const [dashMsgRecordId, setDashMsgRecordId] = useState('');
   const [dashMsgBody, setDashMsgBody] = useState('');
@@ -208,6 +231,8 @@ export default function App() {
     initialLineIds: string[];
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
+  const [rfqStatusFilter, setRfqStatusFilter] = useState<'All' | 'Open' | 'Approved'>('All');
+  const [poStatusFilter, setPoStatusFilter] = useState<'All' | 'In Production' | 'Confirmed' | 'Completed'>('All');
   const [showSupplierForm, setShowSupplierForm] = useState<Supplier | null | 'new'>(null);
   const [supForm, setSupForm] = useState({ name: '', country: '', email: '' });
 
@@ -232,6 +257,20 @@ export default function App() {
   useEffect(() => {
     const id = setInterval(() => setClockNow(new Date()), 30_000);
     return () => clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        globalSearchRef.current?.focus();
+        setGlobalSearchOpen(true);
+      } else if (e.key === 'Escape') {
+        setGlobalSearchOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // 1. Firebase Auth Listener
@@ -1908,13 +1947,11 @@ export default function App() {
   // =========================================================================
   if (!authReady || (authUser && !profileLoaded)) {
     return (
-      <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 text-center space-y-3">
-          <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
-            Global Waves Limited
-          </div>
-          <h1 className="text-xl font-bold text-[#1C242B]">SupplyFlow V2.2 Portal</h1>
-          <p className="text-sm text-[#5C584F]">Verifying Firebase session and approved user profile...</p>
+      <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
+        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3 shadow-sm">
+          <div className="text-xs font-semibold text-[#1D5CF0]">Global Waves Limited</div>
+          <h1 className="text-xl font-bold text-[#0F172A]">SupplyFlow Portal</h1>
+          <p className="text-sm text-slate-500">Verifying your Google account and workspace access...</p>
         </div>
       </div>
     );
@@ -1925,22 +1962,24 @@ export default function App() {
   // =========================================================================
   if (!authUser) {
     return (
-      <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
+      <div className="sf-shell min-h-screen bg-[#0D1B36] text-[#0F172A] flex items-center justify-center p-6">
         <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-          <div className="rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 flex flex-col justify-between space-y-6">
-            <div className="space-y-4">
-              <div className="border-b border-[#D5CEBE] pb-4">
-                <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
-                  Global Waves Limited
+          <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col justify-between space-y-6 shadow-xl">
+            <div className="space-y-5">
+              <div className="border-b border-slate-200 pb-5">
+                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1D5CF0]">
+                  <span>Global Waves Limited</span>
+                  <span aria-hidden="true">·</span>
+                  <span>V2.2</span>
                 </div>
-                <h1 className="mt-1.5 text-2xl font-bold text-[#1C242B]">SupplyFlow V2.2 Portal</h1>
-                <p className="mt-1.5 text-sm text-[#5C584F]">
-                  Sign in with your Google account. Access is gated behind an Importer Administration approved profile stored in Firebase Firestore.
+                <h1 className="mt-1.5 text-2xl font-bold text-[#0F172A]">SupplyFlow</h1>
+                <p className="mt-2 text-sm text-slate-500">
+                  Sign in with your Google account to access purchasing, shipments, customs documents, and supplier collaboration.
                 </p>
               </div>
 
               {authError && (
-                <div className="rounded-[3px] border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-[#991B1B]">
+                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
                   {authError}
                 </div>
               )}
@@ -1949,7 +1988,7 @@ export default function App() {
                 type="button"
                 disabled={authBusy}
                 onClick={() => void handleGoogleSignIn()}
-                className="w-full inline-flex items-center justify-center gap-3 rounded-[3px] bg-[#1B365D] px-4 py-3 text-sm font-semibold text-white hover:bg-[#132744] disabled:opacity-50 transition-colors"
+                className="w-full inline-flex items-center justify-center gap-3 rounded-lg bg-[#1D5CF0] px-4 py-3 text-sm font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -1961,40 +2000,40 @@ export default function App() {
               </button>
             </div>
 
-            <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3.5 text-xs text-[#5C584F] space-y-1">
-              <div className="font-semibold text-[#1C242B] flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-[#1B365D]" /> Strict Role &amp; Tenant Governance
+            <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 space-y-1">
+              <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 text-[#1D5CF0]" /> Administrator-Approved Access
               </div>
               <p>
-                New Google accounts cannot assign themselves a role or supplier ID. After signing in, submit an access request for Importer Administration approval.
+                New accounts submit an access request first. Importer Administration assigns your role and supplier access.
               </p>
             </div>
           </div>
 
-          <div className="rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B2A41] bg-white p-8 space-y-4">
-            <div className="border-b border-[#D5CEBE] pb-4">
-              <h2 className="text-lg font-bold text-[#1C242B]">Access Roles &amp; Purchasing Scope</h2>
-              <p className="text-xs text-[#5C584F] mt-1">
-                Importer (max 5 seats) · Exporter / Supplier (max 5 seats) · Enforced in Firestore Security Rules
+          <div className="rounded-xl border border-white/10 bg-[#13264A] text-white p-8 space-y-5 shadow-xl">
+            <div className="border-b border-white/10 pb-4">
+              <h2 className="text-lg font-bold text-white">Workspace Roles</h2>
+              <p className="text-xs text-slate-300 mt-1">
+                Importer (max 5 seats) · Supplier / Exporter (max 5 seats)
               </p>
             </div>
-            <div className="space-y-3 text-xs text-[#36332C]">
-              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
-                <div className="font-semibold text-[#1B365D]">Importer Administration</div>
-                <p className="text-[#5C584F]">
-                  Full oversight over Master Catalogue, RFQs, Multi-RFQ PO consolidation, Sea/Air Freight, Custom Docs, Payments, Claims, and Team approvals (NZ Timing).
+            <div className="divide-y divide-white/10 text-xs">
+              <div className="py-3 first:pt-0 space-y-1">
+                <div className="font-semibold text-blue-300">Importer Administration</div>
+                <p className="text-slate-300">
+                  Full oversight of Catalogue, RFQs, PO consolidation, Sea/Air Freight, Custom Docs, Payments, Claims, and Team approvals (NZ Timing).
                 </p>
               </div>
-              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
-                <div className="font-semibold text-[#1B365D]">Importer Employees (Purchasing / Accounts)</div>
-                <p className="text-[#5C584F]">
-                  Permission-scoped staff access across assigned purchasing, logistics, customs, and accounts registers (NZ Timing).
+              <div className="py-3 space-y-1">
+                <div className="font-semibold text-white">Importer Team (Purchasing &amp; Accounts)</div>
+                <p className="text-slate-300">
+                  Role-based access across purchasing, logistics, customs review, and payments (NZ Timing).
                 </p>
               </div>
-              <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] p-3 space-y-1">
-                <div className="font-semibold text-emerald-800">Supplier Portal (Isolated by Supplier ID)</div>
-                <p className="text-[#5C584F]">
-                  Firestore rules enforce that each supplier accesses only its own RFQs, Purchase Orders, Shipments, Customs Docs, Payments, and Claims (China Yiwu Timing).
+              <div className="py-3 last:pb-0 space-y-1">
+                <div className="font-semibold text-emerald-300">Supplier Portal (Private per Supplier)</div>
+                <p className="text-slate-300">
+                  Each supplier sees only its own RFQs, Purchase Orders, Shipments, Customs Docs, Payments, and Claims (China Yiwu Timing).
                 </p>
               </div>
             </div>
@@ -2012,76 +2051,70 @@ export default function App() {
     const isPending = ownRequest?.status === 'pending';
 
     return (
-      <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
-        <div className="w-full max-w-2xl rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-8 space-y-5">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+      <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
+        <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-8 space-y-5 shadow-sm">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
             <div>
-              <div className="text-[11px] font-semibold tracking-[0.14em] text-[#8C6D2E] uppercase">
-                Global Waves Limited · Access Control
-              </div>
-              <h1 className="mt-1 text-2xl font-bold text-[#1C242B]">
-                Administrator Approval Required
-              </h1>
-              <p className="mt-1 text-xs text-[#5C584F]">
-                Signed in as <strong className="font-mono-tabular text-[#1C242B]">{authUser.email}</strong>
+              <div className="text-xs font-semibold text-[#1D5CF0]">Global Waves Limited · Access Control</div>
+              <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">Administrator Approval Required</h1>
+              <p className="mt-1 text-xs text-slate-500">
+                Signed in as <strong className="font-mono-tabular text-[#0F172A]">{authUser.email}</strong>
               </p>
             </div>
             <button
               type="button"
               onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" /> Sign out
             </button>
           </div>
 
           {isDeclined ? (
-            <div className="rounded-[4px] border border-red-200 bg-red-50 p-4 space-y-2 text-xs text-[#991B1B]">
+            <div className="rounded-lg border border-red-200 bg-red-50 p-4 space-y-2 text-xs text-red-700">
               <div className="flex items-center gap-2 font-semibold text-sm">
-                <XCircle className="h-4 w-4 shrink-0" /> Access Request Declined by Importer Administration
+                <XCircle className="h-4 w-4 shrink-0" /> Access Request Declined
               </div>
-              <p>
-                {ownRequest?.review_note || 'Your Google account does not have an approved SupplyFlow profile.'}
-              </p>
-              <p className="text-[#5C584F]">
+              <p>{ownRequest?.review_note || 'Your Google account does not have an approved SupplyFlow profile.'}</p>
+              <p className="text-slate-600">
                 Contact Global Waves Limited Importer Administration if you believe this was in error.
               </p>
             </div>
           ) : (
             <>
               {isPending ? (
-                <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-4 space-y-1.5 text-xs">
-                  <div className="flex items-center gap-2 font-semibold text-[#7C5B1A] text-sm">
-                    <Clock className="h-4 w-4 shrink-0" /> Access Request Pending Administrator Review
+                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-4 space-y-1 text-xs">
+                  <div className="flex items-center gap-2 font-semibold text-amber-800 text-sm">
+                    <Clock className="h-4 w-4 shrink-0" /> Waiting for Administrator Review
                   </div>
-                  <p className="text-[#5C584F]">
-                    Your request has been saved in Firestore. Once Importer Administration approves your profile and assigns your role (and supplier company if applicable), this page will automatically unlock the portal.
+                  <p className="text-slate-600">
+                    Your request is saved. Once Importer Administration approves your profile, this screen will unlock automatically.
                   </p>
                 </div>
               ) : (
-                <div className="rounded-[4px] border border-[#C4D0E2] bg-[#F2F5FA] p-4 space-y-1 text-xs text-[#1B365D]">
+                <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 space-y-1 text-xs text-[#1D5CF0]">
                   <div className="flex items-center gap-2 font-semibold text-sm">
-                    <ShieldCheck className="h-4 w-4 shrink-0" /> Request an Approved SupplyFlow Profile
+                    <ShieldCheck className="h-4 w-4 shrink-0" /> Request Workspace Access
                   </div>
-                  <p className="text-[#36332C]">
-                    Submit your details below for Importer Administration review. Your role and supplier assignment are set strictly by an administrator after verification.
+                  <p className="text-slate-700">
+                    Submit your details below for Importer Administration approval. Your role and supplier company will be assigned after review.
                   </p>
                 </div>
               )}
 
               <form onSubmit={(e) => void handleSubmitAccessRequest(e)} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block text-xs font-semibold text-[#36332C]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <label className="block text-xs font-semibold text-slate-700">
                     Full Name *
                     <input
                       required
                       value={reqName}
                       onChange={(e) => setReqName(e.target.value)}
                       placeholder="Your full name"
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                     />
                   </label>
-                  <label className="block text-xs font-semibold text-[#36332C]">
+                  <label className="block text-xs font-semibold text-slate-700">
                     Organization Side *
                     <select
                       value={reqSide}
@@ -2090,7 +2123,7 @@ export default function App() {
                         setReqSide(next);
                         setReqCountry(next === 'supplier' ? 'China (Yiwu)' : 'New Zealand');
                       }}
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                     >
                       <option value="importer">Importer Side (Global Waves Limited)</option>
                       <option value="supplier">Exporter / Supplier Side</option>
@@ -2098,22 +2131,22 @@ export default function App() {
                   </label>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <label className="block text-xs font-semibold text-[#36332C]">
-                    Company / Department Note
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Company / Department
                     <input
                       value={reqCompanyNote}
                       onChange={(e) => setReqCompanyNote(e.target.value)}
                       placeholder={reqSide === 'supplier' ? 'e.g. Pacific Rim Manufacturing Ltd' : 'e.g. Purchasing Desk'}
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                     />
                   </label>
-                  <label className="block text-xs font-semibold text-[#36332C]">
-                    Country Location &amp; Timezone *
+                  <label className="block text-xs font-semibold text-slate-700">
+                    Country &amp; Timezone *
                     <select
                       value={reqCountry}
                       onChange={(e) => setReqCountry(e.target.value)}
-                      className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                     >
                       {COUNTRY_LOCATIONS.map((loc) => (
                         <option key={loc.country} value={loc.country}>
@@ -2124,23 +2157,19 @@ export default function App() {
                   </label>
                 </div>
 
-                {authError && <p className="text-xs font-medium text-[#991B1B]">{authError}</p>}
+                {authError && <p className="text-xs font-medium text-red-700">{authError}</p>}
 
-                <div className="flex items-center justify-between gap-3 pt-1">
-                  <span className="text-[11px] text-[#6D675C]">
-                    Permissions remain disabled until Importer Administration grants an approved profile.
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  <span className="text-xs text-slate-500">
+                    Access stays locked until an administrator approves your profile.
                   </span>
                   <button
                     type="submit"
                     disabled={reqSaving}
-                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50 whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 whitespace-nowrap cursor-pointer"
                   >
                     <CheckCircle2 className="h-3.5 w-3.5" />
-                    {reqSaving
-                      ? 'Submitting...'
-                      : isPending
-                      ? 'Update Request Details'
-                      : 'Submit Access Request'}
+                    {reqSaving ? 'Submitting...' : isPending ? 'Update Request' : 'Submit Access Request'}
                   </button>
                 </div>
               </form>
@@ -2152,17 +2181,37 @@ export default function App() {
   }
 
   // =========================================================================
-  // 4. APPROVED WORKSPACE (CLASSIC MARITIME & MERCHANT LEDGER)
+  // 4. APPROVED WORKSPACE (SUPPLYFLOW NAVY & ROYAL BLUE OPERATIONS SHELL)
   // =========================================================================
   const activePO = visibleRecords.find((r) => r.id === activePOId) || null;
   const activeShipment = visibleRecords.find((r) => r.id === activeShipmentId) || null;
   const pendingRequestCount = accessRequests.filter((r) => r.status === 'pending').length;
+  const openRfqCount = visibleRecords.filter((r) => r.kind === 'RFQ' && r.status !== 'Closed').length;
+  const openPoCount = visibleRecords.filter(
+    (r) => r.kind === 'PO' && !['Completed', 'Cancelled', 'Received'].includes(r.status),
+  ).length;
+  const pendingCustomsCount = visibleCustomDocs.filter(
+    (d) =>
+      d.review_status === 'Corrections Requested' ||
+      d.review_status === 'Under Review' ||
+      d.review_status === 'Uploaded',
+  ).length;
+  const openClaimsCount = visibleRecords.filter(
+    (r) => r.kind === 'Claim' && !['Closed', 'Resolved'].includes(r.status),
+  ).length;
+  const unreadAlerts = visibleAlerts.filter((a) => !a.seen);
 
-  const navItems: Array<{ id: NavPage; label: string; icon: React.ReactNode; show: boolean }> = [
+  const sidebarItems: Array<{
+    id: NavPage;
+    label: string;
+    icon: React.ReactNode;
+    show: boolean;
+    badge?: number;
+  }> = [
     { id: 'Dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" />, show: true },
     {
       id: 'Products',
-      label: isStaff ? 'Products' : 'My Products',
+      label: isStaff ? 'Product Catalogue' : 'My Products',
       icon: <Boxes className="h-4 w-4" />,
       show: true,
     },
@@ -2171,12 +2220,14 @@ export default function App() {
       label: isStaff ? 'RFQs' : 'RFQs to Quote',
       icon: <ClipboardList className="h-4 w-4" />,
       show: isStaff || has('quote'),
+      badge: openRfqCount || undefined,
     },
     {
       id: 'Purchase Orders',
       label: 'Purchase Orders',
-      icon: <FileSpreadsheet className="h-4 w-4" />,
+      icon: <ShoppingCart className="h-4 w-4" />,
       show: isStaff ? has('orders') || has('production') || has('confirm') || has('shipping') : true,
+      badge: openPoCount || undefined,
     },
     {
       id: 'Shipments',
@@ -2186,9 +2237,23 @@ export default function App() {
     },
     {
       id: 'Custom Docs',
-      label: 'Custom Docs',
-      icon: <FolderUp className="h-4 w-4" />,
+      label: 'Customs',
+      icon: <FileCheck2 className="h-4 w-4" />,
       show: isStaff ? has('customs') || has('shipping') || activeProfile.team_role === 'admin' : has('customs') || true,
+      badge: pendingCustomsCount || undefined,
+    },
+    {
+      id: 'Payments',
+      label: 'Payments',
+      icon: <Wallet className="h-4 w-4" />,
+      show: isStaff ? has('payment_view') || has('payment_write') : has('payment_confirm') || true,
+    },
+    {
+      id: 'Claims',
+      label: 'Claims',
+      icon: <ShieldCheck className="h-4 w-4" />,
+      show: has('claims') || activeProfile.team_role === 'admin' || true,
+      badge: openClaimsCount || undefined,
     },
     {
       id: 'Suppliers',
@@ -2197,85 +2262,106 @@ export default function App() {
       show: isStaff && has('suppliers'),
     },
     {
-      id: 'Payments',
-      label: 'Payments',
-      icon: <FileCheck2 className="h-4 w-4" />,
-      show: isStaff ? has('payment_view') || has('payment_write') : has('payment_confirm') || true,
+      id: 'Activity History',
+      label: 'Activity Log',
+      icon: <Activity className="h-4 w-4" />,
+      show: true,
     },
     {
-      id: 'Claims',
-      label: 'Claims',
-      icon: <Layers className="h-4 w-4" />,
-      show: has('claims') || activeProfile.team_role === 'admin' || true,
+      id: 'Alerts',
+      label: 'Messages & Alerts',
+      icon: <MessageSquare className="h-4 w-4" />,
+      show: true,
+      badge: unreadAlerts.length || undefined,
     },
-    { id: 'Activity History', label: 'Activity History', icon: <Activity className="h-4 w-4" />, show: true },
     {
       id: 'Team',
-      label: pendingRequestCount > 0 ? `Team & Approvals (${pendingRequestCount})` : 'Team & Roles',
+      label: 'Team & Roles',
       icon: <Users className="h-4 w-4" />,
       show: isImporterAdmin,
+      badge: pendingRequestCount || undefined,
     },
     {
       id: 'Deliverables & Zip',
-      label: 'Deliverables & Zip',
+      label: 'Exports & Zip',
       icon: <Archive className="h-4 w-4" />,
       show: activeProfile.role === 'importer',
     },
   ];
 
-  const metrics = isStaff
+  // Global Quick Search Results (Products, RFQs, POs, Shipments, Claims, Suppliers)
+  const quickSearchTerm = globalSearch.trim().toLowerCase();
+  const quickSearchResults = quickSearchTerm
     ? [
-        {
-          label: 'Open Purchase Orders',
-          count: visibleRecords.filter((r) => r.kind === 'PO' && !['Completed', 'Cancelled', 'Received'].includes(r.status)).length,
-          target: 'Purchase Orders' as NavPage,
-        },
-        {
-          label: 'Active RFQs',
-          count: visibleRecords.filter((r) => r.kind === 'RFQ' && r.status !== 'Closed').length,
-          target: 'RFQs' as NavPage,
-        },
-        {
-          label: 'Shipments Booked / Transit',
-          count: visibleRecords.filter((r) => r.kind === 'Shipment' && ['Booked', 'In Transit'].includes(r.status)).length,
-          target: 'Shipments' as NavPage,
-        },
-        {
-          label: 'Catalogue SKUs',
-          count: visibleProducts.length,
-          target: 'Products' as NavPage,
-        },
+        ...visibleRecords
+          .filter((r) =>
+            [r.reference, r.title, r.status, supplierName(r.supplier_id), r.vessel, r.tracking_number].some((v) =>
+              String(v || '').toLowerCase().includes(quickSearchTerm),
+            ),
+          )
+          .slice(0, 6)
+          .map((r) => ({
+            id: `rec-${r.id}`,
+            label: r.reference,
+            sub: `${r.kind} · ${r.title}`,
+            action: () => {
+              setGlobalSearch('');
+              setGlobalSearchOpen(false);
+              if (r.kind === 'RFQ') setActiveRFQ(r);
+              else if (r.kind === 'PO') setActivePOId(r.id);
+              else if (r.kind === 'Shipment') setActiveShipmentId(r.id);
+              else if (r.kind === 'Payment') setPage('Payments');
+              else setPage('Claims');
+            },
+          })),
+        ...visibleProducts
+          .filter((p) =>
+            [p.internal_sku, p.supplier_sku, p.name].some((v) => String(v || '').toLowerCase().includes(quickSearchTerm)),
+          )
+          .slice(0, 4)
+          .map((p) => ({
+            id: `prod-${p.id}`,
+            label: p.internal_sku,
+            sub: `Product · ${p.name}`,
+            action: () => {
+              setGlobalSearch('');
+              setGlobalSearchOpen(false);
+              setPage('Products');
+            },
+          })),
+        ...visibleSuppliers
+          .filter((s) => [s.name, s.country, s.email].some((v) => String(v || '').toLowerCase().includes(quickSearchTerm)))
+          .slice(0, 3)
+          .map((s) => ({
+            id: `sup-${s.id}`,
+            label: s.name,
+            sub: `Supplier · ${s.country}`,
+            action: () => {
+              setGlobalSearch('');
+              setGlobalSearchOpen(false);
+              setPage(isStaff ? 'Suppliers' : 'Dashboard');
+            },
+          })),
       ]
-    : [
-        {
-          label: 'My Assigned Purchase Orders',
-          count: visibleRecords.filter((r) => r.kind === 'PO').length,
-          target: 'Purchase Orders' as NavPage,
-        },
-        {
-          label: 'RFQs Awaiting My Quote',
-          count: visibleRecords.filter((r) => r.kind === 'RFQ' && r.status !== 'Closed').length,
-          target: 'RFQs' as NavPage,
-        },
-        {
-          label: 'My Shipments & Containers',
-          count: visibleRecords.filter((r) => r.kind === 'Shipment').length,
-          target: 'Shipments' as NavPage,
-        },
-        {
-          label: 'Unread Notifications',
-          count: visibleAlerts.filter((a) => !a.seen).length,
-          target: 'Alerts' as NavPage,
-        },
-      ];
+    : [];
 
   const filteredTableRecords = (kind: SFRecord['kind']) => {
     const q = searchQuery.toLowerCase().trim();
     return visibleRecords
       .filter((r) => r.kind === kind)
       .filter((r) => {
-        if (kind !== 'Shipment' || shipmentModeFilter === 'All') return true;
-        return (r.freight_mode || 'Container') === shipmentModeFilter;
+        if (kind === 'Shipment' && shipmentModeFilter !== 'All') {
+          return (r.freight_mode || 'Container') === shipmentModeFilter;
+        }
+        if (kind === 'RFQ' && rfqStatusFilter !== 'All') {
+          const lines = r.rfq_lines || [];
+          const allApproved = lines.length > 0 && lines.every((l) => l.approval_status === 'Approved');
+          return rfqStatusFilter === 'Approved' ? allApproved : !allApproved;
+        }
+        if (kind === 'PO' && poStatusFilter !== 'All') {
+          return r.status === poStatusFilter;
+        }
+        return true;
       })
       .filter(
         (r) =>
@@ -2300,366 +2386,247 @@ export default function App() {
       );
   };
 
-  const unreadAlerts = visibleAlerts.filter((a) => !a.seen);
+  const orgDisplayTitle = isStaff ? 'Global Waves Limited' : supplierName(activeProfile.supplier_id || '');
+  const userInitial = (activeProfile.name || 'U').trim().charAt(0).toUpperCase();
 
   return (
-    <div className="classic-shell min-h-screen flex flex-col md:flex-row bg-[#F4F1EA] text-[#1C242B]">
-      {/* Persistent Classic Maritime Oxford Navy Sidebar */}
-      <aside className="w-full md:w-64 shrink-0 bg-[#1B2A41] text-[#F4F1EA] border-r border-[#132033] flex flex-col justify-between p-5">
-        <div>
-          <div className="px-2 pb-4 border-b border-[#C5A059]/35">
-            <div className="font-classic-serif text-xl font-bold tracking-tight text-white">SupplyFlow V2.2</div>
-            <div className="mt-1 text-[11px] font-medium tracking-[0.06em] text-[#C9BFAE] uppercase">
-              {isStaff ? 'Global Waves Limited' : supplierName(activeProfile.supplier_id || '')}
+    <div className="sf-shell min-h-screen flex flex-col bg-[#0D1B36] text-[#0F172A]">
+      {/* Dark Midnight Navy Full-Width Top Bar */}
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-4 bg-[#0D1B36] px-4 md:px-5 h-16 shrink-0">
+        {/* Brand Zone */}
+        <button
+          type="button"
+          onClick={() => setPage('Dashboard')}
+          className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
+        >
+          <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <path d="M18 3L31 10.5V25.5L18 33L5 25.5V10.5L18 3Z" fill="#1D63EE" fillOpacity="0.25" stroke="#38BDF8" strokeWidth="1.8" />
+            <path d="M18 3L31 10.5L18 18L5 10.5L18 3Z" fill="#38BDF8" />
+            <path d="M18 18V33L31 25.5V10.5L18 18Z" fill="#1D5CF0" />
+            <path d="M18 18V33L5 25.5V10.5L18 18Z" fill="#60A5FA" fillOpacity="0.65" />
+          </svg>
+          <div className="min-w-0 leading-tight">
+            <div className="flex items-center gap-2">
+              <span className="text-[18px] font-bold tracking-tight text-white">SupplyFlow</span>
+              <span className="rounded bg-[#1D5CF0] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-tabular">
+                V2.2
+              </span>
             </div>
+            <div className="text-[11px] text-slate-300 truncate max-w-[170px]">{orgDisplayTitle}</div>
           </div>
-          <nav className="mt-4 flex md:flex-col gap-0.5 overflow-x-auto">
-            {navItems
-              .filter((n) => n.show)
-              .map((item) => (
-                <button
-                  key={item.id}
-                  onClick={() => {
-                    setPage(item.id);
-                    setSearchQuery('');
-                  }}
-                  className={`flex items-center gap-2.5 rounded-[3px] px-3 py-2 text-[13px] transition-colors whitespace-nowrap shrink-0 ${
-                    page === item.id
-                      ? 'bg-[#273C5A] text-white font-semibold border-b border-[#C5A059]/70'
-                      : 'text-[#D6DDE6] font-medium hover:bg-white/8 hover:text-white'
-                  }`}
-                >
-                  {item.icon}
-                  <span>{item.label}</span>
-                </button>
-              ))}
-          </nav>
-        </div>
+        </button>
 
-        <div className="hidden md:block pt-4 border-t border-[#C5A059]/30 px-2 text-xs text-[#C9BFAE]">
-          <div className="font-semibold text-white">{activeProfile.name}</div>
-          <div className="mt-0.5 text-[#C9BFAE]">{ROLE_NAMES[activeProfile.team_role]}</div>
-          <div className="mt-0.5 text-[11px] font-mono-tabular text-[#9FB0C7] truncate">{activeProfile.email}</div>
-        </div>
-      </aside>
+        {/* Center Global Search Bar */}
+        <div className="relative flex-1 max-w-xl hidden sm:block">
+          <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+          <input
+            ref={globalSearchRef}
+            value={globalSearch}
+            onFocus={() => setGlobalSearchOpen(true)}
+            onBlur={() => setTimeout(() => setGlobalSearchOpen(false), 180)}
+            onChange={(e) => {
+              setGlobalSearch(e.target.value);
+              setGlobalSearchOpen(true);
+            }}
+            placeholder="Search SKU, Product, RFQ, PO, Supplier..."
+            className="w-full rounded-lg bg-white/95 pl-10 pr-16 py-2 text-xs font-medium text-[#0F172A] placeholder:text-slate-400 border border-transparent focus:border-blue-400"
+          />
+          <span className="pointer-events-none absolute right-2.5 top-2 rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-slate-500">
+            Ctrl + K
+          </span>
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b-2 border-[#D5CEBE] bg-white px-7 py-3.5">
-          <div className="flex items-center gap-2.5 text-sm">
-            <span className="font-classic-serif font-bold text-[#1C242B]">{activeProfile.name}</span>
-            <span aria-hidden="true" className="text-[#B8AE9A]">
-              ·
-            </span>
-            <span className="text-[#5C584F]">
-              {ROLE_NAMES[activeProfile.team_role]}
-              {activeProfile.supplier_id ? ` · ${supplierName(activeProfile.supplier_id)}` : ' · Global Waves Limited'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            <div
-              className="inline-flex items-center gap-1.5 text-xs text-[#5C584F] pr-2 border-r border-[#D5CEBE] whitespace-nowrap"
-              title={`Active display timing: ${liveTiming.timingName}`}
-            >
-              <Clock className="h-3.5 w-3.5 shrink-0 text-[#1B365D]" />
-              <span className="font-semibold text-[#1B365D]">{isStaff ? 'NZ Timing:' : 'China Yiwu Timing:'}</span>
-              <span className="font-mono-tabular text-[#1C242B]">{liveTiming.formattedNow}</span>
-            </div>
-            <button
-              onClick={() => setPage('Alerts')}
-              className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
-            >
-              <Bell className="h-3.5 w-3.5 text-[#1B365D]" /> Alerts ({unreadAlerts.length})
-            </button>
-            <button
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
-            >
-              <LogOut className="h-3.5 w-3.5 text-[#5C584F]" /> Sign out
-            </button>
-          </div>
-        </header>
-
-        <main className="flex-1 p-7 max-w-[1560px] w-full mx-auto space-y-6">
-          {page === 'Dashboard' && (
-            <div className="space-y-6">
-              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#D5CEBE] pb-4">
-                <div>
-                  <h1 className="text-[26px] font-bold text-[#1C242B]">
-                    {isStaff ? 'Operations Overview' : `${supplierName(activeProfile.supplier_id || '')} Portal`}
-                  </h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">
-                    {isStaff
-                      ? 'Purchasing, master catalogue SKUs, multi-RFQ consolidation, and partial container shipments synced to Firestore.'
-                      : 'Review assigned RFQs, confirm Purchase Order lines, monitor container ETAs, and message Global Waves Limited.'}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isImporterAdmin && (
+          {globalSearchOpen && quickSearchTerm.length > 0 && (
+            <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+              {quickSearchResults.length > 0 ? (
+                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                  {quickSearchResults.map((res) => (
                     <button
+                      key={res.id}
                       type="button"
-                      disabled={seedingBusy}
-                      onClick={() => void handleSeedTestData()}
-                      className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#C5A059] bg-[#FDF9F0] px-3.5 py-2 text-xs font-semibold text-[#7C5B1A] hover:bg-[#F7EEDB] disabled:opacity-50 whitespace-nowrap"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        res.action();
+                      }}
+                      className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-blue-50/70 cursor-pointer"
                     >
-                      <Database className="h-3.5 w-3.5" />
-                      {seedingBusy ? 'Saving Test Records...' : 'Load Sample Test Records'}
+                      <span className="font-mono-tabular text-xs font-bold text-[#1D5CF0]">{res.label}</span>
+                      <span className="text-xs text-slate-600 truncate">{res.sub}</span>
                     </button>
-                  )}
-                  {isStaff && has('orders') && (
-                    <button
-                      onClick={() => setActiveRFQ('new')}
-                      className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
-                    >
-                      + New RFQ
-                    </button>
-                  )}
-                  {isStaff && has('approve') && (
-                    <button
-                      onClick={() => setShowConsolidator(true)}
-                      className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
-                    >
-                      Consolidate Approved RFQs
-                    </button>
-                  )}
+                  ))}
                 </div>
-              </div>
-
-              {isImporterAdmin && records.length === 0 && suppliers.length === 0 && (
-                <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div>
-                    <div className="font-semibold text-[#1C242B] text-sm">
-                      Firestore Database Connected — Ready for Test Records
-                    </div>
-                    <p className="text-[#5C584F] mt-0.5">
-                      Load the sample SupplyFlow V2.2 test dataset (suppliers, catalogue SKUs, RFQs, 110-line PO, sea container &amp; air freight shipments, customs docs, payments, and claims) directly into Firestore.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    disabled={seedingBusy}
-                    onClick={() => void handleSeedTestData()}
-                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50 whitespace-nowrap"
-                  >
-                    <Database className="h-3.5 w-3.5" />
-                    {seedingBusy ? 'Loading...' : 'Seed Sample Test Data'}
-                  </button>
+              ) : (
+                <div className="px-4 py-4 text-xs text-slate-500 text-center">
+                  No records match &ldquo;{globalSearch}&rdquo;
                 </div>
               )}
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                {metrics.map((m) => (
-                  <button
-                    key={m.label}
-                    onClick={() => setPage(m.target)}
-                    className="rounded-[4px] border border-[#D5CEBE] border-t-[3px] border-t-[#1B365D] bg-white p-5 text-left hover:border-[#B8AE9A] hover:bg-[#FAF8F4] transition-colors"
-                  >
-                    <div className="text-xs font-semibold text-[#5C584F]">{m.label}</div>
-                    <div className="mt-2 text-3xl font-bold font-mono-tabular text-[#1C242B]">{m.count}</div>
-                    <div className="mt-1.5 text-xs font-semibold text-[#1B365D]">Open register →</div>
-                  </button>
-                ))}
-              </div>
-
-              {/* Needs Attention Notifications & Messages Panel on Dashboard */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-[#E6E0D4] pb-2.5">
-                    <div className="flex items-center gap-2">
-                      <Bell className="h-4 w-4 text-[#1B365D]" />
-                      <h2 className="text-base font-bold text-[#1C242B]">
-                        Needs Attention ({unreadAlerts.length})
-                      </h2>
-                    </div>
-                    {unreadAlerts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
-                        className="text-xs font-semibold text-[#1B365D] hover:underline"
-                      >
-                        Mark all read
-                      </button>
-                    )}
-                  </div>
-                  <div className="space-y-2 max-h-60 overflow-y-auto">
-                    {unreadAlerts.map((a) => (
-                      <div
-                        key={a.id}
-                        className="flex items-center justify-between gap-3 rounded-[3px] border border-[#E6E0D4] bg-[#FAF8F4] px-3 py-2.5 text-xs"
-                      >
-                        <div>
-                          <div className="font-medium text-[#1C242B]">{a.body}</div>
-                          <div className="mt-0.5 font-mono-tabular text-[11px] text-[#5C584F]">
-                            {formatViewerTime(a.created_at)}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => openRecordFromNotification(a.record_id)}
-                          className="rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
-                        >
-                          Open
-                        </button>
-                      </div>
-                    ))}
-                    {unreadAlerts.length === 0 && (
-                      <p className="text-xs text-[#5C584F] py-3">All notifications reviewed. Nothing requires immediate action.</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-5 space-y-3">
-                  <div className="flex items-center justify-between border-b border-[#E6E0D4] pb-2.5">
-                    <div className="flex items-center gap-2">
-                      <MessageSquare className="h-4 w-4 text-[#1B365D]" />
-                      <h2 className="text-base font-bold text-[#1C242B]">
-                        Recent Messages ({visibleMessages.length})
-                      </h2>
-                    </div>
-                  </div>
-                  <div className="space-y-2 max-h-44 overflow-y-auto">
-                    {visibleMessages
-                      .slice()
-                      .reverse()
-                      .slice(0, 6)
-                      .map((m) => {
-                        const rec = recordById(m.record_id);
-                        return (
-                          <div
-                            key={m.id}
-                            className="flex items-start justify-between gap-3 rounded-[3px] border border-[#E6E0D4] bg-[#FAF8F4] px-3 py-2 text-xs"
-                          >
-                            <div>
-                              <div className="font-semibold text-[#1C242B]">
-                                {m.author_name}{' '}
-                                <span className="font-mono-tabular font-normal text-[#1B365D]">
-                                  · {rec?.reference || m.record_id}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 text-[#36332C]">{m.body}</p>
-                              <div className="mt-0.5 font-mono-tabular text-[11px] text-[#5C584F]">
-                                {formatViewerTime(m.created_at)}
-                              </div>
-                            </div>
-                            {rec && (
-                              <button
-                                type="button"
-                                onClick={() => openRecordFromNotification(rec.id)}
-                                className="rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap shrink-0"
-                              >
-                                Open
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    {visibleMessages.length === 0 && (
-                      <p className="text-xs text-[#5C584F] py-2">No messages on your records yet.</p>
-                    )}
-                  </div>
-
-                  {has('chat') && visibleRecords.length > 0 && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!dashMsgBody.trim()) return;
-                        const targetId = visibleRecordIds.has(dashMsgRecordId)
-                          ? dashMsgRecordId
-                          : visibleRecords[0].id;
-                        handleSendMessage(targetId, dashMsgBody.trim());
-                        setDashMsgBody('');
-                      }}
-                      className="flex flex-wrap gap-2 pt-2 border-t border-[#E6E0D4]"
-                    >
-                      <select
-                        value={visibleRecordIds.has(dashMsgRecordId) ? dashMsgRecordId : visibleRecords[0]?.id || ''}
-                        onChange={(e) => setDashMsgRecordId(e.target.value)}
-                        className="rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
-                      >
-                        {visibleRecords.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.reference} ({r.kind})
-                          </option>
-                        ))}
-                      </select>
-                      <input
-                        value={dashMsgBody}
-                        onChange={(e) => setDashMsgBody(e.target.value)}
-                        placeholder="Send quick message..."
-                        className="flex-1 min-w-[160px] rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-1.5 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-1 rounded-[3px] bg-[#1B365D] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#132744]"
-                      >
-                        <Send className="h-3 w-3" /> Send
-                      </button>
-                    </form>
-                  )}
-                </div>
-              </div>
-
-              {/* Recent Purchase Orders */}
-              <div className="rounded-[4px] border border-[#D5CEBE] bg-white overflow-hidden">
-                <div className="flex items-center justify-between border-b border-[#D5CEBE] bg-[#FAF8F4] px-5 py-3.5">
-                  <h2 className="text-base font-bold text-[#1C242B]">Purchase Orders</h2>
-                  <button
-                    onClick={() => setPage('Purchase Orders')}
-                    className="text-xs font-semibold text-[#1B365D] hover:underline"
-                  >
-                    View full ledger
-                  </button>
-                </div>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse text-[13px]">
-                    <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
-                      <tr>
-                        <th className="px-4 py-2.5">Reference</th>
-                        <th className="px-4 py-2.5">Title</th>
-                        <th className="px-4 py-2.5">Supplier</th>
-                        <th className="px-4 py-2.5 text-right">Lines</th>
-                        <th className="px-4 py-2.5 text-right">Amount</th>
-                        <th className="px-4 py-2.5">Status</th>
-                        <th className="px-4 py-2.5"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#E6E0D4]">
-                      {visibleRecords
-                        .filter((r) => r.kind === 'PO')
-                        .map((po) => (
-                          <tr key={po.id} className="hover:bg-[#FAF8F3]">
-                            <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[#1C242B]">{po.reference}</td>
-                            <td className="px-4 py-2.5">{po.title}</td>
-                            <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(po.supplier_id)}</td>
-                            <td className="px-4 py-2.5 text-right font-mono-tabular">{po.po_lines?.length || 0}</td>
-                            <td className="px-4 py-2.5 text-right font-mono-tabular font-medium">
-                              {po.currency} {Number(po.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                            </td>
-                            <td className="px-4 py-2.5 text-[#36332C]">{po.status}</td>
-                            <td className="px-4 py-2.5 text-right">
-                              <button
-                                onClick={() => setActivePOId(po.id)}
-                                className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
-                              >
-                                Open
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
-                      {visibleRecords.filter((r) => r.kind === 'PO').length === 0 && (
-                        <tr>
-                          <td colSpan={7} className="px-4 py-6 text-center text-xs text-[#5C584F]">
-                            No Purchase Orders saved in Firestore yet.
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
             </div>
           )}
+        </div>
+
+        {/* Right Controls: Live Timing, Alerts Bell, Messages, Profile & Sign Out */}
+        <div className="flex items-center gap-3 shrink-0">
+          <div
+            className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-slate-300 pr-2 border-r border-white/15 whitespace-nowrap"
+            title={`Active display timing: ${liveTiming.timingName}`}
+          >
+            <Clock className="h-3.5 w-3.5 text-blue-400" />
+            <span>{isStaff ? 'NZ:' : 'Yiwu:'}</span>
+            <span className="font-mono-tabular text-white font-medium">{liveTiming.formattedNow}</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setPage('Alerts')}
+            title="Notifications"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Bell className="h-4 w-4" />
+            {unreadAlerts.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono-tabular text-white">
+                {unreadAlerts.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPage('Alerts')}
+            title="Messages"
+            className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <MessageSquare className="h-4 w-4" />
+            {visibleMessages.length > 0 && (
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono-tabular text-white">
+                {visibleMessages.length}
+              </span>
+            )}
+          </button>
+
+          <div className="hidden sm:block h-6 w-px bg-white/15" />
+
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#2563EB] text-sm font-bold text-white shrink-0">
+              {userInitial}
+            </div>
+            <div className="hidden md:block leading-tight">
+              <div className="text-xs font-semibold text-white truncate max-w-[120px]">{activeProfile.name}</div>
+              <div className="text-[11px] text-slate-300 truncate max-w-[130px]">
+                {ROLE_NAMES[activeProfile.team_role]}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              title="Sign out"
+              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/15 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span className="hidden lg:inline">Sign out</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      {/* Body Row: Dark Midnight Navy Sidebar + Rounded Ice-Blue Main Viewport */}
+      <div className="flex-1 flex flex-col md:flex-row min-h-0">
+        <aside
+          className={`${
+            sidebarCollapsed ? 'md:w-[74px]' : 'md:w-56'
+          } w-full shrink-0 bg-[#0D1B36] text-slate-200 flex flex-col justify-between px-3 pb-3 pt-1 transition-all duration-200`}
+        >
+          <div>
+            {/* Portal Context Box */}
+            <div
+              className={`mb-3 flex items-center ${
+                sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
+              } py-2.5 rounded-lg bg-[#1D5CF0] text-white shadow-sm`}
+            >
+              <Building2 className="h-4 w-4 shrink-0" />
+              {!sidebarCollapsed && (
+                <span className="text-xs font-bold tracking-tight truncate">
+                  {isStaff ? 'Importer Portal' : 'Supplier Portal'}
+                </span>
+              )}
+            </div>
+
+            {/* Sidebar Navigation */}
+            <nav className="flex md:flex-col gap-1 overflow-x-auto md:overflow-visible">
+              {sidebarItems
+                .filter((item) => item.show)
+                .map((item) => {
+                  const isActive = page === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={item.label}
+                      onClick={() => {
+                        setPage(item.id);
+                        setSearchQuery('');
+                      }}
+                      className={`flex items-center ${
+                        sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
+                      } gap-2.5 rounded-lg py-2 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isActive
+                          ? 'bg-[#1D63EE] text-white font-semibold shadow-xs'
+                          : 'text-slate-300 font-medium hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2.5 min-w-0">
+                        <span className={isActive ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
+                        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                      </span>
+                      {!sidebarCollapsed && item.badge !== undefined && (
+                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono-tabular text-white">
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+            </nav>
+          </div>
+
+          <div className="hidden md:flex items-center justify-end pt-3 mt-3 border-t border-white/10">
+            <button
+              type="button"
+              onClick={() => setSidebarCollapsed((c) => !c)}
+              title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-white/10 hover:text-white transition-colors cursor-pointer"
+            >
+              {sidebarCollapsed ? <ChevronsRight className="h-4 w-4" /> : <ChevronsLeft className="h-4 w-4" />}
+            </button>
+          </div>
+        </aside>
+
+        {/* Rounded Cool Ice-Blue Main Content Canvas */}
+        <main className="flex-1 min-w-0 bg-[#EEF3FA] md:rounded-tl-2xl p-5 md:p-6 lg:p-7 overflow-y-auto">
+          <div className="max-w-[1440px] mx-auto space-y-6">
+            {page === 'Dashboard' && (
+              <DashboardView
+                isStaff={isStaff}
+                isImporterAdmin={isImporterAdmin}
+                canCreateRfq={has('orders')}
+                canApprove={has('approve')}
+                orgTitle={orgDisplayTitle}
+                records={visibleRecords}
+                allRecordsCount={records.length}
+                suppliers={visibleSuppliers}
+                allocations={allocations}
+                customDocs={visibleCustomDocs}
+                paymentInstallments={visiblePaymentInstallments}
+                activity={visibleActivity}
+                alerts={visibleAlerts}
+                seedingBusy={seedingBusy}
+                onNavigate={(nextPage) => setPage(nextPage)}
+                onNewRFQ={() => setActiveRFQ('new')}
+                onOpenConsolidator={() => setShowConsolidator(true)}
+                onOpenRFQ={(rfq) => setActiveRFQ(rfq)}
+                onOpenPO={(poId) => setActivePOId(poId)}
+                onOpenShipment={(shpId) => setActiveShipmentId(shpId)}
+                onSeedSampleData={() => void handleSeedTestData()}
+              />
+            )}
 
           {page === 'Products' && (
             <CatalogueView
@@ -2673,77 +2640,99 @@ export default function App() {
           )}
 
           {page === 'RFQs' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-[26px] font-bold text-[#1C242B]">Requests for Quotation (RFQs)</h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">
-                    SKU auto-search, historical price detection, and individual or bulk line approvals.
+                  <h1 className="text-2xl font-bold text-[#0F172A]">RFQs</h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Request quotes, compare past prices, upload product photos, and approve items.
                   </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {isStaff && has('approve') && (
                     <button
                       onClick={() => setShowConsolidator(true)}
-                      className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
+                      className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
-                      Consolidate Approved RFQs
+                      Consolidate to PO
                     </button>
                   )}
                   {isStaff && has('orders') && (
                     <button
                       onClick={() => setActiveRFQ('new')}
-                      className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
                     >
-                      + New RFQ
+                      <Plus className="h-3.5 w-3.5" /> New RFQ
                     </button>
                   )}
                 </div>
               </div>
 
-              <div className="relative max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#5C584F]" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search RFQs..."
-                  className="w-full rounded-[3px] border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[240px] max-w-md">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search RFQs by ref, title, or supplier..."
+                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
+                  />
+                </div>
+                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+                  {(['All', 'Open', 'Approved'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setRfqStatusFilter(tab)}
+                      className={`rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                        rfqStatusFilter === tab
+                          ? 'bg-[#1D5CF0] text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab === 'All' ? 'All RFQs' : tab === 'Open' ? 'Needs Review' : 'Fully Approved'}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="overflow-x-auto rounded-[4px] border border-[#D5CEBE] bg-white">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
+                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-2.5">Reference</th>
-                      <th className="px-4 py-2.5">Title</th>
-                      <th className="px-4 py-2.5">Supplier</th>
-                      <th className="px-4 py-2.5 text-right">Approved / Total Lines</th>
-                      <th className="px-4 py-2.5 text-right">Quoted Total</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5"></th>
+                      <th className="px-5 py-3">Reference</th>
+                      <th className="px-4 py-3">Title</th>
+                      <th className="px-4 py-3">Supplier</th>
+                      <th className="px-4 py-3 text-right">Approved Lines</th>
+                      <th className="px-4 py-3 text-right">Quoted Total</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-5 py-3 text-right"></th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-slate-100">
                     {filteredTableRecords('RFQ').map((rfq) => {
                       const lines = rfq.rfq_lines || [];
                       const appCount = lines.filter((l) => l.approval_status === 'Approved').length;
                       return (
-                        <tr key={rfq.id} className="hover:bg-[#FAF8F3]">
-                          <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[#1C242B]">{rfq.reference}</td>
-                          <td className="px-4 py-2.5">{rfq.title}</td>
-                          <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(rfq.supplier_id)}</td>
-                          <td className="px-4 py-2.5 text-right font-mono-tabular">
+                        <tr key={rfq.id} className="hover:bg-[#F8FAFC]">
+                          <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                            {rfq.reference}
+                          </td>
+                          <td className="px-4 py-3.5 text-[#0F172A]">{rfq.title}</td>
+                          <td className="px-4 py-3.5 text-slate-500">{supplierName(rfq.supplier_id)}</td>
+                          <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600">
                             {appCount} / {lines.length}
                           </td>
-                          <td className="px-4 py-2.5 text-right font-mono-tabular">
+                          <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                             {rfq.currency} {Number(rfq.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="px-4 py-2.5">{rfq.status}</td>
-                          <td className="px-4 py-2.5 text-right">
+                          <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(rfq.status)}`}>
+                            {rfq.status}
+                          </td>
+                          <td className="px-5 py-3.5 text-right">
                             <button
                               onClick={() => setActiveRFQ(rfq)}
-                              className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                             >
                               {isStaff ? 'Open' : 'Quote / View'}
                             </button>
@@ -2753,7 +2742,7 @@ export default function App() {
                     })}
                     {filteredTableRecords('RFQ').length === 0 && (
                       <tr>
-                        <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#5C584F]">
+                        <td colSpan={7} className="px-5 py-8 text-center text-sm text-slate-400">
                           No RFQs match this filter.
                         </td>
                       </tr>
@@ -2765,85 +2754,111 @@ export default function App() {
           )}
 
           {page === 'Purchase Orders' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-[26px] font-bold text-[#1C242B]">Purchase Orders</h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">
-                    Supports 100+ product lines, dual confirmations, Container / Air Freight consolidation with automatic cargo totals, PDFs &amp; CSV exports.
+                  <h1 className="text-2xl font-bold text-[#0F172A]">Purchase Orders</h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Manage order lines, dual confirmations, freight allocation, and PDF/CSV exports.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {(has('shipping') || has('orders')) && (
                     <button
                       onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [] })}
-                      className="inline-flex items-center gap-1.5 rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3.5 py-2 text-xs font-semibold text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
-                      <Ship className="h-3.5 w-3.5 text-[#1B365D]" /> Consolidate to Container / Air Freight
+                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" /> Ship Items (Sea / Air)
                     </button>
                   )}
                   {isStaff && has('approve') && (
                     <button
                       onClick={() => setShowConsolidator(true)}
-                      className="rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+                      className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
                     >
-                      Consolidate Approved RFQs into PO
+                      Create PO from RFQs
                     </button>
                   )}
                 </div>
               </div>
 
-              <div className="relative max-w-md">
-                <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#5C584F]" />
-                <input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search Purchase Orders..."
-                  className="w-full rounded-[3px] border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
-                />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="relative flex-1 min-w-[240px] max-w-md">
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
+                  <input
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Search Purchase Orders..."
+                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
+                  />
+                </div>
+                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+                  {(['All', 'In Production', 'Confirmed', 'Completed'] as const).map((tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      onClick={() => setPoStatusFilter(tab)}
+                      className={`rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
+                        poStatusFilter === tab
+                          ? 'bg-[#1D5CF0] text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      {tab}
+                    </button>
+                  ))}
+                </div>
               </div>
 
-              <div className="overflow-x-auto rounded-[4px] border border-[#D5CEBE] bg-white">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
+                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-2.5">Reference</th>
-                      <th className="px-4 py-2.5">Title</th>
-                      <th className="px-4 py-2.5">Supplier</th>
-                      <th className="px-4 py-2.5 text-right">Lines</th>
-                      <th className="px-4 py-2.5 text-right">Amount</th>
-                      <th className="px-4 py-2.5">ETA</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5 text-right">Actions</th>
+                      <th className="px-5 py-3">Reference</th>
+                      <th className="px-4 py-3">Title</th>
+                      <th className="px-4 py-3">Supplier</th>
+                      <th className="px-4 py-3 text-right">Lines</th>
+                      <th className="px-4 py-3 text-right">Amount</th>
+                      <th className="px-4 py-3">ETA</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-slate-100">
                     {filteredTableRecords('PO').map((po) => (
-                      <tr key={po.id} className="hover:bg-[#FAF8F3]">
-                        <td className="px-4 py-2.5 font-mono-tabular font-semibold text-[#1C242B]">{po.reference}</td>
-                        <td className="px-4 py-2.5">{po.title}</td>
-                        <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(po.supplier_id)}</td>
-                        <td className="px-4 py-2.5 text-right font-mono-tabular">{po.po_lines?.length || 0}</td>
-                        <td className="px-4 py-2.5 text-right font-mono-tabular font-medium">
+                      <tr key={po.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                          {po.reference}
+                        </td>
+                        <td className="px-4 py-3.5 text-[#0F172A]">{po.title}</td>
+                        <td className="px-4 py-3.5 text-slate-500">{supplierName(po.supplier_id)}</td>
+                        <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600">
+                          {po.po_lines?.length || 0}
+                        </td>
+                        <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                           {po.currency} {Number(po.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                         </td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-[#5C584F]">{po.eta || po.due || '—'}</td>
-                        <td className="px-4 py-2.5">{po.status}</td>
-                        <td className="px-4 py-2.5 text-right">
-                          <div className="inline-flex items-center gap-1.5">
+                        <td className="px-4 py-3.5 font-mono-tabular text-slate-500 whitespace-nowrap">
+                          {po.eta || po.due || '—'}
+                        </td>
+                        <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(po.status)}`}>
+                          {po.status}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <div className="inline-flex items-center gap-2">
                             {(has('shipping') || has('orders')) && (po.po_lines?.length || 0) > 0 && (
                               <button
                                 onClick={() => setFreightConsolidatorConfig({ initialPO: po, initialLineIds: [] })}
-                                className="rounded-[3px] border border-[#1B365D]/40 bg-[#F4F6FA] px-2.5 py-1 text-xs font-semibold text-[#1B365D] hover:bg-[#E7EDF6] whitespace-nowrap"
+                                className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer"
                               >
-                                Move to Container / Air
+                                Ship
                               </button>
                             )}
                             <button
                               onClick={() => setActivePOId(po.id)}
-                              className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE] whitespace-nowrap"
+                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                             >
-                              Open PO Grid
+                              Open
                             </button>
                           </div>
                         </td>
@@ -2851,7 +2866,7 @@ export default function App() {
                     ))}
                     {filteredTableRecords('PO').length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#5C584F]">
+                        <td colSpan={8} className="px-5 py-8 text-center text-sm text-slate-400">
                           No Purchase Orders match this filter.
                         </td>
                       </tr>
@@ -2863,44 +2878,44 @@ export default function App() {
           )}
 
           {page === 'Shipments' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-end justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-[26px] font-bold text-[#1C242B]">Shipments — Sea Containers &amp; Air Freight</h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">
-                    Automatic cargo weight, unit, carton &amp; CBM totals, Air Freight carrier &amp; AWB tracking, and live MarineTraffic AIS vessel/container tracking.
+                  <h1 className="text-2xl font-bold text-[#0F172A]">Shipments</h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Track sea containers and air freight with live cargo totals and vessel/AWB links.
                   </p>
                 </div>
                 {(has('shipping') || has('orders')) && (
                   <button
                     onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [] })}
-                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
                   >
-                    <Plus className="h-3.5 w-3.5" /> Consolidate PO Items to Container / Air
+                    <Plus className="h-3.5 w-3.5" /> New Shipment / Consolidate
                   </button>
                 )}
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="relative flex-1 min-w-[260px] max-w-md">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-[#5C584F]" />
+                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                   <input
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search shipment ref, container no, vessel, carrier or AWB..."
-                    className="w-full rounded-[3px] border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
+                    placeholder="Search shipment ref, container, vessel, or AWB..."
+                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
                   />
                 </div>
-                <div className="flex rounded-[3px] border border-[#B8AE9A] bg-white p-1 text-xs font-medium">
+                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
                   {(['All', 'Container', 'Air Freight'] as const).map((modeOption) => (
                     <button
                       key={modeOption}
                       type="button"
                       onClick={() => setShipmentModeFilter(modeOption)}
-                      className={`inline-flex items-center gap-1.5 rounded-[2px] px-3 py-1.5 transition-colors whitespace-nowrap ${
+                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
                         shipmentModeFilter === modeOption
-                          ? 'bg-[#1B365D] text-white'
-                          : 'text-[#5C584F] hover:bg-[#F4F1EA]'
+                          ? 'bg-[#1D5CF0] text-white'
+                          : 'text-slate-600 hover:bg-slate-50'
                       }`}
                     >
                       {modeOption === 'Container' && <Ship className="h-3.5 w-3.5" />}
@@ -2911,21 +2926,21 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-[4px] border border-[#D5CEBE] bg-white">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
+                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-2.5">Shipment Ref &amp; Mode</th>
-                      <th className="px-4 py-2.5">Title &amp; Supplier</th>
-                      <th className="px-4 py-2.5">Container / Air Tracking &amp; Carrier</th>
-                      <th className="px-4 py-2.5">Vessel / Route</th>
-                      <th className="px-4 py-2.5">Auto Cargo Totals</th>
-                      <th className="px-4 py-2.5">ETA</th>
-                      <th className="px-4 py-2.5">Status</th>
-                      <th className="px-4 py-2.5 text-right">Actions &amp; Live Tracking</th>
+                      <th className="px-5 py-3">Reference</th>
+                      <th className="px-4 py-3">Shipment &amp; Supplier</th>
+                      <th className="px-4 py-3">Container / AWB</th>
+                      <th className="px-4 py-3">Route</th>
+                      <th className="px-4 py-3">Cargo Totals</th>
+                      <th className="px-4 py-3">ETA</th>
+                      <th className="px-4 py-3">Status</th>
+                      <th className="px-5 py-3 text-right">Actions</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-slate-100">
                     {filteredTableRecords('Shipment').map((shp) => {
                       const isAir = shp.freight_mode === 'Air Freight';
                       const cnts = shp.containers || [];
@@ -2946,28 +2961,24 @@ export default function App() {
                       });
 
                       return (
-                        <tr key={shp.id} className="hover:bg-[#FAF8F3]">
-                          <td className="px-4 py-2.5 whitespace-nowrap">
-                            <div className="font-mono-tabular font-semibold text-[#1C242B]">{shp.reference}</div>
-                            <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] font-semibold text-[#5C584F]">
-                              {isAir ? <Plane className="h-3 w-3 text-[#1B365D]" /> : <Ship className="h-3 w-3 text-[#1B365D]" />}
+                        <tr key={shp.id} className="hover:bg-[#F8FAFC]">
+                          <td className="px-5 py-3.5 whitespace-nowrap">
+                            <div className="font-mono-tabular font-semibold text-[#0F172A]">{shp.reference}</div>
+                            <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-500">
+                              {isAir ? <Plane className="h-3 w-3 text-[#1D5CF0]" /> : <Ship className="h-3 w-3 text-[#1D5CF0]" />}
                               <span>{isAir ? 'Air Freight' : 'Sea Container'}</span>
                             </div>
                           </td>
-                          <td className="px-4 py-2.5">
-                            <div className="font-medium text-[#1C242B]">{shp.title}</div>
-                            <div className="text-xs text-[#5C584F]">{supplierName(shp.supplier_id)}</div>
+                          <td className="px-4 py-3.5">
+                            <div className="font-medium text-[#0F172A]">{shp.title}</div>
+                            <div className="text-xs text-slate-500">{supplierName(shp.supplier_id)}</div>
                           </td>
-                          <td className="px-4 py-2.5 font-mono-tabular text-xs">
+                          <td className="px-4 py-3.5 font-mono-tabular text-xs">
                             {isAir ? (
                               <div className="space-y-0.5">
-                                <div className="font-semibold text-[#1C242B]">{shp.carrier_name || 'Carrier TBD'}</div>
-                                <div className="text-[#36332C]">
-                                  AWB: <span className="font-semibold">{shp.tracking_number || 'Pending'}</span>
-                                </div>
-                                {shp.flight_number && (
-                                  <div className="text-[#5C584F]">Flight: {shp.flight_number}</div>
-                                )}
+                                <div className="font-semibold text-[#0F172A]">{shp.carrier_name || 'Carrier TBD'}</div>
+                                <div className="text-slate-600">AWB: {shp.tracking_number || 'Pending'}</div>
+                                {shp.flight_number && <div className="text-slate-400">Flight: {shp.flight_number}</div>}
                               </div>
                             ) : cnts.length > 0 ? (
                               <div className="space-y-1">
@@ -2975,14 +2986,14 @@ export default function App() {
                                   const cntTrack = getMarineTrafficContainerUrl(c.container_no);
                                   return (
                                     <div key={c.id} className="flex items-center gap-1.5 whitespace-nowrap">
-                                      <span className="font-semibold text-[#1C242B]">{c.container_no}</span>
-                                      <span className="text-[#5C584F]">· {c.size}</span>
+                                      <span className="font-semibold text-[#0F172A]">{c.container_no}</span>
+                                      <span className="text-slate-400">· {c.size}</span>
                                       {cntTrack && (
                                         <a
                                           href={cntTrack}
                                           target="_blank"
                                           rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#1B365D] hover:underline"
+                                          className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#1D5CF0] hover:underline"
                                           title={`Track ${c.container_no} on MarineTraffic`}
                                         >
                                           Track <ExternalLink className="h-2.5 w-2.5" />
@@ -2993,45 +3004,47 @@ export default function App() {
                                 })}
                               </div>
                             ) : (
-                              'No containers'
+                              <span className="text-slate-400">No containers</span>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 text-[#1C242B] whitespace-nowrap">
+                          <td className="px-4 py-3.5 text-[#0F172A] whitespace-nowrap">
                             <div>{isAir ? shp.carrier_name || 'Air Cargo' : shp.vessel || 'Vessel TBD'}</div>
                             {(shp.pol || shp.pod) && (
-                              <div className="text-xs text-[#5C584F]">
+                              <div className="text-xs text-slate-500">
                                 {shp.pol || 'Origin'} → {shp.pod || 'Destination'}
                               </div>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 font-mono-tabular text-xs whitespace-nowrap">
+                          <td className="px-4 py-3.5 font-mono-tabular text-xs whitespace-nowrap">
                             {shpAllocs.length > 0 ? (
                               <div>
-                                <div className="font-semibold text-[#1C242B]">
+                                <div className="font-semibold text-[#0F172A]">
                                   {unitsSum.toLocaleString()} units · {cartonsSum} ctns
                                 </div>
-                                <div className="text-[#5C584F]">
+                                <div className="text-slate-500">
                                   {gwSum.toFixed(2)} kg · {cbmSum.toFixed(4)} CBM
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-[#8C8577]">No cargo yet</span>
+                              <span className="text-slate-400">No cargo yet</span>
                             )}
                           </td>
-                          <td className="px-4 py-2.5 font-mono-tabular font-medium text-[#1C242B] whitespace-nowrap">
+                          <td className="px-4 py-3.5 font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                             {shp.eta || '—'}
                           </td>
-                          <td className="px-4 py-2.5 whitespace-nowrap">{shp.status}</td>
-                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-1.5">
+                          <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(shp.status)}`}>
+                            {shp.status}
+                          </td>
+                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-2">
                               {!isAir && vesselTrackUrl && (
                                 <a
                                   href={vesselTrackUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-[3px] border border-[#1B365D]/40 bg-[#F4F6FA] px-2.5 py-1 text-xs font-semibold text-[#1B365D] hover:bg-[#E7EDF6]"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60"
                                 >
-                                  MarineTraffic <ExternalLink className="h-3 w-3" />
+                                  Track Vessel <ExternalLink className="h-3 w-3" />
                                 </a>
                               )}
                               {isAir && airTrackUrl && (
@@ -3039,16 +3052,16 @@ export default function App() {
                                   href={airTrackUrl}
                                   target="_blank"
                                   rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-[3px] border border-[#1B365D]/40 bg-[#F4F6FA] px-2.5 py-1 text-xs font-semibold text-[#1B365D] hover:bg-[#E7EDF6]"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60"
                                 >
                                   Track AWB <ExternalLink className="h-3 w-3" />
                                 </a>
                               )}
                               <button
                                 onClick={() => setActiveShipmentId(shp.id)}
-                                className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+                                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                               >
-                                Open / Track
+                                Open
                               </button>
                             </div>
                           </td>
@@ -3057,7 +3070,7 @@ export default function App() {
                     })}
                     {filteredTableRecords('Shipment').length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#5C584F]">
+                        <td colSpan={8} className="px-5 py-8 text-center text-sm text-slate-400">
                           No shipments match this filter.
                         </td>
                       </tr>
@@ -3069,12 +3082,12 @@ export default function App() {
           )}
 
           {page === 'Suppliers' && isStaff && (
-            <div className="space-y-4">
-              <div className="flex items-end justify-between border-b border-[#D5CEBE] pb-4">
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-[26px] font-bold text-[#1C242B]">Suppliers</h1>
-                  <p className="mt-0.5 text-sm text-[#5C584F]">
-                    Supplier directory with strict Firestore rule-enforced tenant isolation per supplier ID.
+                  <h1 className="text-2xl font-bold text-[#0F172A]">Suppliers</h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Manage your approved factories and supplier contacts.
                   </p>
                 </div>
                 {has('suppliers') && (
@@ -3083,29 +3096,29 @@ export default function App() {
                       setSupForm({ name: '', country: '', email: '' });
                       setShowSupplierForm('new');
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
                   >
                     <Plus className="h-3.5 w-3.5" /> Add Supplier
                   </button>
                 )}
               </div>
-              <div className="overflow-x-auto rounded-[4px] border border-[#D5CEBE] bg-white">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
+                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-2.5">Name</th>
-                      <th className="px-4 py-2.5">Country</th>
-                      <th className="px-4 py-2.5">Email</th>
-                      <th className="px-4 py-2.5">Updated</th>
+                      <th className="px-5 py-3">Supplier Name</th>
+                      <th className="px-4 py-3">Location</th>
+                      <th className="px-4 py-3">Email</th>
+                      <th className="px-5 py-3">Last Updated</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-slate-100">
                     {visibleSuppliers.map((s) => (
-                      <tr key={s.id} className="hover:bg-[#FAF8F3]">
-                        <td className="px-4 py-2.5 font-medium text-[#1C242B]">{s.name}</td>
-                        <td className="px-4 py-2.5 text-[#5C584F]">{s.country}</td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-[#5C584F]">{s.email}</td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs text-[#5C584F]">
+                      <tr key={s.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-5 py-3.5 font-semibold text-[#0F172A]">{s.name}</td>
+                        <td className="px-4 py-3.5 text-slate-600">{s.country}</td>
+                        <td className="px-4 py-3.5 font-mono-tabular text-slate-500">{s.email}</td>
+                        <td className="px-5 py-3.5 font-mono-tabular text-xs text-slate-400">
                           {s.updated_at ? formatViewerTime(s.updated_at) : '—'}
                         </td>
                       </tr>
@@ -3163,45 +3176,50 @@ export default function App() {
           )}
 
           {page === 'Activity History' && (
-            <div className="space-y-4">
-              <div className="border-b border-[#D5CEBE] pb-4">
-                <h1 className="text-[26px] font-bold text-[#1C242B]">Automatic User Activity History</h1>
-                <p className="mt-0.5 text-sm text-[#5C584F]">
-                  Every edit and operation saves the user name, date, time, and respective country location in Firestore. Currently displaying viewer times in{' '}
-                  <strong className="text-[#1C242B]">{viewerLocation.timingName}</strong>.
+            <div className="space-y-5">
+              <div>
+                <h1 className="text-2xl font-bold text-[#0F172A]">Activity Log</h1>
+                <p className="mt-1 text-sm text-slate-500">
+                  Every update records the user, timestamp, and local country time. Showing times in{' '}
+                  <strong className="text-[#0F172A]">{viewerLocation.timingName}</strong>.
                 </p>
               </div>
-              <div className="overflow-x-auto rounded-[4px] border border-[#D5CEBE] bg-white">
+              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
                 <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#ECE7DC] text-[11.5px] font-bold text-[#3D3932] border-b-2 border-[#B8AE9A]">
+                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-4 py-2.5">{isStaff ? 'NZ Timing' : 'China Yiwu Timing'}</th>
-                      <th className="px-4 py-2.5">User</th>
-                      <th className="px-4 py-2.5">Saved Country &amp; Local Time</th>
-                      <th className="px-4 py-2.5">Role</th>
-                      <th className="px-4 py-2.5">Entity</th>
-                      <th className="px-4 py-2.5">Action</th>
-                      <th className="px-4 py-2.5">Summary</th>
+                      <th className="px-5 py-3">{isStaff ? 'NZ Time' : 'China Yiwu Time'}</th>
+                      <th className="px-4 py-3">User</th>
+                      <th className="px-4 py-3">Country &amp; Local Time</th>
+                      <th className="px-4 py-3">Record</th>
+                      <th className="px-4 py-3">Action</th>
+                      <th className="px-5 py-3">Details</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-slate-100">
                     {visibleActivity.map((a) => (
-                      <tr key={a.id} className="hover:bg-[#FAF8F3]">
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs text-[#5C584F] whitespace-nowrap">
+                      <tr key={a.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-5 py-3.5 font-mono-tabular text-xs text-slate-500 whitespace-nowrap">
                           {formatViewerTime(a.happened_at)}
                         </td>
-                        <td className="px-4 py-2.5 font-medium text-[#1C242B] whitespace-nowrap">{a.actor_name}</td>
-                        <td className="px-4 py-2.5 text-xs whitespace-nowrap">
-                          <div className="font-medium text-[#1C242B]">{a.actor_country || '—'}</div>
-                          <div className="font-mono-tabular text-[11px] text-[#5C584F]">
+                        <td className="px-4 py-3.5 whitespace-nowrap">
+                          <div className="font-semibold text-[#0F172A]">{a.actor_name}</div>
+                          <div className="text-[11px] text-slate-400">{a.actor_role}</div>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                          <div className="font-medium text-[#0F172A]">{a.actor_country || '—'}</div>
+                          <div className="font-mono-tabular text-[11px] text-slate-500">
                             {a.actor_local_datetime ||
                               (a.actor_timezone ? formatDateTimeInTimezone(a.happened_at, a.actor_timezone) : formatViewerTime(a.happened_at))}
                           </div>
                         </td>
-                        <td className="px-4 py-2.5 text-[#5C584F] whitespace-nowrap">{a.actor_role}</td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs">{a.entity_ref || a.entity_type}</td>
-                        <td className="px-4 py-2.5 font-mono-tabular text-xs font-semibold text-[#1B365D]">{a.action}</td>
-                        <td className="px-4 py-2.5 text-[#36332C]">{a.summary}</td>
+                        <td className="px-4 py-3.5 font-mono-tabular text-xs text-slate-700 whitespace-nowrap">
+                          {a.entity_ref || a.entity_type}
+                        </td>
+                        <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold text-[#1D5CF0] whitespace-nowrap">
+                          {a.action}
+                        </td>
+                        <td className="px-5 py-3.5 text-slate-600">{a.summary}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -3225,39 +3243,139 @@ export default function App() {
           )}
 
           {page === 'Alerts' && (
-            <div className="space-y-4">
-              <div className="flex items-end justify-between border-b border-[#D5CEBE] pb-4">
-                <h1 className="text-[26px] font-bold text-[#1C242B]">Notifications</h1>
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h1 className="text-2xl font-bold text-[#0F172A]">Messages &amp; Alerts</h1>
+                  <p className="mt-1 text-sm text-slate-500">
+                    Review order notifications and post direct messages to suppliers or staff.
+                  </p>
+                </div>
                 <button
                   onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
-                  className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Mark all read
                 </button>
               </div>
-              <div className="rounded-[4px] border border-[#D5CEBE] bg-white divide-y divide-[#E6E0D4]">
-                {visibleAlerts.map((a) => (
-                  <div key={a.id} className="flex items-center justify-between px-4 py-3 text-sm">
-                    <div>
-                      {!a.seen && <span className="font-semibold text-[#1B365D] mr-2">Unread ·</span>}
-                      <span className="text-[#1C242B]">{a.body}</span>
-                      <span className="ml-2 text-xs text-[#5C584F] font-mono-tabular">
-                        {formatViewerTime(a.created_at)}
-                      </span>
-                    </div>
-                    <button
-                      onClick={() => openRecordFromNotification(a.record_id)}
-                      className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
-                    >
-                      Open
-                    </button>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+                  <div className="border-b border-slate-100 px-5 py-3.5">
+                    <h2 className="text-sm font-bold text-[#0F172A]">
+                      Notifications <span className="font-mono-tabular text-slate-400">({visibleAlerts.length})</span>
+                    </h2>
                   </div>
-                ))}
+                  <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
+                    {visibleAlerts.map((a) => (
+                      <div key={a.id} className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs">
+                        <div>
+                          {!a.seen && <span className="font-semibold text-[#1D5CF0] mr-2">Unread ·</span>}
+                          <span className="text-[#0F172A]">{a.body}</span>
+                          <div className="mt-1 text-[11px] text-slate-400 font-mono-tabular">
+                            {formatViewerTime(a.created_at)}
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => openRecordFromNotification(a.record_id)}
+                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
+                        >
+                          Open
+                        </button>
+                      </div>
+                    ))}
+                    {visibleAlerts.length === 0 && (
+                      <p className="px-5 py-8 text-center text-sm text-slate-400">No notifications yet.</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col">
+                  <h2 className="text-sm font-bold text-[#0F172A] pb-3 border-b border-slate-100">
+                    Record Messages <span className="font-mono-tabular text-slate-400">({visibleMessages.length})</span>
+                  </h2>
+                  <div className="divide-y divide-slate-100 max-h-[320px] overflow-y-auto flex-1">
+                    {visibleMessages
+                      .slice()
+                      .reverse()
+                      .map((m) => {
+                        const rec = recordById(m.record_id);
+                        return (
+                          <div key={m.id} className="flex items-start justify-between gap-3 py-3 text-xs">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 text-[#0F172A]">
+                                <span className="font-semibold">{m.author_name}</span>
+                                <span aria-hidden="true" className="text-slate-300">·</span>
+                                <span className="font-mono-tabular font-semibold text-[#1D5CF0]">
+                                  {rec?.reference || m.record_id}
+                                </span>
+                              </div>
+                              <p className="mt-0.5 text-slate-600">{m.body}</p>
+                              <div className="mt-1 font-mono-tabular text-[11px] text-slate-400">
+                                {formatViewerTime(m.created_at)}
+                              </div>
+                            </div>
+                            {rec && (
+                              <button
+                                type="button"
+                                onClick={() => openRecordFromNotification(rec.id)}
+                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Open
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    {visibleMessages.length === 0 && (
+                      <p className="py-8 text-center text-xs text-slate-400">No messages yet.</p>
+                    )}
+                  </div>
+                  {has('chat') && visibleRecords.length > 0 && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!dashMsgBody.trim()) return;
+                        const targetId = visibleRecordIds.has(dashMsgRecordId)
+                          ? dashMsgRecordId
+                          : visibleRecords[0].id;
+                        handleSendMessage(targetId, dashMsgBody.trim());
+                        setDashMsgBody('');
+                      }}
+                      className="flex flex-wrap gap-2 pt-3 mt-2 border-t border-slate-100"
+                    >
+                      <select
+                        value={visibleRecordIds.has(dashMsgRecordId) ? dashMsgRecordId : visibleRecords[0]?.id || ''}
+                        onChange={(e) => setDashMsgRecordId(e.target.value)}
+                        className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-mono-tabular text-slate-700"
+                      >
+                        {visibleRecords.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.reference} ({r.kind})
+                          </option>
+                        ))}
+                      </select>
+                      <input
+                        value={dashMsgBody}
+                        onChange={(e) => setDashMsgBody(e.target.value)}
+                        placeholder="Write a message..."
+                        className="flex-1 min-w-[160px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-[#0F172A]"
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                      >
+                        <Send className="h-3 w-3" /> Send
+                      </button>
+                    </form>
+                  )}
+                </div>
               </div>
             </div>
           )}
 
           {page === 'Deliverables & Zip' && activeProfile.role === 'importer' && <DeliverablesView />}
+          </div>
         </main>
       </div>
 
@@ -3360,9 +3478,9 @@ export default function App() {
       )}
 
       {showSupplierForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B2A41]/55 p-4">
-          <div className="w-full max-w-md rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#1B365D] bg-white p-6 space-y-4">
-            <h2 className="text-lg font-bold text-[#1C242B]">Add Supplier</h2>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-4">
+          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-xl">
+            <h2 className="text-lg font-bold text-[#0F172A]">Add Supplier</h2>
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -3375,45 +3493,46 @@ export default function App() {
                   notify(`Added supplier ${supForm.name}.`);
                 });
               }}
-              className="space-y-3"
+              className="space-y-3.5"
             >
-              <label className="block text-xs font-semibold text-[#36332C]">
-                Name *
+              <label className="block text-xs font-semibold text-slate-700">
+                Supplier Name *
                 <input
                   required
                   value={supForm.name}
                   onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
-                  className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                 />
               </label>
-              <label className="block text-xs font-semibold text-[#36332C]">
-                Country
+              <label className="block text-xs font-semibold text-slate-700">
+                Country / City
                 <input
                   value={supForm.country}
                   onChange={(e) => setSupForm({ ...supForm, country: e.target.value })}
-                  className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                  placeholder="e.g. China (Yiwu)"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                 />
               </label>
-              <label className="block text-xs font-semibold text-[#36332C]">
-                Email
+              <label className="block text-xs font-semibold text-slate-700">
+                Contact Email
                 <input
                   type="email"
                   value={supForm.email}
                   onChange={(e) => setSupForm({ ...supForm, email: e.target.value })}
-                  className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
                 />
               </label>
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() => setShowSupplierForm(null)}
-                  className="rounded-[3px] border border-[#B8AE9A] bg-[#FAF8F4] px-4 py-2 text-xs font-medium text-[#1C242B] hover:bg-[#EEE9DE]"
+                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
                 >
                   Save Supplier
                 </button>
@@ -3424,7 +3543,7 @@ export default function App() {
       )}
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-[3px] border border-[#C5A059] bg-[#1B2A41] px-4 py-2.5 text-xs font-medium text-[#F4F1EA] shadow-lg">
+        <div className="fixed bottom-5 right-5 z-50 rounded-lg border border-slate-800 bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white shadow-lg">
           {toast}
         </div>
       )}

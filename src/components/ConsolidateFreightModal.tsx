@@ -318,20 +318,20 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
-            <h2 className="text-xl font-bold text-[#1C242B]">
+            <h2 className="text-xl font-bold text-[#0F172A]">
               Consolidate PO Items to Container or Air Freight
             </h2>
-            <p className="text-xs text-[#5C584F] mt-0.5">
+            <p className="text-xs text-[#475569] mt-0.5">
               Select items from one or multiple Purchase Orders and move them into a Sea Container or Air Freight shipment with automatic Units, Cartons, Weight, and CBM calculations.
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-[#B8AE9A] p-2 text-[#6D675C] hover:text-[#1C242B]"
+            className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]"
           >
             <X className="h-4 w-4" />
           </button>
@@ -341,15 +341,15 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
           {/* Freight Mode & Supplier Row */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <div>
-              <div className="text-xs font-medium text-[#36332C] mb-1">Freight Mode *</div>
+              <div className="text-xs font-medium text-[#334155] mb-1">Freight Mode *</div>
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('Container')}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
                     freightMode === 'Container'
-                      ? 'border-[#1B365D] bg-[#F2F5FA] text-[#1B365D]'
-                      : 'border-[#B8AE9A] bg-white text-[#36332C] hover:bg-[#FAF8F4]'
+                      ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
+                      : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
                   }`}
                 >
                   <Ship className="h-4 w-4" /> Sea Container
@@ -359,8 +359,8 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                   onClick={() => handleModeSwitch('Air Freight')}
                   className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
                     freightMode === 'Air Freight'
-                      ? 'border-[#1B365D] bg-[#F2F5FA] text-[#1B365D]'
-                      : 'border-[#B8AE9A] bg-white text-[#36332C] hover:bg-[#FAF8F4]'
+                      ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
+                      : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
                   }`}
                 >
                   <Plane className="h-4 w-4" /> Air Freight
@@ -368,12 +368,12 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
               </div>
             </div>
 
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Supplier
               <select
                 value={supplierId}
                 onChange={(e) => handleSupplierChange(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
               >
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -384,7 +384,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             </label>
 
             {initialPO && (
-              <label className="flex items-center gap-2 rounded-lg border border-[#D5CEBE] bg-[#FAF8F4] px-3 py-2 text-xs font-medium text-[#36332C]">
+              <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#334155]">
                 <input
                   type="checkbox"
                   checked={onlyInitialPO}
@@ -396,42 +396,42 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
           </div>
 
           {/* Automatic Cargo Totals Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#C4D0E2] bg-blue-50/50 p-3.5 text-xs">
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#BFDBFE] bg-blue-50/50 p-3.5 text-xs">
             <div>
-              <div className="text-[#5C584F]">Selected Lines</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1C242B]">
+              <div className="text-[#475569]">Selected Lines</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
                 {calcSummary.lineCount}
               </div>
             </div>
             <div>
-              <div className="text-[#5C584F]">Total Units</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1C242B]">
+              <div className="text-[#475569]">Total Units</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
                 {calcSummary.totalUnits.toLocaleString()}
               </div>
             </div>
             <div>
-              <div className="text-[#5C584F]">Total Cartons</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1C242B]">
+              <div className="text-[#475569]">Total Cartons</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
                 {calcSummary.totalCartons.toLocaleString()} ctns
               </div>
             </div>
             <div>
-              <div className="text-[#5C584F]">Gross / Net Weight</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1C242B]">
+              <div className="text-[#475569]">Gross / Net Weight</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
                 {calcSummary.grossKgText} / {calcSummary.netKgText} kg
               </div>
             </div>
             <div>
-              <div className="text-[#5C584F]">Total CBM</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1C242B]">
+              <div className="text-[#475569]">Total CBM</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
                 {calcSummary.cbmText} CBM
               </div>
             </div>
             <div>
-              <div className="text-[#5C584F]">
+              <div className="text-[#475569]">
                 {freightMode === 'Air Freight' ? 'Air Chargeable Wt' : 'Mode Target'}
               </div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1B365D]">
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1D5CF0]">
                 {freightMode === 'Air Freight' ? `${calcSummary.chargeableKgText} kg` : 'Sea Container'}
               </div>
             </div>
@@ -440,30 +440,30 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
           {/* PO Line Items Selection Table */}
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[#1C242B]">
+              <span className="font-semibold text-[#0F172A]">
                 Select PO Items &amp; Quantities to Move ({candidateRows.length} available line(s))
               </span>
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setPickedIds(new Set(candidateRows.map((c) => c.line.id)))}
-                  className="rounded border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs hover:bg-[#FAF8F4]"
+                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC]"
                 >
                   Select All
                 </button>
                 <button
                   type="button"
                   onClick={() => setPickedIds(new Set())}
-                  className="rounded border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs hover:bg-[#FAF8F4]"
+                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC]"
                 >
                   Clear
                 </button>
               </div>
             </div>
 
-            <div className="max-h-60 overflow-y-auto rounded-xl border border-[#D5CEBE]">
+            <div className="max-h-60 overflow-y-auto rounded-xl border border-[#E2E8F0]">
               <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+                <thead className="sticky top-0 bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
                   <tr>
                     <th className="px-3 py-2 w-8">Pick</th>
                     <th className="px-3 py-2">PO Ref</th>
@@ -476,7 +476,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                     <th className="px-3 py-2 text-right">Auto CBM</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E6E0D4]">
+                <tbody className="divide-y divide-[#F1F5F9]">
                   {candidateRows.map(({ po, line, remaining }) => {
                     const checked = pickedIds.has(line.id);
                     const qVal = qtyMap[line.id] ?? String(remaining);
@@ -489,7 +489,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                       carton_net_kg: line.carton_net_kg || '0',
                     });
                     return (
-                      <tr key={line.id} className="hover:bg-[#FAF8F4]">
+                      <tr key={line.id} className="hover:bg-[#F8FAFC]">
                         <td className="px-3 py-2">
                           <input
                             type="checkbox"
@@ -505,7 +505,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                         <td className="px-3 py-2 font-mono-tabular font-semibold whitespace-nowrap">{po.reference}</td>
                         <td className="px-3 py-2 font-mono-tabular">{line.internal_sku}</td>
                         <td className="px-3 py-2">{line.name}</td>
-                        <td className="px-3 py-2 text-right font-mono-tabular text-[#5C584F]">
+                        <td className="px-3 py-2 text-right font-mono-tabular text-[#475569]">
                           {remaining} {line.unit}
                         </td>
                         <td className="px-3 py-2 text-right">
@@ -516,7 +516,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                             step="any"
                             value={qVal}
                             onChange={(e) => setQtyMap((prev) => ({ ...prev, [line.id]: e.target.value }))}
-                            className="w-20 rounded border border-[#B8AE9A] px-1.5 py-1 text-right font-mono-tabular"
+                            className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
                           />
                         </td>
                         <td className="px-3 py-2 text-right font-mono-tabular">{m.cartons}</td>
@@ -527,7 +527,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                   })}
                   {candidateRows.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-[#6D675C]">
+                      <td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">
                         All PO lines for this supplier are already fully allocated to shipments.
                       </td>
                     </tr>
@@ -538,18 +538,18 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
           </div>
 
           {/* Target Shipment Selection */}
-          <div className="rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-4 space-y-3">
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-[#1C242B]">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
                 {freightMode === 'Container' ? 'Destination Sea Container Shipment' : 'Destination Air Freight Shipment & Tracking'}
               </h3>
-              <div className="flex rounded-lg border border-[#B8AE9A] bg-white p-0.5 text-xs font-medium">
+              <div className="flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-medium">
                 <button
                   type="button"
                   disabled={matchingShipments.length === 0}
                   onClick={() => setTargetMode('existing')}
                   className={`rounded-md px-3 py-1 disabled:opacity-40 ${
-                    targetMode === 'existing' ? 'bg-slate-900 text-white' : 'text-[#5C584F]'
+                    targetMode === 'existing' ? 'bg-slate-900 text-white' : 'text-[#475569]'
                   }`}
                 >
                   Add to Existing ({matchingShipments.length})
@@ -558,7 +558,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                   type="button"
                   onClick={() => setTargetMode('new')}
                   className={`rounded-md px-3 py-1 ${
-                    targetMode === 'new' ? 'bg-slate-900 text-white' : 'text-[#5C584F]'
+                    targetMode === 'new' ? 'bg-slate-900 text-white' : 'text-[#475569]'
                   }`}
                 >
                   + Create New Shipment
@@ -568,7 +568,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
             {targetMode === 'existing' ? (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Existing {freightMode} Shipment *
                   <select
                     value={existingShipmentId}
@@ -578,7 +578,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                       const ship = matchingShipments.find((s) => s.id === nextId);
                       setExistingContainerId(ship?.containers?.[0]?.id || '');
                     }}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   >
                     {matchingShipments.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -590,12 +590,12 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                 </label>
 
                 {freightMode === 'Container' ? (
-                  <label className="block font-medium text-[#36332C]">
+                  <label className="block font-medium text-[#334155]">
                     Target Container *
                     <select
                       value={existingContainerId}
                       onChange={(e) => setExistingContainerId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                     >
                       {existingContainers.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -605,11 +605,11 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                     </select>
                   </label>
                 ) : (
-                  <div className="rounded-lg border border-[#D5CEBE] bg-white px-3 py-2 text-xs">
-                    <div className="font-semibold text-[#1C242B]">
+                  <div className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
+                    <div className="font-semibold text-[#0F172A]">
                       Carrier: {selectedExistingShipment?.carrier_name || 'TBD'}
                     </div>
-                    <div className="font-mono-tabular text-[#5C584F] mt-0.5">
+                    <div className="font-mono-tabular text-[#475569] mt-0.5">
                       Tracking / AWB: {selectedExistingShipment?.tracking_number || 'TBD'}
                       {selectedExistingShipment?.flight_number ? ` · Flight ${selectedExistingShipment.flight_number}` : ''}
                     </div>
@@ -618,116 +618,116 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Shipment Reference *
                   <input
                     required
                     value={newRef}
                     onChange={(e) => setNewRef(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C] md:col-span-2">
+                <label className="block font-medium text-[#334155] md:col-span-2">
                   Shipment Title *
                   <input
                     required
                     value={newTitle}
                     onChange={(e) => setNewTitle(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   />
                 </label>
 
                 {freightMode === 'Container' ? (
                   <>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Container Number *
                       <input
                         required
                         value={newContainerNo}
                         onChange={(e) => setNewContainerNo(e.target.value)}
                         placeholder="MSKU9012345"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                       />
                     </label>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Container Size
                       <select
                         value={newContainerSize}
                         onChange={(e) => setNewContainerSize(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                       >
                         <option>40HC (High Cube)</option>
                         <option>40GP (Standard)</option>
                         <option>20GP (Standard)</option>
                       </select>
                     </label>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Vessel Name &amp; Voyage
                       <input
                         value={newVessel}
                         onChange={(e) => setNewVessel(e.target.value)}
                         placeholder="Maersk Sealand V.415S"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                       />
                     </label>
                   </>
                 ) : (
                   <>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Air Carrier Name *
                       <input
                         required
                         value={newCarrierName}
                         onChange={(e) => setNewCarrierName(e.target.value)}
                         placeholder="Air New Zealand Cargo / DHL Express Air"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                       />
                     </label>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Tracking Number / AWB *
                       <input
                         required
                         value={newTrackingNo}
                         onChange={(e) => setNewTrackingNo(e.target.value)}
                         placeholder="AWB-086-77492011"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                       />
                     </label>
-                    <label className="block font-medium text-[#36332C]">
+                    <label className="block font-medium text-[#334155]">
                       Flight Number
                       <input
                         value={newFlightNo}
                         onChange={(e) => setNewFlightNo(e.target.value)}
                         placeholder="NZ1088"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                       />
                     </label>
                   </>
                 )}
 
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Origin (POL / Airport)
                   <input
                     value={newPol}
                     onChange={(e) => setNewPol(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Destination (POD / Airport)
                   <input
                     value={newPod}
                     onChange={(e) => setNewPod(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   ETA
                   <input
                     type="date"
                     value={newEta}
                     onChange={(e) => setNewEta(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                   />
                 </label>
               </div>
@@ -740,14 +740,14 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-[#B8AE9A] bg-white px-4 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={selectedEntries.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45"
             >
               <PackageCheck className="h-4 w-4" />
               Consolidate {selectedEntries.length} Item(s) to {freightMode}

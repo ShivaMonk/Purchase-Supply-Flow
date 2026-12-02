@@ -247,8 +247,8 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#1C242B]">Custom Docs & Draft Bills of Lading</h1>
-          <p className="text-sm text-[#5C584F]">
+          <h1 className="text-2xl font-bold text-[#0F172A]">Custom Docs & Draft Bills of Lading</h1>
+          <p className="text-sm text-[#475569]">
             Suppliers and logistics teams can upload all export &amp; customs documents and download auto-generated Draft Excel Bills of Lading once container details are confirmed by both parties.
           </p>
         </div>
@@ -268,10 +268,10 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                 className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3.5 py-2.5 text-xs"
               >
                 <div>
-                  <div className="font-mono-tabular font-semibold text-[#1C242B]">
+                  <div className="font-mono-tabular font-semibold text-[#0F172A]">
                     {s.draft_bl_number || `DRAFT-BL-${s.reference}`} · {s.reference}
                   </div>
-                  <div className="text-[#5C584F]">
+                  <div className="text-[#475569]">
                     {supplierName(s.supplier_id)} · {s.vessel || 'Vessel TBD'} · ETA {s.eta || 'TBD'}
                   </div>
                 </div>
@@ -290,19 +290,19 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
 
       {/* Upload Custom Document Form (Accessible to Suppliers & Staff) */}
       {canUpload && (
-        <form onSubmit={handleUploadSubmit} className="rounded-xl border border-[#D5CEBE] bg-white p-5 space-y-4">
+        <form onSubmit={handleUploadSubmit} className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
           <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
-            <Upload className="h-4 w-4 text-[#1B365D]" />
-            <h2 className="text-base font-semibold text-[#1C242B]">Upload Custom Document</h2>
+            <Upload className="h-4 w-4 text-[#1D5CF0]" />
+            <h2 className="text-base font-semibold text-[#0F172A]">Upload Custom Document</h2>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Linked Shipment / PO *
               <select
                 value={selectedRecordId || linkableRecords[0]?.id || ''}
                 onChange={(e) => setSelectedRecordId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
               >
                 {linkableRecords.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -312,12 +312,12 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               </select>
             </label>
 
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Document Category *
               <select
                 value={docCategory}
                 onChange={(e) => setDocCategory(e.target.value as CustomDocCategory)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
               >
                 {DOC_CATEGORIES.map((c) => (
                   <option key={c} value={c}>
@@ -327,32 +327,32 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               </select>
             </label>
 
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Document Title / Ref
               <input
                 value={docTitle}
                 onChange={(e) => setDocTitle(e.target.value)}
                 placeholder="e.g. COO #CN-99281 / Final B/L"
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs"
               />
             </label>
 
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Select File(s) *
               <input
                 type="file"
                 multiple
                 accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
                 onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-[#EFECE4] file:px-2 file:py-1 file:text-xs file:font-medium"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-[#F1F5F9] file:px-2 file:py-1 file:text-xs file:font-medium"
               />
             </label>
           </div>
 
           {selectedFiles.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-xs text-[#36332C]">
+            <div className="flex flex-wrap gap-2 text-xs text-[#334155]">
               {selectedFiles.map((f) => (
-                <span key={f.name} className="rounded border border-[#D5CEBE] bg-[#FAF8F4] px-2.5 py-1 font-mono-tabular">
+                <span key={f.name} className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-mono-tabular">
                   {f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)
                 </span>
               ))}
@@ -365,7 +365,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             <button
               type="submit"
               disabled={uploading || linkableRecords.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50"
             >
               <Upload className="h-3.5 w-3.5" />
               {uploading ? 'Uploading...' : 'Upload Custom Document(s)'}
@@ -382,13 +382,13 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search by container no., PO number, shipment ref, filename..."
-            className="w-full rounded-lg border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm"
           />
         </div>
         <select
           value={catFilter}
           onChange={(e) => setCatFilter(e.target.value)}
-          className="rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C]"
+          className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
         >
           <option value="ALL">All Document Categories</option>
           {DOC_CATEGORIES.map((c) => (
@@ -400,9 +400,9 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       </div>
 
       {/* Documents Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#D5CEBE] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
         <table className="w-full text-left border-collapse text-[13px]">
-          <thead className="bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+          <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
             <tr>
               <th className="px-4 py-2.5">Category</th>
               <th className="px-4 py-2.5">Title &amp; File</th>
@@ -413,43 +413,43 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               <th className="px-4 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E6E0D4]">
+          <tbody className="divide-y divide-[#F1F5F9]">
             {filteredDocs.map((doc) => {
               const rec = recordById.get(doc.record_id);
               const meta = docLinkMeta.get(doc.id);
               return (
                 <tr key={doc.id} className="hover:bg-slate-50/80">
-                  <td className="px-4 py-2.5 font-medium text-[#1C242B] whitespace-nowrap">
+                  <td className="px-4 py-2.5 font-medium text-[#0F172A] whitespace-nowrap">
                     {doc.doc_category}
                     {doc.auto_generated && (
                       <div className="text-[11px] font-normal text-emerald-700">Auto-generated (Both Confirmed)</div>
                     )}
                   </td>
                   <td className="px-4 py-2.5">
-                    <div className="font-medium text-[#1C242B]">{doc.doc_title}</div>
-                    <div className="font-mono-tabular text-xs text-[#6D675C]">
+                    <div className="font-medium text-[#0F172A]">{doc.doc_title}</div>
+                    <div className="font-mono-tabular text-xs text-[#64748B]">
                       {doc.filename} · {Math.max(1, Math.round(doc.size_bytes / 1024))} KB
                     </div>
                   </td>
                   <td className="px-4 py-2.5 font-mono-tabular text-xs space-y-0.5">
-                    <div className="font-semibold text-[#1C242B]">
+                    <div className="font-semibold text-[#0F172A]">
                       {rec ? `${rec.reference} (${rec.kind})` : doc.record_id}
                     </div>
                     {meta && meta.containerNumbers.length > 0 && (
-                      <div className="text-[11px] text-[#5C584F]">
+                      <div className="text-[11px] text-[#475569]">
                         Container: {meta.containerNumbers.join(', ')}
                       </div>
                     )}
                     {meta && meta.poReferences.length > 0 && (
-                      <div className="text-[11px] text-[#1B365D]">
+                      <div className="text-[11px] text-[#1D5CF0]">
                         PO: {meta.poReferences.join(', ')}
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(doc.supplier_id)}</td>
+                  <td className="px-4 py-2.5 text-[#475569]">{supplierName(doc.supplier_id)}</td>
                   <td className="px-4 py-2.5 text-xs">
-                    <div className="font-medium text-[#292621]">{doc.uploaded_by}</div>
-                    <div className="font-mono-tabular text-[#6D675C]">
+                    <div className="font-medium text-[#0F172A]">{doc.uploaded_by}</div>
+                    <div className="font-mono-tabular text-[#64748B]">
                       {formatDateTimeInTimezone(doc.uploaded_at, viewerTimezone)}
                     </div>
                   </td>
@@ -460,7 +460,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                           ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
                           : doc.review_status === 'Corrections Requested'
                           ? 'bg-red-50 text-red-700 border border-red-200'
-                          : 'bg-[#EFECE4] text-[#36332C] border border-[#D5CEBE]'
+                          : 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
                       }`}
                     >
                       {doc.review_status}
@@ -476,7 +476,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => handleDownloadDoc(doc)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs font-medium text-[#292621] hover:bg-[#FAF8F4]"
+                        className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC]"
                       >
                         <Download className="h-3 w-3" /> Download
                       </button>
@@ -509,7 +509,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             })}
             {filteredDocs.length === 0 && (
               <tr>
-                <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#6D675C]">
+                <td colSpan={7} className="px-4 py-8 text-center text-sm text-[#64748B]">
                   No custom documents uploaded yet. Use the upload form above or confirm a container to auto-generate a Draft Excel B/L.
                 </td>
               </tr>
@@ -519,11 +519,11 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       </div>
 
       {correctionDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B2A41]/55 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#D5CEBE] bg-white p-5 space-y-3 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/55 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3 shadow-xl">
             <div>
-              <h3 className="text-base font-bold text-[#1C242B]">Request Document Correction</h3>
-              <p className="text-xs text-[#5C584F] mt-0.5">
+              <h3 className="text-base font-bold text-[#0F172A]">Request Document Correction</h3>
+              <p className="text-xs text-[#475569] mt-0.5">
                 {correctionDoc.doc_title} (<span className="font-mono-tabular">{correctionDoc.filename}</span>)
               </p>
             </div>
@@ -542,7 +542,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               }}
               className="space-y-3"
             >
-              <label className="block text-xs font-medium text-[#36332C]">
+              <label className="block text-xs font-medium text-[#334155]">
                 What correction is needed? *
                 <textarea
                   rows={3}
@@ -550,7 +550,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                   value={correctionNote}
                   onChange={(e) => setCorrectionNote(e.target.value)}
                   placeholder="e.g. Update HS code on line 2, match carton gross weight with Packing List, or add exporter chop/stamp."
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs"
                 />
               </label>
               {correctionError && <p className="text-xs font-medium text-red-600">{correctionError}</p>}
@@ -561,7 +561,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                     setCorrectionDoc(null);
                     setCorrectionError('');
                   }}
-                  className="rounded-lg border border-[#B8AE9A] px-3.5 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+                  className="rounded-lg border border-[#CBD5E1] px-3.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
                 >
                   Cancel
                 </button>

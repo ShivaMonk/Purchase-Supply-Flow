@@ -228,17 +228,17 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-5">
-        <div className="flex items-center justify-between border-b border-[#D5CEBE] pb-3">
+      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
           <div>
-            <h2 className="text-xl font-bold text-[#1C242B]">
+            <h2 className="text-xl font-bold text-[#0F172A]">
               {rfq ? `RFQ · ${rfq.reference}` : '+ New RFQ'}
             </h2>
-            <p className="text-xs text-[#6D675C]">
+            <p className="text-xs text-[#64748B]">
               Type an Internal or Supplier SKU to auto-detect product specs and previous unit prices.
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]">
+          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -261,23 +261,23 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           className="space-y-4"
         >
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               RFQ Reference *
               <input
                 required
                 disabled={!requestEditable}
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
               />
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Supplier *
               <select
                 disabled={!requestEditable || Boolean(rfq)}
                 value={supplierId}
                 onChange={(e) => setSupplierId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
               >
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -286,33 +286,33 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Currency
               <select
                 disabled={!requestEditable}
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
               >
                 <option value="USD">USD</option>
                 <option value="NZD">NZD</option>
                 <option value="CNY">CNY</option>
               </select>
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Respond By
               <input
                 type="date"
                 disabled={!requestEditable}
                 value={due}
                 onChange={(e) => setDue(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
               />
             </label>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               RFQ Title *
               <input
                 required
@@ -320,17 +320,17 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Q1 Marine Electrical & Hardware Sourcing"
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
               />
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Notes
               <input
                 disabled={!requestEditable && !quoteEditable}
                 value={details}
                 onChange={(e) => setDetails(e.target.value)}
                 placeholder="Incoterms, packaging requirements, or target lead time"
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
               />
             </label>
           </div>
@@ -342,15 +342,15 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           )}
 
           {isStaff && canApprove && rfq && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#D5CEBE] bg-[#FAF8F4] px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs text-[#36332C]">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
+              <div className="flex items-center gap-2 text-xs text-[#334155]">
                 <button
                   type="button"
                   onClick={() => {
                     const allChecked = lines.every((l) => selectedLineIds.has(l.id));
                     setSelectedLineIds(allChecked ? new Set() : new Set(lines.map((l) => l.id)));
                   }}
-                  className="rounded border border-[#B8AE9A] bg-white px-2.5 py-1 font-medium hover:bg-[#EFECE4]"
+                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-medium hover:bg-[#F1F5F9]"
                 >
                   {lines.every((l) => selectedLineIds.has(l.id)) ? 'Deselect All' : 'Select All Lines'}
                 </button>
@@ -363,7 +363,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   value={negotiateNoteInput}
                   onChange={(e) => setNegotiateNoteInput(e.target.value)}
                   placeholder="Optional negotiation / counter-offer note..."
-                  className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs min-w-[210px]"
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs min-w-[210px]"
                 />
                 <button
                   type="button"
@@ -407,7 +407,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               });
 
               return (
-                <div key={line.id} className="rounded-xl border border-[#D5CEBE] bg-white p-4 space-y-3">
+                <div key={line.id} className="rounded-xl border border-[#E2E8F0] bg-white p-4 space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
                     <div className="flex flex-wrap items-center gap-2 text-xs">
                       {isStaff && canApprove && rfq && (
@@ -417,7 +417,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           onChange={() => toggleSelectLine(line.id)}
                         />
                       )}
-                      <span className="font-semibold text-[#1C242B]">Line {idx + 1}</span>
+                      <span className="font-semibold text-[#0F172A]">Line {idx + 1}</span>
                       <span aria-hidden="true">·</span>
                       <span
                         className={
@@ -427,7 +427,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                             ? 'font-semibold text-red-700'
                             : line.approval_status === 'Negotiate'
                             ? 'font-semibold text-amber-700'
-                            : 'font-medium text-[#5C584F]'
+                            : 'font-medium text-[#475569]'
                         }
                       >
                         {line.approval_status}
@@ -443,7 +443,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       {(prevPrice || line.previous_unit_price) && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-[#5C584F]">
+                          <span className="font-mono-tabular text-[#475569]">
                             Prev price: {prevPrice?.currency || currency} {prevPrice?.unit_price || line.previous_unit_price} ({prevPrice?.source_ref || line.previous_price_ref})
                           </span>
                         </>
@@ -489,7 +489,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative">
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Internal SKU *
                       <input
                         required
@@ -501,10 +501,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           updateLine(idx, { internal_sku: e.target.value });
                         }}
                         placeholder="Search SKU (e.g. GW-MAR-1001)"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Supplier SKU
                       <input
                         disabled={!requestEditable}
@@ -515,34 +515,34 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           updateLine(idx, { supplier_sku: e.target.value });
                         }}
                         placeholder="Factory SKU"
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Product Name *
                       <input
                         required
                         disabled={!requestEditable}
                         value={line.description}
                         onChange={(e) => updateLine(idx, { description: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-1.5 text-sm disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm disabled:bg-[#F8FAFC]"
                       />
                     </label>
 
                     {requestEditable && suggestions.length > 0 && (
-                      <div className="md:col-span-3 rounded-lg border border-[#C4D0E2] bg-blue-50/40 divide-y divide-blue-100">
+                      <div className="md:col-span-3 rounded-lg border border-[#BFDBFE] bg-blue-50/40 divide-y divide-blue-100">
                         {suggestions.map((m) => (
                           <button
                             key={m.id}
                             type="button"
                             onClick={() => applyCatalogueMatch(idx, m)}
-                            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#F2F5FA]"
+                            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#EFF6FF]"
                           >
                             <span>
-                              <span className="font-mono-tabular font-semibold text-[#1C242B]">{m.internal_sku}</span>
+                              <span className="font-mono-tabular font-semibold text-[#0F172A]">{m.internal_sku}</span>
                               {m.supplier_sku ? ` · ${m.supplier_sku}` : ''} — {m.name}
                             </span>
-                            <span className="font-mono-tabular font-semibold text-[#1B365D]">
+                            <span className="font-mono-tabular font-semibold text-[#1D5CF0]">
                               Last: {m.default_currency} {m.last_unit_price} ({m.units_per_carton}/ctn)
                             </span>
                           </button>
@@ -552,7 +552,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   </div>
 
                   <div className="grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Quantity *
                       <input
                         type="number"
@@ -562,20 +562,20 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         disabled={!requestEditable}
                         value={line.quantity}
                         onChange={(e) => updateLine(idx, { quantity: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Unit
                       <input
                         required
                         disabled={!requestEditable}
                         value={line.unit}
                         onChange={(e) => updateLine(idx, { unit: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Units/Ctn
                       <input
                         type="number"
@@ -583,10 +583,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         disabled={!requestEditable}
                         value={line.units_per_carton}
                         onChange={(e) => updateLine(idx, { units_per_carton: Number(e.target.value) || 1 })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       CBM/Ctn
                       <input
                         type="number"
@@ -595,11 +595,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         disabled={!requestEditable}
                         value={line.carton_cbm}
                         onChange={(e) => updateLine(idx, { carton_cbm: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
                     {isStaff && (
-                      <label className="block text-xs font-medium text-[#36332C]">
+                      <label className="block text-xs font-medium text-[#334155]">
                         Private Target ({currency})
                         <input
                           type="number"
@@ -608,11 +608,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           disabled={!requestEditable}
                           value={line.target || ''}
                           onChange={(e) => updateLine(idx, { target: e.target.value })}
-                          className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                          className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                         />
                       </label>
                     )}
-                    <label className="block text-xs font-medium text-[#36332C]">
+                    <label className="block text-xs font-medium text-[#334155]">
                       Supplier Quote ({currency})
                       <input
                         type="number"
@@ -621,26 +621,26 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         disabled={!quoteEditable}
                         value={line.price || ''}
                         onChange={(e) => updateLine(idx, { price: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
-                    <div className="text-xs font-mono-tabular text-[#5C584F] pb-1.5">
+                    <div className="text-xs font-mono-tabular text-[#475569] pb-1.5">
                       <div>{metrics.cartons} ctns · {metrics.cbmText} CBM</div>
-                      <div className="font-semibold text-[#1C242B]">
+                      <div className="font-semibold text-[#0F172A]">
                         {moneyText(metrics.lineTotalCents, currency)}
                       </div>
                     </div>
                   </div>
 
                   {/* Product Image (JPEG / PNG) Upload & Preview */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#D5CEBE] bg-slate-50/70 px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-slate-50/70 px-3 py-2">
                     <div className="flex items-center gap-3">
                       {line.product_image?.url ? (
                         <a
                           href={line.product_image.url}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="shrink-0 block rounded-lg border border-[#B8AE9A] bg-white overflow-hidden"
+                          className="shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden"
                           title={`Open ${line.product_image.name}`}
                         >
                           <img
@@ -650,20 +650,20 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           />
                         </a>
                       ) : (
-                        <div className="h-14 w-14 shrink-0 rounded-lg border border-dashed border-[#B8AE9A] bg-white flex items-center justify-center text-slate-400">
+                        <div className="h-14 w-14 shrink-0 rounded-lg border border-dashed border-[#CBD5E1] bg-white flex items-center justify-center text-slate-400">
                           <ImagePlus className="h-5 w-5" />
                         </div>
                       )}
                       <div className="text-xs">
-                        <div className="font-medium text-[#292621]">
+                        <div className="font-medium text-[#0F172A]">
                           New Product Photo (JPEG / PNG)
                         </div>
                         {line.product_image ? (
-                          <div className="text-[#5C584F] font-mono-tabular mt-0.5">
+                          <div className="text-[#475569] font-mono-tabular mt-0.5">
                             {line.product_image.name} · {Math.max(1, Math.round(line.product_image.size_bytes / 1024))} KB
                           </div>
                         ) : (
-                          <div className="text-[#6D675C] mt-0.5">
+                          <div className="text-[#64748B] mt-0.5">
                             {requestEditable
                               ? 'Upload a .jpg, .jpeg, or .png product reference photo.'
                               : 'No product photo attached.'}
@@ -674,8 +674,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
                     {requestEditable && (
                       <div className="flex items-center gap-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#EFECE4]">
-                          <ImagePlus className="h-3.5 w-3.5 text-[#1B365D]" />
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
+                          <ImagePlus className="h-3.5 w-3.5 text-[#1D5CF0]" />
                           <span>{line.product_image ? 'Replace Photo' : 'Upload JPEG / PNG'}</span>
                           <input
                             type="file"
@@ -708,17 +708,17 @@ export const RFQModal: React.FC<RFQModalProps> = ({
             <button
               type="button"
               onClick={addLine}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3.5 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               <Plus className="h-3.5 w-3.5" /> Add Product Line
             </button>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] px-4 py-3 text-xs font-mono-tabular">
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs font-mono-tabular">
             <div className="flex flex-wrap gap-4">
               <span>Qty: {summary.quantitySummary}</span>
               {isStaff && <span>Target Total: {moneyText(summary.targetCents, currency)}</span>}
-              <span className="font-semibold text-[#1C242B]">
+              <span className="font-semibold text-[#0F172A]">
                 Quoted Total: {summary.pricedCount ? moneyText(summary.quoteCents, currency) : '—'} ({summary.pricedCount}/{lines.length} priced)
               </span>
               <span>
@@ -728,7 +728,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
             {(requestEditable || quoteEditable) && (
               <button
                 type="submit"
-                className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
               >
                 {quoteEditable ? 'Submit Supplier Quotation' : 'Save RFQ'}
               </button>

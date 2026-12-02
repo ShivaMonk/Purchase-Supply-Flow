@@ -159,12 +159,12 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     return (
       <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
         {atts.map((att) => (
-          <div key={att.id} className="rounded-lg border border-[#D5CEBE] bg-white p-2 space-y-1.5">
+          <div key={att.id} className="rounded-lg border border-[#E2E8F0] bg-white p-2 space-y-1.5">
             {att.kind === 'image' && (
               <button
                 type="button"
                 onClick={() => setLightboxImage(att)}
-                className="block w-full overflow-hidden rounded border border-slate-100 bg-[#FAF8F4]"
+                className="block w-full overflow-hidden rounded border border-slate-100 bg-[#F8FAFC]"
               >
                 <img src={att.url} alt={att.name} className="h-36 w-full object-cover" />
               </button>
@@ -178,18 +178,18 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               />
             )}
             {att.kind === 'file' && (
-              <div className="flex h-20 items-center justify-center rounded bg-[#FAF8F4] text-xs text-[#6D675C]">
+              <div className="flex h-20 items-center justify-center rounded bg-[#F8FAFC] text-xs text-[#64748B]">
                 {att.name}
               </div>
             )}
-            <div className="flex items-center justify-between gap-2 text-[11px] text-[#5C584F]">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-[#475569]">
               <span className="truncate font-mono-tabular" title={att.name}>
                 {att.name}
               </span>
               <a
                 href={att.url}
                 download={att.name}
-                className="inline-flex items-center gap-1 text-[#1B365D] hover:underline shrink-0"
+                className="inline-flex items-center gap-1 text-[#1D5CF0] hover:underline shrink-0"
               >
                 <Download className="h-3 w-3" /> Save
               </a>
@@ -204,8 +204,8 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#1C242B]">Claims &amp; Support Tickets</h1>
-          <p className="text-sm text-[#5C584F]">
+          <h1 className="text-2xl font-bold text-[#0F172A]">Claims &amp; Support Tickets</h1>
+          <p className="text-sm text-[#475569]">
             Raise claim tickets for damaged cargo, short shipments, or defects with threaded messages and image/video evidence.
           </p>
         </div>
@@ -220,7 +220,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               setDetails('');
               setShowCreateModal(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
           >
             <Plus className="h-3.5 w-3.5" /> Raise Claim Ticket
           </button>
@@ -228,12 +228,12 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex rounded-xl border border-[#D5CEBE] bg-white p-1">
+        <div className="inline-flex rounded-xl border border-[#E2E8F0] bg-white p-1">
           <button
             type="button"
             onClick={() => setClaimTab('active')}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              claimTab === 'active' ? 'bg-[#1B365D] text-white' : 'text-[#36332C] hover:bg-[#FAF8F4]'
+              claimTab === 'active' ? 'bg-[#1D5CF0] text-white' : 'text-[#334155] hover:bg-[#F8FAFC]'
             }`}
           >
             <AlertCircle className="h-3.5 w-3.5" />
@@ -243,7 +243,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             type="button"
             onClick={() => setClaimTab('past')}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              claimTab === 'past' ? 'bg-slate-800 text-white' : 'text-[#36332C] hover:bg-[#FAF8F4]'
+              claimTab === 'past' ? 'bg-slate-800 text-white' : 'text-[#334155] hover:bg-[#F8FAFC]'
             }`}
           >
             <Archive className="h-3.5 w-3.5" />
@@ -257,14 +257,14 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search claim ref, title, category, supplier..."
-            className="w-full rounded-lg border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
+            className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm"
           />
         </div>
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-[#D5CEBE] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
         <table className="w-full text-left border-collapse text-[13px]">
-          <thead className="bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+          <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
             <tr>
               <th className="px-4 py-2.5">Ticket Ref</th>
               <th className="px-4 py-2.5">Title &amp; Category</th>
@@ -276,7 +276,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               <th className="px-4 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E6E0D4]">
+          <tbody className="divide-y divide-[#F1F5F9]">
             {displayedClaims.map((c) => {
               const msgs = messages.filter((m) => m.record_id === c.id);
               const mediaCount =
@@ -286,16 +286,16 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <tr key={c.id} className="hover:bg-slate-50/80">
                   <td className="px-4 py-2.5 font-mono-tabular font-semibold whitespace-nowrap">{c.reference}</td>
                   <td className="px-4 py-2.5">
-                    <div className="font-medium text-[#1C242B]">{c.title}</div>
-                    <div className="text-xs text-[#6D675C]">{c.claim_category || 'General Claim'}</div>
+                    <div className="font-medium text-[#0F172A]">{c.title}</div>
+                    <div className="text-xs text-[#64748B]">{c.claim_category || 'General Claim'}</div>
                   </td>
-                  <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(c.supplier_id)}</td>
+                  <td className="px-4 py-2.5 text-[#475569]">{supplierName(c.supplier_id)}</td>
                   <td className="px-4 py-2.5">
                     <span
                       className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${
                         c.priority === 'Critical' || c.priority === 'High'
                           ? 'bg-red-50 text-red-700 border border-red-200'
-                          : 'bg-[#EFECE4] text-[#36332C] border border-[#D5CEBE]'
+                          : 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
                       }`}
                     >
                       {c.priority || 'Medium'}
@@ -304,15 +304,15 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   <td className="px-4 py-2.5 text-right font-mono-tabular">
                     {c.currency} {Number(c.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono-tabular text-xs text-[#5C584F]">
+                  <td className="px-4 py-2.5 text-right font-mono-tabular text-xs text-[#475569]">
                     {msgs.length} msg · {mediaCount} file(s)
                   </td>
                   <td className="px-4 py-2.5 font-medium">
                     <span
                       className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${
                         isPastStatus(c.status)
-                          ? 'bg-[#EFECE4] text-[#36332C] border border-[#D5CEBE]'
-                          : 'bg-[#F2F5FA] text-[#1B365D] border border-[#C4D0E2]'
+                          ? 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
+                          : 'bg-[#EFF6FF] text-[#1D5CF0] border border-[#BFDBFE]'
                       }`}
                     >
                       {c.status}
@@ -327,7 +327,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                           setReplyText('');
                           setReplyAttachments([]);
                         }}
-                        className="rounded-lg border border-[#B8AE9A] bg-white px-3 py-1 text-xs font-medium hover:bg-[#FAF8F4]"
+                        className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1 text-xs font-medium hover:bg-[#F8FAFC]"
                       >
                         Open Ticket
                       </button>
@@ -350,7 +350,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             })}
             {displayedClaims.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#6D675C]">
+                <td colSpan={8} className="px-4 py-8 text-center text-sm text-[#64748B]">
                   {claimTab === 'active'
                     ? 'No pending open claims. Click "+ Raise Claim Ticket" to submit a new claim, or view Closed Cases.'
                     : 'No closed cases yet. Closed or resolved claim tickets automatically move here.'}
@@ -364,16 +364,16 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
       {/* Raise Claim Ticket Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#D5CEBE] pb-3">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div className="flex items-center gap-2">
-                <AlertCircle className="h-5 w-5 text-[#1B365D]" />
-                <h2 className="text-lg font-bold text-[#1C242B]">Raise Claim Ticket</h2>
+                <AlertCircle className="h-5 w-5 text-[#1D5CF0]" />
+                <h2 className="text-lg font-bold text-[#0F172A]">Raise Claim Ticket</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]"
+                className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -399,22 +399,22 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               className="space-y-3.5"
             >
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Ticket Reference *
                   <input
                     required
                     value={reference}
                     onChange={(e) => setReference(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Supplier *
                   <select
                     disabled={Boolean(lockedSupplierId)}
                     value={lockedSupplierId || supplierId}
                     onChange={(e) => setSupplierId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-sm disabled:bg-[#FAF8F4]"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
                   >
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -425,24 +425,24 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 </label>
               </div>
 
-              <label className="block text-xs font-medium text-[#36332C]">
+              <label className="block text-xs font-medium text-[#334155]">
                 Ticket Title *
                 <input
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
                   placeholder="e.g. Water damage on 12 cartons in MSKU4829104"
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                 />
               </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Category
                   <select
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   >
                     {CLAIM_CATEGORIES.map((cat) => (
                       <option key={cat} value={cat}>
@@ -451,12 +451,12 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     ))}
                   </select>
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Priority
                   <select
                     value={priority}
                     onChange={(e) => setPriority(e.target.value as 'Low' | 'Medium' | 'High' | 'Critical')}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                   >
                     {['Low', 'Medium', 'High', 'Critical'].map((p) => (
                       <option key={p} value={p}>
@@ -465,12 +465,12 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     ))}
                   </select>
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Linked PO / Shipment
                   <select
                     value={linkedRecordId}
                     onChange={(e) => setLinkedRecordId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
                   >
                     <option value="">Optional...</option>
                     {ordersAndShipments
@@ -485,19 +485,19 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Currency
                   <select
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
                   >
                     <option value="USD">USD</option>
                     <option value="NZD">NZD</option>
                     <option value="CNY">CNY</option>
                   </select>
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Claimed Amount
                   <input
                     type="number"
@@ -505,12 +505,12 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     step="0.01"
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
               </div>
 
-              <label className="block text-xs font-medium text-[#36332C]">
+              <label className="block text-xs font-medium text-[#334155]">
                 Issue Description *
                 <textarea
                   required
@@ -518,15 +518,15 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   value={details}
                   onChange={(e) => setDetails(e.target.value)}
                   placeholder="Describe affected SKUs, carton numbers, and requested credit or replacement..."
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                 />
               </label>
 
-              <div className="rounded-lg border border-dashed border-[#B8AE9A] bg-[#FAF8F4] p-3 space-y-2">
-                <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#36332C]">
+              <div className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 space-y-2">
+                <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#334155]">
                   <span className="inline-flex items-center gap-1.5">
-                    <FileImage className="h-4 w-4 text-[#1B365D]" />
-                    <Film className="h-4 w-4 text-[#1B365D]" />
+                    <FileImage className="h-4 w-4 text-[#1D5CF0]" />
+                    <Film className="h-4 w-4 text-[#1D5CF0]" />
                     Attach Image &amp; Video Evidence (JPG, PNG, WEBP, MP4, MOV, WEBM)
                   </span>
                   <input
@@ -544,13 +544,13 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowCreateModal(false)}
-                  className="rounded-lg border border-[#B8AE9A] px-4 py-2 text-xs font-medium"
+                  className="rounded-lg border border-[#CBD5E1] px-4 py-2 text-xs font-medium"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
                 >
                   Submit Claim Ticket
                 </button>
@@ -563,19 +563,19 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
       {/* Ticket Detail & Threaded Messages with Image/Video Attachments */}
       {activeClaim && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#D5CEBE] pb-4">
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
               <div>
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#6D675C]">
-                  <span className="font-mono-tabular font-bold text-[#1C242B]">{activeClaim.reference}</span>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
+                  <span className="font-mono-tabular font-bold text-[#0F172A]">{activeClaim.reference}</span>
                   <span>·</span>
                   <span>{supplierName(activeClaim.supplier_id)}</span>
                   <span>·</span>
                   <span>{activeClaim.claim_category || 'Claim Ticket'}</span>
                   <span>·</span>
-                  <span className="font-semibold text-[#292621]">{activeClaim.priority || 'Medium'} Priority</span>
+                  <span className="font-semibold text-[#0F172A]">{activeClaim.priority || 'Medium'} Priority</span>
                 </div>
-                <h2 className="mt-1 text-xl font-bold text-[#1C242B]">{activeClaim.title}</h2>
+                <h2 className="mt-1 text-xl font-bold text-[#0F172A]">{activeClaim.title}</h2>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -599,7 +599,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       onUpdateClaimStatus(activeClaim.id, 'Open');
                       setClaimTab('active');
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-xs font-semibold text-[#36332C] hover:bg-[#FAF8F4]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC]"
                   >
                     <RotateCcw className="h-3.5 w-3.5" /> Reopen Claim
                   </button>
@@ -613,7 +613,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       setClaimTab('past');
                     }
                   }}
-                  className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#292621]"
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
                 >
                   {(isStaff
                     ? ['Open', 'Reviewing', 'Supplier Responded', 'Resolved', 'Closed']
@@ -629,7 +629,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveClaimId(null)}
-                  className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]"
+                  className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]"
                 >
                   <X className="h-4 w-4" />
                 </button>
@@ -637,48 +637,48 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             </div>
 
             {isPastStatus(activeClaim.status) && (
-              <div className="flex items-center gap-2 rounded-lg border border-[#D5CEBE] bg-[#EFECE4] px-3.5 py-2 text-xs font-medium text-[#36332C]">
-                <Archive className="h-4 w-4 text-[#5C584F]" />
+              <div className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] px-3.5 py-2 text-xs font-medium text-[#334155]">
+                <Archive className="h-4 w-4 text-[#475569]" />
                 This claim case is {activeClaim.status} and archived under Closed Cases.
               </div>
             )}
 
-            <div className="rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-4 space-y-2 text-sm">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6D675C]">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
                 <span>
                   Claim Amount:{' '}
-                  <strong className="font-mono-tabular text-[#1C242B]">
+                  <strong className="font-mono-tabular text-[#0F172A]">
                     {activeClaim.currency} {Number(activeClaim.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </strong>
                 </span>
                 <span className="font-mono-tabular">Opened {formatDateTimeInTimezone(activeClaim.created_at, viewerTimezone)}</span>
               </div>
-              <p className="text-[#292621]">{activeClaim.details || 'No additional description.'}</p>
+              <p className="text-[#0F172A]">{activeClaim.details || 'No additional description.'}</p>
               {renderAttachmentBlock(activeClaim.claim_attachments)}
             </div>
 
             {/* Ticket Messages Thread */}
             <div className="space-y-3">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#1C242B]">
-                <MessageSquare className="h-4 w-4 text-[#1B365D]" />
+              <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
+                <MessageSquare className="h-4 w-4 text-[#1D5CF0]" />
                 Ticket Discussion &amp; Media Attachments ({claimMessages.length})
               </div>
 
-              <div className="space-y-3 max-h-80 overflow-y-auto rounded-xl border border-[#D5CEBE] bg-slate-50/70 p-3">
+              <div className="space-y-3 max-h-80 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3">
                 {claimMessages.map((m) => (
-                  <div key={m.id} className="rounded-lg border border-[#D5CEBE] bg-white p-3 text-xs space-y-1.5">
+                  <div key={m.id} className="rounded-lg border border-[#E2E8F0] bg-white p-3 text-xs space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-[#1C242B]">{m.author_name}</span>
-                      <span className="font-mono-tabular text-[11px] text-[#6D675C]">
+                      <span className="font-semibold text-[#0F172A]">{m.author_name}</span>
+                      <span className="font-mono-tabular text-[11px] text-[#64748B]">
                         {formatDateTimeInTimezone(m.created_at, viewerTimezone)}
                       </span>
                     </div>
-                    {m.body && <p className="text-sm text-[#292621]">{m.body}</p>}
+                    {m.body && <p className="text-sm text-[#0F172A]">{m.body}</p>}
                     {renderAttachmentBlock(m.attachments)}
                   </div>
                 ))}
                 {claimMessages.length === 0 && (
-                  <p className="text-xs text-[#6D675C] py-4 text-center">
+                  <p className="text-xs text-[#64748B] py-4 text-center">
                     No messages on this ticket yet. Send a message or attach photos/videos below.
                   </p>
                 )}
@@ -697,19 +697,19 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     setReplyText('');
                     setReplyAttachments([]);
                   }}
-                  className="rounded-xl border border-[#D5CEBE] bg-white p-3.5 space-y-3"
+                  className="rounded-xl border border-[#E2E8F0] bg-white p-3.5 space-y-3"
                 >
                   <textarea
                     rows={2}
                     value={replyText}
                     onChange={(e) => setReplyText(e.target.value)}
                     placeholder="Write a reply on this claim ticket..."
-                    className="w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                   />
                   {renderAttachmentBlock(replyAttachments)}
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#EFECE4]">
-                      <Paperclip className="h-3.5 w-3.5 text-[#1B365D]" />
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
+                      <Paperclip className="h-3.5 w-3.5 text-[#1D5CF0]" />
                       Attach Image / Video
                       <input
                         type="file"
@@ -721,7 +721,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     </label>
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
                     >
                       <Send className="h-3.5 w-3.5" /> Post Reply
                     </button>

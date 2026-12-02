@@ -72,15 +72,15 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-[#D5CEBE] pb-3">
+      <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
           <div>
-            <h2 className="text-xl font-bold text-[#1C242B]">Consolidate Approved RFQs into One Purchase Order</h2>
-            <p className="text-xs text-[#6D675C]">
+            <h2 className="text-xl font-bold text-[#0F172A]">Consolidate Approved RFQs into One Purchase Order</h2>
+            <p className="text-xs text-[#64748B]">
               Combine approved product lines from multiple RFQs for the same supplier into a single PO (supports 100+ lines).
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]">
+          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]">
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -115,12 +115,12 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
           className="space-y-4"
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Supplier
               <select
                 value={supplierId}
                 onChange={(e) => handleSupplierChange(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               >
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -129,21 +129,21 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                 ))}
               </select>
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               New PO Reference *
               <input
                 required
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
               />
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Currency
               <select
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               >
                 <option value="USD">USD</option>
                 <option value="NZD">NZD</option>
@@ -153,43 +153,43 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <label className="md:col-span-2 block text-xs font-medium text-[#36332C]">
+            <label className="md:col-span-2 block text-xs font-medium text-[#334155]">
               PO Title *
               <input
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               />
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               Incoterms
               <input
                 value={incoterms}
                 onChange={(e) => setIncoterms(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               />
             </label>
-            <label className="block text-xs font-medium text-[#36332C]">
+            <label className="block text-xs font-medium text-[#334155]">
               POL / POD
               <div className="mt-1 flex gap-1.5">
                 <input
                   value={pol}
                   onChange={(e) => setPol(e.target.value)}
-                  className="w-1/2 rounded-lg border border-[#B8AE9A] px-2 py-2 text-xs"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] px-2 py-2 text-xs"
                 />
                 <input
                   value={pod}
                   onChange={(e) => setPod(e.target.value)}
-                  className="w-1/2 rounded-lg border border-[#B8AE9A] px-2 py-2 text-xs"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] px-2 py-2 text-xs"
                 />
               </div>
             </label>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[#D5CEBE]">
+          <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-[#FAF8F4] text-[#5C584F] border-b border-[#D5CEBE]">
+              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
                   <th className="px-3 py-2.5 w-10">Pick</th>
                   <th className="px-3 py-2.5">Source RFQ</th>
@@ -201,13 +201,13 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                   <th className="px-3 py-2.5 text-right">Line Total</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E6E0D4]">
+              <tbody className="divide-y divide-[#F1F5F9]">
                 {candidateLines.map(({ rfq, line }) => {
                   const qty = qtyOverrides[line.id] ?? line.approved_qty ?? line.quantity;
                   const price = line.price || line.target || '0';
                   const lineCents = roundedCents(qty, price);
                   return (
-                    <tr key={line.id} className="hover:bg-[#FAF8F4]">
+                    <tr key={line.id} className="hover:bg-[#F8FAFC]">
                       <td className="px-3 py-2">
                         <input
                           type="checkbox"
@@ -220,9 +220,9 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                           }}
                         />
                       </td>
-                      <td className="px-3 py-2 font-mono-tabular font-medium text-[#292621]">{rfq.reference}</td>
+                      <td className="px-3 py-2 font-mono-tabular font-medium text-[#0F172A]">{rfq.reference}</td>
                       <td className="px-3 py-2 font-mono-tabular font-semibold">{line.internal_sku}</td>
-                      <td className="px-3 py-2 font-mono-tabular text-[#5C584F]">{line.supplier_sku || '—'}</td>
+                      <td className="px-3 py-2 font-mono-tabular text-[#475569]">{line.supplier_sku || '—'}</td>
                       <td className="px-3 py-2">{line.description}</td>
                       <td className="px-3 py-2 text-right">
                         <input
@@ -231,7 +231,7 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                           step="any"
                           value={qty}
                           onChange={(e) => setQtyOverrides({ ...qtyOverrides, [line.id]: e.target.value })}
-                          className="w-24 rounded border border-[#B8AE9A] px-2 py-1 text-right font-mono-tabular"
+                          className="w-24 rounded border border-[#CBD5E1] px-2 py-1 text-right font-mono-tabular"
                         />
                       </td>
                       <td className="px-3 py-2 text-right font-mono-tabular">
@@ -245,7 +245,7 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                 })}
                 {candidateLines.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-[#6D675C]">
+                    <td colSpan={8} className="px-4 py-8 text-center text-[#64748B]">
                       No approved, unconsolidated RFQ lines available for this supplier. Approve lines inside an RFQ first.
                     </td>
                   </tr>
@@ -254,14 +254,14 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
             </table>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] px-4 py-3">
-            <span className="text-xs font-mono-tabular font-semibold text-[#292621]">
+          <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+            <span className="text-xs font-mono-tabular font-semibold text-[#0F172A]">
               Selected: {selectedItems.length} line(s) across {new Set(selectedItems.map((i) => i.rfq.id)).size} RFQ(s) · Total: {moneyText(totalCents, currency)}
             </span>
             <button
               type="submit"
               disabled={selectedItems.length === 0}
-              className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744] disabled:opacity-45"
+              className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45"
             >
               Create Consolidated PO ({selectedItems.length} lines)
             </button>

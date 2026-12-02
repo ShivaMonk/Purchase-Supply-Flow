@@ -144,47 +144,47 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="border-b border-[#D5CEBE] pb-4">
-        <h1 className="text-[26px] font-bold text-[#1C242B]">Team, Google Access Approvals &amp; Seat Limits</h1>
-        <p className="mt-0.5 text-sm text-[#5C584F]">
+      <div className="border-b border-[#E2E8F0] pb-4">
+        <h1 className="text-[26px] font-bold text-[#0F172A]">Team, Google Access Approvals &amp; Seat Limits</h1>
+        <p className="mt-0.5 text-sm text-[#475569]">
           Users sign in with Google and submit an access request. Importer Administration assigns every role and supplier ID (max 5 importer seats and 5 supplier seats); users cannot assign themselves a role or supplier ID.
         </p>
       </div>
 
       {/* Seat Quota Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
+        <div className="rounded-[4px] border border-[#E2E8F0] bg-white p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1C242B]">
-              <Users className="h-4 w-4 text-[#1B365D]" />
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
+              <Users className="h-4 w-4 text-[#1D5CF0]" />
               Importer Side Users (Global Waves)
             </span>
             <span
               className={`rounded-[3px] px-2.5 py-0.5 text-xs font-bold font-mono-tabular ${
                 seatUsage.importerRemaining === 0
                   ? 'bg-red-50 text-red-700 border border-red-200'
-                  : 'bg-[#F2F5FA] text-[#1B365D] border border-[#C4D0E2]'
+                  : 'bg-[#EFF6FF] text-[#1D5CF0] border border-[#BFDBFE]'
               }`}
             >
               {seatUsage.importerCount} / {seatUsage.importerMax} Approved
             </span>
           </div>
-          <div className="h-2 w-full rounded-full bg-[#EFECE4] overflow-hidden">
+          <div className="h-2 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
             <div
               className={`h-full transition-all ${
-                seatUsage.importerRemaining === 0 ? 'bg-red-500' : 'bg-[#1B365D]'
+                seatUsage.importerRemaining === 0 ? 'bg-red-500' : 'bg-[#1D5CF0]'
               }`}
               style={{ width: `${Math.min(100, (seatUsage.importerCount / seatUsage.importerMax) * 100)}%` }}
             />
           </div>
-          <div className="text-xs text-[#6D675C]">
+          <div className="text-xs text-[#64748B]">
             {seatUsage.importerRemaining} importer slot{seatUsage.importerRemaining === 1 ? '' : 's'} remaining (hard cap: 5 users)
           </div>
         </div>
 
-        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
+        <div className="rounded-[4px] border border-[#E2E8F0] bg-white p-4 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#1C242B]">
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-[#0F172A]">
               <Users className="h-4 w-4 text-emerald-700" />
               Exporter / Supplier Side Users
             </span>
@@ -198,7 +198,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
               {seatUsage.supplierCount} / {seatUsage.supplierMax} Approved
             </span>
           </div>
-          <div className="h-2 w-full rounded-full bg-[#EFECE4] overflow-hidden">
+          <div className="h-2 w-full rounded-full bg-[#F1F5F9] overflow-hidden">
             <div
               className={`h-full transition-all ${
                 seatUsage.supplierRemaining === 0 ? 'bg-red-500' : 'bg-emerald-600'
@@ -206,30 +206,30 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
               style={{ width: `${Math.min(100, (seatUsage.supplierCount / seatUsage.supplierMax) * 100)}%` }}
             />
           </div>
-          <div className="text-xs text-[#6D675C]">
+          <div className="text-xs text-[#64748B]">
             {seatUsage.supplierRemaining} exporter / supplier slot{seatUsage.supplierRemaining === 1 ? '' : 's'} remaining (hard cap: 5 users)
           </div>
         </div>
       </div>
 
       {/* Importer Administration Google Access Request Approval Queue */}
-      <div className="rounded-[4px] border border-[#D4B475] bg-[#FDF9F0] p-5 space-y-3">
+      <div className="rounded-[4px] border border-[#FDE68A] bg-[#FFFBEB] p-5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-[#8C6D2E]" />
-            <h2 className="text-base font-semibold text-[#1C242B]">
+            <ShieldCheck className="h-4 w-4 text-[#B45309]" />
+            <h2 className="text-base font-semibold text-[#0F172A]">
               Pending Google Account Access Requests ({pendingRequests.length})
             </h2>
           </div>
-          <span className="text-xs font-medium text-[#7C5B1A]">
+          <span className="text-xs font-medium text-[#B45309]">
             Assign role &amp; supplier scope below before granting portal access
           </span>
         </div>
 
-        {approvalError && <p className="text-xs font-medium text-[#991B1B]">{approvalError}</p>}
+        {approvalError && <p className="text-xs font-medium text-[#B91C1C]">{approvalError}</p>}
 
         {pendingRequests.length === 0 ? (
-          <p className="text-xs text-[#5C584F]">
+          <p className="text-xs text-[#475569]">
             No pending Google sign-in access requests. New users appear here automatically after signing in with Google and submitting their access request.
           </p>
         ) : (
@@ -240,18 +240,18 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
               return (
                 <div
                   key={req.uid}
-                  className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-3 text-xs"
+                  className="rounded-[4px] border border-[#E2E8F0] bg-white p-4 space-y-3 text-xs"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EFECE4] pb-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] pb-2.5">
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold text-[#1C242B]">{req.name}</span>
-                        <span className="font-mono-tabular text-[#5C584F]">{req.email}</span>
-                        <span className="inline-flex items-center gap-1 rounded-[3px] border border-[#D4B475] bg-[#FDF9F0] px-2 py-0.5 font-medium text-[#7C5B1A]">
+                        <span className="text-sm font-semibold text-[#0F172A]">{req.name}</span>
+                        <span className="font-mono-tabular text-[#475569]">{req.email}</span>
+                        <span className="inline-flex items-center gap-1 rounded-[3px] border border-[#FDE68A] bg-[#FFFBEB] px-2 py-0.5 font-medium text-[#B45309]">
                           <Clock className="h-3 w-3" /> Pending Admin Approval
                         </span>
                       </div>
-                      <div className="text-[#5C584F]">
+                      <div className="text-[#475569]">
                         Requested Side: <strong>{req.requested_side === 'supplier' ? 'Exporter / Supplier' : 'Importer'}</strong>
                         {req.company_note ? ` · Company Note: "${req.company_note}"` : ''} · Country: <strong>{req.country}</strong>
                       </div>
@@ -261,7 +261,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                   {canApproveLoginEmails ? (
                     <div className="space-y-3">
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                        <label className="block text-xs font-semibold text-[#36332C]">
+                        <label className="block text-xs font-semibold text-[#334155]">
                           Assigned Account Role *
                           <select
                             value={d.role}
@@ -279,7 +279,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                                 supplier_id: nextRole === 'supplier' ? d.supplier_id || suppliers[0]?.id || '' : '',
                               });
                             }}
-                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                            className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                           >
                             <option value="employee">Employee (Importer Staff)</option>
                             <option value="importer">Importer Administrator</option>
@@ -287,7 +287,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                           </select>
                         </label>
 
-                        <label className="block text-xs font-semibold text-[#36332C]">
+                        <label className="block text-xs font-semibold text-[#334155]">
                           Assigned Team Function *
                           <select
                             value={d.team_role}
@@ -298,7 +298,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                                 role: d.role === 'supplier' ? 'supplier' : tr === 'admin' ? 'importer' : 'employee',
                               });
                             }}
-                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                            className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                           >
                             {d.role === 'supplier' ? (
                               <>
@@ -316,7 +316,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                         </label>
 
                         {d.role === 'supplier' ? (
-                          <label className="block text-xs font-semibold text-[#36332C]">
+                          <label className="block text-xs font-semibold text-[#334155]">
                             Assigned Supplier Company *
                             <select
                               value={d.supplier_id}
@@ -327,7 +327,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                                   country: supC || d.country,
                                 });
                               }}
-                              className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                              className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                             >
                               <option value="">— Select Supplier —</option>
                               {suppliers.map((s) => (
@@ -338,12 +338,12 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                             </select>
                           </label>
                         ) : (
-                          <label className="block text-xs font-semibold text-[#36332C]">
+                          <label className="block text-xs font-semibold text-[#334155]">
                             Country &amp; Timezone
                             <select
                               value={d.country}
                               onChange={(e) => setDraftField(req, { country: e.target.value })}
-                              className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                              className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                             >
                               {COUNTRY_LOCATIONS.map((loc) => (
                                 <option key={loc.country} value={loc.country}>
@@ -354,13 +354,13 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                           </label>
                         )}
 
-                        <label className="block text-xs font-semibold text-[#36332C]">
+                        <label className="block text-xs font-semibold text-[#334155]">
                           Decline Note (Optional)
                           <input
                             value={d.review_note}
                             onChange={(e) => setDraftField(req, { review_note: e.target.value })}
                             placeholder="Reason if declining..."
-                            className="mt-1 w-full rounded-[3px] border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                            className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                           />
                         </label>
                       </div>
@@ -385,7 +385,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <span className="text-xs italic text-[#6D675C]">Importer Administration approval required</span>
+                    <span className="text-xs italic text-[#64748B]">Importer Administration approval required</span>
                   )}
                 </div>
               );
@@ -396,7 +396,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
       {/* Approved Users Directory */}
       <div className="space-y-3">
-        <h2 className="text-base font-semibold text-[#1C242B]">
+        <h2 className="text-base font-semibold text-[#0F172A]">
           Approved Firebase User Profiles ({directoryUsers.length})
         </h2>
         {directoryUsers.map((member) => {
@@ -409,17 +409,17 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
           const isRejected = member.approval_status === 'rejected';
 
           return (
-            <div key={member.id} className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2.5">
+            <div key={member.id} className="rounded-[4px] border border-[#E2E8F0] bg-white p-4 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-[#1C242B]">{member.name}</span>
-                    <span className="text-xs font-mono-tabular text-[#5C584F]">{member.email}</span>
+                    <span className="font-semibold text-[#0F172A]">{member.name}</span>
+                    <span className="text-xs font-mono-tabular text-[#475569]">{member.email}</span>
                     <span
                       className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium border ${
                         member.role === 'supplier'
                           ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                          : 'bg-[#F2F5FA] text-[#1B365D] border-[#C4D0E2]'
+                          : 'bg-[#EFF6FF] text-[#1D5CF0] border-[#BFDBFE]'
                       }`}
                     >
                       {member.role === 'supplier' ? 'Supplier' : member.role === 'importer' ? 'Importer Admin' : 'Employee'} ·{' '}
@@ -429,7 +429,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                       className={`inline-flex items-center gap-1 rounded-[3px] px-2 py-0.5 text-[11px] font-medium border ${
                         isRejected
                           ? 'bg-red-50 text-red-700 border-red-200'
-                          : 'bg-[#FAF8F4] text-[#36332C] border-[#D5CEBE]'
+                          : 'bg-[#F8FAFC] text-[#334155] border-[#E2E8F0]'
                       }`}
                     >
                       {isRejected ? (
@@ -442,15 +442,15 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                         </>
                       )}
                     </span>
-                    <span className="inline-flex items-center rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5 text-[11px] text-[#36332C]">
+                    <span className="inline-flex items-center rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] text-[#334155]">
                       {resolveUserLocation(member, suppliers).country} · {resolveUserLocation(member, suppliers).timingName}
                     </span>
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-[#5C584F]">
-                    <Shield className="h-3.5 w-3.5 text-[#1B365D]" />
+                  <div className="flex items-center gap-1.5 text-xs font-mono-tabular text-[#475569]">
+                    <Shield className="h-3.5 w-3.5 text-[#1D5CF0]" />
                     {isPrimaryAdmin ? (
                       <span>{ROLE_NAMES[member.team_role]}</span>
                     ) : (
@@ -465,7 +465,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                               supplier_id: member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null,
                             });
                           }}
-                          className="rounded-[3px] border border-[#B8AE9A] bg-white px-2 py-1 text-xs"
+                          className="rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
                         >
                           {member.role === 'supplier' ? (
                             <>
@@ -491,7 +491,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                                 supplier_id: e.target.value,
                               });
                             }}
-                            className="rounded-[3px] border border-[#B8AE9A] bg-white px-2 py-1 text-xs"
+                            className="rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
                           >
                             {suppliers.map((s) => (
                               <option key={s.id} value={s.id}>
@@ -515,11 +515,11 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                 </div>
               </div>
 
-              <div className="flex flex-wrap gap-1.5 text-[11px] text-[#5C584F]">
+              <div className="flex flex-wrap gap-1.5 text-[11px] text-[#475569]">
                 {resolvePermissions(member).map((cap) => (
                   <span
                     key={cap}
-                    className="inline-flex items-center gap-1 rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-2 py-0.5"
+                    className="inline-flex items-center gap-1 rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5"
                   >
                     <CheckCircle2 className="h-3 w-3 text-emerald-600" /> {PERMISSION_LABELS[cap]}
                   </span>
@@ -532,19 +532,19 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
       {/* Recently Declined Requests */}
       {reviewedRequests.length > 0 && (
-        <div className="rounded-[4px] border border-[#D5CEBE] bg-white p-4 space-y-2">
-          <h3 className="text-xs font-bold uppercase tracking-wider text-[#5C584F]">
+        <div className="rounded-[4px] border border-[#E2E8F0] bg-white p-4 space-y-2">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-[#475569]">
             Declined Access Requests ({reviewedRequests.length})
           </h3>
-          <div className="divide-y divide-[#EFECE4] text-xs">
+          <div className="divide-y divide-[#F1F5F9] text-xs">
             {reviewedRequests.map((req) => (
               <div key={req.uid} className="py-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <span className="font-semibold text-[#1C242B]">{req.name}</span>{' '}
-                  <span className="font-mono-tabular text-[#5C584F]">({req.email})</span>
-                  {req.review_note && <span className="ml-2 text-[#991B1B]">— {req.review_note}</span>}
+                  <span className="font-semibold text-[#0F172A]">{req.name}</span>{' '}
+                  <span className="font-mono-tabular text-[#475569]">({req.email})</span>
+                  {req.review_note && <span className="ml-2 text-[#B91C1C]">— {req.review_note}</span>}
                 </div>
-                <span className="text-[11px] text-[#6D675C]">Reviewed by {req.reviewed_by || 'Admin'}</span>
+                <span className="text-[11px] text-[#64748B]">Reviewed by {req.reviewed_by || 'Admin'}</span>
               </div>
             ))}
           </div>

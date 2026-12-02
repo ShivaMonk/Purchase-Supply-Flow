@@ -2,39 +2,38 @@
 
 @layer base {
   :root {
-    --bg-canvas: #f4f1ea;
+    --bg-shell-dark: #0d1b36;
+    --bg-shell-hover: #172b52;
+    --bg-canvas: #eef3fa;
     --bg-surface: #ffffff;
-    --bg-surface-subtle: #f9f7f2;
-    --bg-table-head: #ece7dc;
-    --bg-sidebar: #1b2a41;
-    --bg-sidebar-active: #273c5a;
-    --border-hairline: #d5cebe;
-    --border-strong: #b8ae9a;
-    --text-ink: #1c242b;
-    --text-muted: #5c584f;
-    --accent-primary: #1b365d;
-    --accent-primary-hover: #132744;
-    --accent-brass: #b08d47;
+    --bg-surface-subtle: #f8fafc;
+    --bg-table-head: #f8fafc;
+    --border-hairline: #e2e8f0;
+    --border-strong: #cbd5e1;
+    --text-ink: #0f172a;
+    --text-muted: #64748b;
+    --accent-primary: #1d5cf0;
+    --accent-primary-hover: #174cd0;
+    --accent-soft: #eff6ff;
   }
 
   body {
-    background-color: var(--bg-canvas);
+    background-color: var(--bg-shell-dark);
     color: var(--text-ink);
-    font-family: 'Segoe UI', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
+    font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     line-height: 1.5;
   }
 
   h1, h2, h3, h4 {
-    font-family: 'Georgia', 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', 'Songti SC', 'SimSun', 'Noto Serif SC', serif;
-    letter-spacing: -0.01em;
+    font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
+    letter-spacing: -0.02em;
     color: var(--text-ink);
   }
 
-  /* Classic crisp form controls & focus rings */
   input, select, textarea {
-    border-radius: 3px;
-    transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
+    border-radius: 8px;
+    transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
   }
 
   input:focus-visible,
@@ -43,36 +42,38 @@
   button:focus-visible,
   a:focus-visible {
     outline: 2px solid var(--accent-primary);
-    outline-offset: 1px;
+    outline-offset: 2px;
   }
 
-  /* Classic merchant ledger table discipline */
   table thead {
     background-color: var(--bg-table-head);
-    border-bottom: 2px solid var(--border-strong);
+    border-bottom: 1px solid var(--border-hairline);
   }
 
   table th {
-    font-family: 'Georgia', 'Times New Roman', 'Songti SC', serif;
-    letter-spacing: 0.015em;
-    color: #3d3932;
+    font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: #475569;
   }
 
   table tbody tr {
-    border-color: #e6e0d4;
+    border-color: #f1f5f9;
+    transition: background-color 140ms ease;
   }
 
   table tbody tr:hover {
-    background-color: #faf8f3;
+    background-color: #f8fafc;
   }
 }
 
 .font-classic-serif {
-  font-family: 'Georgia', 'Palatino Linotype', 'Book Antiqua', 'Times New Roman', 'Songti SC', 'SimSun', 'Noto Serif SC', serif;
+  font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  letter-spacing: -0.02em;
 }
 
 .font-mono-tabular {
-  font-family: 'Consolas', 'SFMono-Regular', Menlo, Monaco, ui-monospace, monospace;
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 
@@ -80,16 +81,15 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Classic theme harmony layer for cards, borders, and crisp corners across all views */
-.classic-shell .rounded-2xl,
-.classic-shell .rounded-xl {
-  border-radius: 4px;
+/* Smooth modern surface geometry across all views */
+.sf-shell .rounded-\[4px\] {
+  border-radius: 12px;
 }
 
-.classic-shell .rounded-lg {
-  border-radius: 3px;
+.sf-shell .rounded-\[3px\] {
+  border-radius: 8px;
 }
 
-.classic-shell .rounded-md {
-  border-radius: 2px;
+.sf-shell .rounded-\[2px\] {
+  border-radius: 6px;
 }

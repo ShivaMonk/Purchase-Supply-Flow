@@ -35,22 +35,22 @@ export class ErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="classic-shell min-h-screen bg-[#F4F1EA] text-[#1C242B] flex items-center justify-center p-6">
-          <div className="w-full max-w-lg rounded-[4px] border border-[#B8AE9A] border-t-4 border-t-[#991B1B] bg-white p-7 space-y-4">
-            <div className="flex items-center gap-2.5 text-[#991B1B]">
+        <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
+          <div className="w-full max-w-lg rounded-[4px] border border-[#CBD5E1] border-t-4 border-t-red-600 bg-white p-7 space-y-4">
+            <div className="flex items-center gap-2.5 text-[#B91C1C]">
               <AlertTriangle className="h-5 w-5 shrink-0" />
               <h1 className="text-lg font-bold">Unable to Complete Request</h1>
             </div>
-            <p className="text-sm text-[#36332C]">
+            <p className="text-sm text-[#334155]">
               A Firebase data or permission error prevented the workspace from continuing. Please verify your approved account permissions or reload the portal.
             </p>
-            <div className="rounded-[3px] border border-[#D5CEBE] bg-[#FAF8F4] px-3 py-2 text-xs font-mono-tabular text-[#5C584F] break-words">
+            <div className="rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-mono-tabular text-[#475569] break-words">
               {this.state.message}
             </div>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
             >
               <RefreshCw className="h-3.5 w-3.5" /> Reload Portal
             </button>

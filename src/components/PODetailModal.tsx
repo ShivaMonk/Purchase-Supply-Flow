@@ -165,11 +165,11 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[94vh] w-full max-w-[1380px] overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+      <div className="max-h-[94vh] w-full max-w-[1380px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
-            <div className="flex items-center gap-2 text-xs text-[#6D675C]">
-              <span className="font-mono-tabular font-semibold text-[#1C242B]">{po.reference}</span>
+            <div className="flex items-center gap-2 text-xs text-[#64748B]">
+              <span className="font-mono-tabular font-semibold text-[#0F172A]">{po.reference}</span>
               <span aria-hidden="true">·</span>
               <span>{supplier?.name || 'Supplier'}</span>
               <span aria-hidden="true">·</span>
@@ -177,14 +177,14 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
               <span aria-hidden="true">·</span>
               <span>{lines.length} product lines</span>
             </div>
-            <h2 className="mt-1 text-xl font-bold text-[#1C242B]">{po.title}</h2>
+            <h2 className="mt-1 text-xl font-bold text-[#0F172A]">{po.title}</h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => exportPOLinesCSV(po, exportScope, scopeLabel)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" /> CSV ({selectedLines.length ? `Selected ${selectedLines.length}` : 'All'})
             </button>
@@ -194,7 +194,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 exportCommercialInvoicePDF(po, exportScope, supplier, invoiceMeta);
                 onLogDocument('Commercial Invoice', invoiceMeta.invoice_no, po);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap"
             >
               <FileText className="h-3.5 w-3.5" /> Commercial Invoice PDF
             </button>
@@ -219,7 +219,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 exportPackingListPDF(po.reference, packed, supplier, invoiceMeta);
                 onLogDocument('Packing List', `PL-${po.reference}`, po);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
             </button>
@@ -243,15 +243,15 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 {selectedLines.length > 0 ? ` (${selectedLines.length})` : ''}
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg border border-[#B8AE9A] p-2 text-[#6D675C] hover:text-[#1C242B]">
+            <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         {selectedFreightSummary && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#C4D0E2] bg-blue-50/70 px-3.5 py-2 text-xs text-[#292621]">
-            <span className="font-semibold text-[#1B365D]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BFDBFE] bg-blue-50/70 px-3.5 py-2 text-xs text-[#0F172A]">
+            <span className="font-semibold text-[#1D5CF0]">
               Selected for Container / Air Freight ({selectedFreightSummary.lineCount} lines):
             </span>
             <span className="font-mono-tabular">
@@ -264,85 +264,85 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
         )}
 
         {/* Live Automatic Totals Strip */}
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-4 text-xs">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs">
           <div>
-            <div className="text-[#6D675C]">Order Total</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Order Total</div>
+            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
               {moneyText(summary.totalAmountCents, po.currency)}
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Quantity</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Total Quantity</div>
+            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
               {summary.totalQty.toLocaleString()} units
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Cartons</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Total Cartons</div>
+            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
               {summary.totalCartons.toLocaleString()} ctns
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Volume</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Total Volume</div>
+            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
               {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Gross / Net Weight</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Gross / Net Weight</div>
+            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
               {formatPlainScaled(summary.totalGrossKgScaled2, 2)} / {formatPlainScaled(summary.totalNetKgScaled2, 2)} kg
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Confirmations</div>
-            <div className="mt-1 text-xs font-mono-tabular font-semibold text-[#292621]">
+            <div className="text-[#64748B]">Confirmations</div>
+            <div className="mt-1 text-xs font-mono-tabular font-semibold text-[#0F172A]">
               Sup: {summary.supplierConfirmedCount}/{lines.length} · Imp: {summary.importerConfirmedCount}/{lines.length}
             </div>
           </div>
         </div>
 
         {/* Invoice / Document Header Fields */}
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 rounded-xl border border-[#D5CEBE] p-3 text-xs">
-          <label className="block font-medium text-[#5C584F]">
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3 rounded-xl border border-[#E2E8F0] p-3 text-xs">
+          <label className="block font-medium text-[#475569]">
             Invoice No
             <input
               value={invoiceMeta.invoice_no}
               onChange={(e) => setInvoiceMeta({ ...invoiceMeta, invoice_no: e.target.value })}
-              className="mt-1 w-full rounded border border-[#B8AE9A] px-2 py-1 font-mono-tabular text-[#1C242B]"
+              className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 font-mono-tabular text-[#0F172A]"
             />
           </label>
-          <label className="block font-medium text-[#5C584F]">
+          <label className="block font-medium text-[#475569]">
             Incoterms
             <input
               value={invoiceMeta.incoterms}
               onChange={(e) => setInvoiceMeta({ ...invoiceMeta, incoterms: e.target.value })}
-              className="mt-1 w-full rounded border border-[#B8AE9A] px-2 py-1 text-[#1C242B]"
+              className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-[#0F172A]"
             />
           </label>
-          <label className="block font-medium text-[#5C584F]">
+          <label className="block font-medium text-[#475569]">
             POL
             <input
               value={invoiceMeta.pol}
               onChange={(e) => setInvoiceMeta({ ...invoiceMeta, pol: e.target.value })}
-              className="mt-1 w-full rounded border border-[#B8AE9A] px-2 py-1 text-[#1C242B]"
+              className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-[#0F172A]"
             />
           </label>
-          <label className="block font-medium text-[#5C584F]">
+          <label className="block font-medium text-[#475569]">
             POD
             <input
               value={invoiceMeta.pod}
               onChange={(e) => setInvoiceMeta({ ...invoiceMeta, pod: e.target.value })}
-              className="mt-1 w-full rounded border border-[#B8AE9A] px-2 py-1 text-[#1C242B]"
+              className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-[#0F172A]"
             />
           </label>
-          <label className="block font-medium text-[#5C584F]">
+          <label className="block font-medium text-[#475569]">
             Payment Terms
             <input
               value={invoiceMeta.payment_terms}
               onChange={(e) => setInvoiceMeta({ ...invoiceMeta, payment_terms: e.target.value })}
-              className="mt-1 w-full rounded border border-[#B8AE9A] px-2 py-1 text-[#1C242B]"
+              className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-[#0F172A]"
             />
           </label>
         </div>
@@ -359,7 +359,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                   setPage(0);
                 }}
                 placeholder="Filter SKUs or product name..."
-                className="w-64 rounded-lg border border-[#B8AE9A] pl-8 pr-3 py-1.5 text-xs"
+                className="w-64 rounded-lg border border-[#CBD5E1] pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
             <button
@@ -369,14 +369,14 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 pageLines.forEach((l) => next.add(l.id));
                 setSelectedIds(next);
               }}
-              className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               Select Page ({pageLines.length})
             </button>
             <button
               type="button"
               onClick={() => setSelectedIds(new Set(filtered.map((l) => l.id)))}
-              className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               Select All ({filtered.length})
             </button>
@@ -384,7 +384,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
               <button
                 type="button"
                 onClick={() => setSelectedIds(new Set())}
-                className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs text-[#5C584F]"
+                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#475569]"
               >
                 Clear ({selectedIds.size})
               </button>
@@ -399,7 +399,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                   onChange={(e) => setSkuAdd(e.target.value)}
                   list="po-sku-datalist"
                   placeholder="Add SKU from catalogue..."
-                  className="w-48 rounded-lg border border-[#B8AE9A] px-2.5 py-1.5 text-xs font-mono-tabular"
+                  className="w-48 rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-xs font-mono-tabular"
                 />
                 <datalist id="po-sku-datalist">
                   {catalogue.map((c) => (
@@ -411,7 +411,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 <button
                   type="button"
                   onClick={handleAddCatalogueLine}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+                  className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
                 >
                   <Plus className="h-3.5 w-3.5" /> Add SKU
                 </button>
@@ -433,9 +433,9 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
         </div>
 
         {/* High-Density 100+ Line Table */}
-        <div className="overflow-x-auto rounded-xl border border-[#D5CEBE]">
+        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-2.5 py-2.5 w-8">
                   <input
@@ -463,7 +463,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 <th className="px-2.5 py-2.5">Importer</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E6E0D4]">
+            <tbody className="divide-y divide-[#F1F5F9]">
               {pageLines.map((l) => {
                 const m = calculateLineMetrics(l);
                 return (
@@ -471,18 +471,18 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                     <td className="px-2.5 py-2">
                       <input type="checkbox" checked={selectedIds.has(l.id)} onChange={() => toggleLine(l.id)} />
                     </td>
-                    <td className="px-2 py-2 font-mono-tabular text-[#6D675C]">{l.line_no}</td>
-                    <td className="px-2.5 py-2 font-mono-tabular font-semibold text-[#1C242B] whitespace-nowrap">
+                    <td className="px-2 py-2 font-mono-tabular text-[#64748B]">{l.line_no}</td>
+                    <td className="px-2.5 py-2 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                       {l.internal_sku}
                     </td>
-                    <td className="px-2.5 py-2 font-mono-tabular text-[#5C584F] whitespace-nowrap">
+                    <td className="px-2.5 py-2 font-mono-tabular text-[#475569] whitespace-nowrap">
                       {l.supplier_sku || '—'}
                     </td>
                     <td className="px-2.5 py-2 min-w-[200px]">
-                      <div className="font-medium text-[#1C242B]">{l.name}</div>
-                      {l.source_rfq_ref && <div className="text-[11px] text-[#6D675C]">From {l.source_rfq_ref}</div>}
+                      <div className="font-medium text-[#0F172A]">{l.name}</div>
+                      {l.source_rfq_ref && <div className="text-[11px] text-[#64748B]">From {l.source_rfq_ref}</div>}
                       {(allocatedByLine.get(l.id) || 0) > 0 && (
-                        <div className="text-[11px] font-mono-tabular text-[#1B365D]">
+                        <div className="text-[11px] font-mono-tabular text-[#1D5CF0]">
                           Moved to Freight: {allocatedByLine.get(l.id)} / {l.quantity} {l.unit}
                         </div>
                       )}
@@ -497,7 +497,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                           onChange={(e) =>
                             handleFieldChange(l.id, { quantity: e.target.value }, `Updated qty on ${l.internal_sku} to ${e.target.value}`)
                           }
-                          className="w-20 rounded border border-[#B8AE9A] px-1.5 py-1 text-right font-mono-tabular"
+                          className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
                         />
                       ) : (
                         <span className="font-mono-tabular">{l.quantity}</span>
@@ -513,15 +513,15 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                           onChange={(e) =>
                             handleFieldChange(l.id, { unit_price: e.target.value }, `Updated unit price on ${l.internal_sku} to ${e.target.value}`)
                           }
-                          className="w-20 rounded border border-[#B8AE9A] px-1.5 py-1 text-right font-mono-tabular"
+                          className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
                         />
                       ) : (
-                        <span className="font-mono-tabular text-[#36332C]" title="Locked for supplier role">
+                        <span className="font-mono-tabular text-[#334155]" title="Locked for supplier role">
                           {Number(l.unit_price).toFixed(2)}
                         </span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 text-right font-mono-tabular font-semibold text-[#1C242B] whitespace-nowrap">
+                    <td className="px-2.5 py-2 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                       {moneyText(m.lineTotalCents, po.currency)}
                     </td>
                     <td className="px-2.5 py-2 text-right">
@@ -533,7 +533,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                         onChange={(e) =>
                           handleFieldChange(l.id, { units_per_carton: Math.max(1, Number(e.target.value) || 1) }, `Updated units/carton on ${l.internal_sku}`)
                         }
-                        className="w-14 rounded border border-[#B8AE9A] px-1.5 py-1 text-right font-mono-tabular disabled:bg-[#FAF8F4]"
+                        className="w-14 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono-tabular">{m.cartons}</td>
@@ -567,7 +567,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
         </div>
 
         {pageCount > 1 && (
-          <div className="flex items-center justify-between text-xs text-[#5C584F]">
+          <div className="flex items-center justify-between text-xs text-[#475569]">
             <span className="font-mono-tabular">
               Showing {safePage * PAGE_SIZE + 1}–{Math.min((safePage + 1) * PAGE_SIZE, filtered.length)} of {filtered.length} lines
             </span>
@@ -576,7 +576,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 type="button"
                 disabled={safePage === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
-                className="rounded-lg border border-[#B8AE9A] px-3 py-1.5 font-medium disabled:opacity-45"
+                className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 font-medium disabled:opacity-45"
               >
                 Previous
               </button>
@@ -587,7 +587,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 type="button"
                 disabled={safePage >= pageCount - 1}
                 onClick={() => setPage((p) => Math.min(pageCount - 1, p + 1))}
-                className="rounded-lg border border-[#B8AE9A] px-3 py-1.5 font-medium disabled:opacity-45"
+                className="rounded-lg border border-[#CBD5E1] px-3 py-1.5 font-medium disabled:opacity-45"
               >
                 Next
               </button>
@@ -596,19 +596,19 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
         )}
 
         {/* Messages & Automatic Activity History */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-[#D5CEBE] pt-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 border-t border-[#E2E8F0] pt-4">
           <div className="space-y-2">
-            <h3 className="text-sm font-semibold text-[#1C242B]">Messages ({messages.length})</h3>
-            <div className="max-h-44 overflow-y-auto space-y-2 rounded-lg border border-[#D5CEBE] p-3 bg-[#FAF8F4]">
+            <h3 className="text-sm font-semibold text-[#0F172A]">Messages ({messages.length})</h3>
+            <div className="max-h-44 overflow-y-auto space-y-2 rounded-lg border border-[#E2E8F0] p-3 bg-[#F8FAFC]">
               {messages.map((m) => (
-                <div key={m.id} className="rounded-lg bg-white border border-[#D5CEBE] p-2.5 text-xs">
-                  <div className="font-semibold text-[#292621]">
-                    {m.author_name} · <span className="font-normal text-[#6D675C]">{formatDateTimeInTimezone(m.created_at, viewerTimezone)}</span>
+                <div key={m.id} className="rounded-lg bg-white border border-[#E2E8F0] p-2.5 text-xs">
+                  <div className="font-semibold text-[#0F172A]">
+                    {m.author_name} · <span className="font-normal text-[#64748B]">{formatDateTimeInTimezone(m.created_at, viewerTimezone)}</span>
                   </div>
-                  <p className="mt-1 text-[#36332C]">{m.body}</p>
+                  <p className="mt-1 text-[#334155]">{m.body}</p>
                 </div>
               ))}
-              {messages.length === 0 && <p className="text-xs text-[#6D675C]">No messages yet.</p>}
+              {messages.length === 0 && <p className="text-xs text-[#64748B]">No messages yet.</p>}
             </div>
             {canChat && (
               <form
@@ -624,9 +624,9 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                   value={msgText}
                   onChange={(e) => setMsgText(e.target.value)}
                   placeholder="Write message to supplier/team..."
-                  className="flex-1 rounded-lg border border-[#B8AE9A] px-3 py-1.5 text-xs"
+                  className="flex-1 rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-xs"
                 />
-                <button type="submit" className="rounded-lg bg-[#1B365D] px-3 py-1.5 text-xs font-semibold text-white">
+                <button type="submit" className="rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white">
                   Send
                 </button>
               </form>
@@ -634,26 +634,26 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
           </div>
 
           <div className="space-y-2">
-            <h3 className="text-sm font-semibold text-[#1C242B]">Automatic Activity History ({poActivity.length})</h3>
-            <div className="max-h-56 overflow-y-auto space-y-1.5 rounded-lg border border-[#D5CEBE] p-3 bg-[#FAF8F4] text-xs">
+            <h3 className="text-sm font-semibold text-[#0F172A]">Automatic Activity History ({poActivity.length})</h3>
+            <div className="max-h-56 overflow-y-auto space-y-1.5 rounded-lg border border-[#E2E8F0] p-3 bg-[#F8FAFC] text-xs">
               {poActivity.map((a) => (
-                <div key={a.id} className="rounded-lg bg-white border border-[#D5CEBE] p-2">
-                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#6D675C]">
-                    <span className="font-semibold text-[#292621]">
+                <div key={a.id} className="rounded-lg bg-white border border-[#E2E8F0] p-2">
+                  <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-[#64748B]">
+                    <span className="font-semibold text-[#0F172A]">
                       {a.actor_name} · {a.actor_role}
                       {a.actor_country ? ` (${a.actor_country})` : ''}
                     </span>
                     <span className="font-mono-tabular">{formatDateTimeInTimezone(a.happened_at, viewerTimezone)}</span>
                   </div>
                   {a.actor_local_datetime && (
-                    <div className="text-[10px] font-mono-tabular text-[#6D675C] mt-0.5">
+                    <div className="text-[10px] font-mono-tabular text-[#64748B] mt-0.5">
                       Actor Country Time: {a.actor_local_datetime}
                     </div>
                   )}
-                  <div className="mt-0.5 text-[#36332C]">{a.summary}</div>
+                  <div className="mt-0.5 text-[#334155]">{a.summary}</div>
                 </div>
               ))}
-              {poActivity.length === 0 && <p className="text-[#6D675C]">No activity recorded yet.</p>}
+              {poActivity.length === 0 && <p className="text-[#64748B]">No activity recorded yet.</p>}
             </div>
           </div>
         </div>

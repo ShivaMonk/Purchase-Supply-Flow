@@ -151,8 +151,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#1C242B]">Payments &amp; Remittance Confirmation</h1>
-          <p className="text-sm text-[#5C584F]">
+          <h1 className="text-2xl font-bold text-[#0F172A]">Payments &amp; Remittance Confirmation</h1>
+          <p className="text-sm text-[#475569]">
             Record full or partial supplier payments, attach bank wire confirmation images, and track supplier receipt confirmations.
           </p>
         </div>
@@ -160,7 +160,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           <button
             type="button"
             onClick={() => openModalForRecord()}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
           >
             <Plus className="h-3.5 w-3.5" /> Record Payment
           </button>
@@ -173,14 +173,14 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search payment reference, title, supplier..."
-          className="w-full rounded-lg border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm"
+          className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm"
         />
       </div>
 
       {/* Payments Summary Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#D5CEBE] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
         <table className="w-full text-left border-collapse text-[13px]">
-          <thead className="bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+          <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
             <tr>
               <th className="px-4 py-2.5">Reference</th>
               <th className="px-4 py-2.5">Title &amp; PO</th>
@@ -192,7 +192,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               <th className="px-4 py-2.5 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E6E0D4]">
+          <tbody className="divide-y divide-[#F1F5F9]">
             {filteredPayments.map((p) => {
               const paid = paidByRecord.get(p.id) || 0;
               const total = Number(p.amount || 0);
@@ -203,17 +203,17 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 <tr key={p.id} className="hover:bg-slate-50/80">
                   <td className="px-4 py-2.5 font-mono-tabular font-semibold whitespace-nowrap">{p.reference}</td>
                   <td className="px-4 py-2.5">
-                    <div className="font-medium text-[#1C242B]">{p.title}</div>
-                    {po && <div className="font-mono-tabular text-xs text-[#6D675C]">PO: {po.reference}</div>}
+                    <div className="font-medium text-[#0F172A]">{p.title}</div>
+                    {po && <div className="font-mono-tabular text-xs text-[#64748B]">PO: {po.reference}</div>}
                   </td>
-                  <td className="px-4 py-2.5 text-[#5C584F]">{supplierName(p.supplier_id)}</td>
+                  <td className="px-4 py-2.5 text-[#475569]">{supplierName(p.supplier_id)}</td>
                   <td className="px-4 py-2.5 text-right font-mono-tabular">
                     {p.currency} {total.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </td>
                   <td className="px-4 py-2.5 text-right font-mono-tabular text-emerald-700 font-medium">
                     {p.currency} {paid.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </td>
-                  <td className="px-4 py-2.5 text-right font-mono-tabular text-[#1C242B]">
+                  <td className="px-4 py-2.5 text-right font-mono-tabular text-[#0F172A]">
                     {p.currency} {due.toLocaleString(undefined, { minimumFractionDigits: 2 })}
                   </td>
                   <td className="px-4 py-2.5 font-medium">{p.status}</td>
@@ -221,7 +221,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                     <button
                       type="button"
                       onClick={() => setActivePaymentId(p.id)}
-                      className="rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1 text-xs font-medium hover:bg-[#FAF8F4]"
+                      className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium hover:bg-[#F8FAFC]"
                     >
                       Ledger ({entryCount})
                     </button>
@@ -229,7 +229,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       <button
                         type="button"
                         onClick={() => openModalForRecord(p)}
-                        className="rounded-lg bg-[#1B365D] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#132744]"
+                        className="rounded-lg bg-[#1D5CF0] px-2.5 py-1 text-xs font-semibold text-white hover:bg-[#174CD0]"
                       >
                         + Pay
                       </button>
@@ -243,10 +243,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       </div>
 
       {/* All Recorded Payments & Confirmation Images Ledger */}
-      <div className="rounded-xl border border-[#D5CEBE] bg-white p-5 space-y-3">
+      <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3">
         <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
-          <CreditCard className="h-4 w-4 text-[#1B365D]" />
-          <h2 className="text-base font-semibold text-[#1C242B]">
+          <CreditCard className="h-4 w-4 text-[#1D5CF0]" />
+          <h2 className="text-base font-semibold text-[#0F172A]">
             Recorded Payment Transactions &amp; Confirmation Slips ({installments.length})
           </h2>
         </div>
@@ -255,25 +255,25 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           {installments.map((inst) => {
             const parent = payments.find((p) => p.id === inst.payment_record_id);
             return (
-              <div key={inst.id} className="rounded-xl border border-[#D5CEBE] bg-slate-50/70 p-4 space-y-2.5">
+              <div key={inst.id} className="rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-4 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="font-mono-tabular font-bold text-[#1C242B]">{inst.payment_ref}</span>
+                      <span className="font-mono-tabular font-bold text-[#0F172A]">{inst.payment_ref}</span>
                       <span>·</span>
-                      <span className="font-medium text-[#292621]">{parent?.reference || inst.payment_record_id}</span>
+                      <span className="font-medium text-[#0F172A]">{parent?.reference || inst.payment_record_id}</span>
                       <span>·</span>
-                      <span className="text-[#5C584F]">{supplierName(inst.supplier_id)}</span>
+                      <span className="text-[#475569]">{supplierName(inst.supplier_id)}</span>
                       <span>·</span>
-                      <span className="font-mono-tabular text-[#5C584F]">{inst.paid_on}</span>
+                      <span className="font-mono-tabular text-[#475569]">{inst.paid_on}</span>
                       <span>·</span>
-                      <span className="text-[#5C584F]">{inst.method}</span>
+                      <span className="text-[#475569]">{inst.method}</span>
                     </div>
-                    <div className="mt-1 text-sm font-bold font-mono-tabular text-[#1C242B]">
+                    <div className="mt-1 text-sm font-bold font-mono-tabular text-[#0F172A]">
                       {inst.currency} {Number(inst.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                      {inst.notes && <span className="ml-2 font-sans text-xs font-normal text-[#5C584F]">— {inst.notes}</span>}
+                      {inst.notes && <span className="ml-2 font-sans text-xs font-normal text-[#475569]">— {inst.notes}</span>}
                     </div>
-                    <div className="mt-0.5 text-[11px] text-[#6D675C]">
+                    <div className="mt-0.5 text-[11px] text-[#64748B]">
                       Recorded by {inst.recorded_by} on {formatDateTimeInTimezone(inst.recorded_at, viewerTimezone)}
                     </div>
                   </div>
@@ -302,19 +302,19 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 {inst.confirmation_images.length > 0 && (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1">
                     {inst.confirmation_images.map((img) => (
-                      <div key={img.id} className="rounded-lg border border-[#D5CEBE] bg-white p-1.5 space-y-1">
+                      <div key={img.id} className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 space-y-1">
                         {img.kind === 'image' ? (
                           <button type="button" onClick={() => setLightboxImg(img)} className="block w-full">
                             <img src={img.url} alt={img.name} className="h-24 w-full rounded object-cover" />
                           </button>
                         ) : (
-                          <div className="flex h-24 items-center justify-center rounded bg-[#EFECE4] text-xs text-[#5C584F] p-2 text-center">
+                          <div className="flex h-24 items-center justify-center rounded bg-[#F1F5F9] text-xs text-[#475569] p-2 text-center">
                             {img.name}
                           </div>
                         )}
-                        <div className="flex items-center justify-between text-[11px] text-[#5C584F] px-0.5">
+                        <div className="flex items-center justify-between text-[11px] text-[#475569] px-0.5">
                           <span className="truncate">{img.name}</span>
-                          <a href={img.url} download={img.name} className="text-[#1B365D] hover:underline shrink-0 ml-1">
+                          <a href={img.url} download={img.name} className="text-[#1D5CF0] hover:underline shrink-0 ml-1">
                             <Download className="h-3 w-3" />
                           </a>
                         </div>
@@ -326,7 +326,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             );
           })}
           {installments.length === 0 && (
-            <p className="text-xs text-[#6D675C] py-4 text-center">No payment transactions recorded yet.</p>
+            <p className="text-xs text-[#64748B] py-4 text-center">No payment transactions recorded yet.</p>
           )}
         </div>
       </div>
@@ -334,13 +334,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       {/* Record Payment Modal */}
       {showRecordModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#D5CEBE] pb-3">
-              <h2 className="text-lg font-bold text-[#1C242B]">Record Payment &amp; Confirmation Image</h2>
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+              <h2 className="text-lg font-bold text-[#0F172A]">Record Payment &amp; Confirmation Image</h2>
               <button
                 type="button"
                 onClick={() => setShowRecordModal(false)}
-                className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]"
+                className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -370,26 +370,26 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               }}
               className="space-y-3.5"
             >
-              <div className="flex rounded-lg bg-[#EFECE4] p-1 text-xs font-medium">
+              <div className="flex rounded-lg bg-[#F1F5F9] p-1 text-xs font-medium">
                 <button
                   type="button"
                   disabled={payments.length === 0}
                   onClick={() => setTargetMode('existing')}
-                  className={`flex-1 rounded-md py-1.5 ${targetMode === 'existing' ? 'bg-white text-[#1C242B] shadow-sm' : 'text-[#5C584F]'} disabled:opacity-40`}
+                  className={`flex-1 rounded-md py-1.5 ${targetMode === 'existing' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#475569]'} disabled:opacity-40`}
                 >
                   Add to Existing Payment Record
                 </button>
                 <button
                   type="button"
                   onClick={() => setTargetMode('new')}
-                  className={`flex-1 rounded-md py-1.5 ${targetMode === 'new' ? 'bg-white text-[#1C242B] shadow-sm' : 'text-[#5C584F]'}`}
+                  className={`flex-1 rounded-md py-1.5 ${targetMode === 'new' ? 'bg-white text-[#0F172A] shadow-sm' : 'text-[#475569]'}`}
                 >
                   Create New Payment Record
                 </button>
               </div>
 
               {targetMode === 'existing' ? (
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Payment Record *
                   <select
                     value={paymentRecordId}
@@ -401,7 +401,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                         setSupplierId(rec.supplier_id);
                       }
                     }}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
                   >
                     {payments.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -411,17 +411,17 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                   </select>
                 </label>
               ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#D5CEBE] bg-[#FAF8F4] p-3">
-                  <label className="block text-xs font-medium text-[#36332C]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+                  <label className="block text-xs font-medium text-[#334155]">
                     New Payment Ref *
                     <input
                       required
                       value={newRef}
                       onChange={(e) => setNewRef(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-sm font-mono-tabular"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm font-mono-tabular"
                     />
                   </label>
-                  <label className="block text-xs font-medium text-[#36332C]">
+                  <label className="block text-xs font-medium text-[#334155]">
                     Linked Purchase Order
                     <select
                       value={poId}
@@ -434,7 +434,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           setTotalDueAmount(po.amount);
                         }
                       }}
-                      className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-xs"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs"
                     >
                       {purchaseOrders.map((po) => (
                         <option key={po.id} value={po.id}>
@@ -443,46 +443,46 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       ))}
                     </select>
                   </label>
-                  <label className="block text-xs font-medium text-[#36332C] sm:col-span-2">
+                  <label className="block text-xs font-medium text-[#334155] sm:col-span-2">
                     Payment Title *
                     <input
                       required
                       value={newTitle}
                       onChange={(e) => setNewTitle(e.target.value)}
                       placeholder="e.g. 70% Balance against B/L — PO-2026-091"
-                      className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-sm"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-sm"
                     />
                   </label>
                 </div>
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Bank / Wire Reference *
                   <input
                     required
                     value={paymentRef}
                     onChange={(e) => setPaymentRef(e.target.value)}
                     placeholder="TT-ANZ-20261201-01"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Payment Date *
                   <input
                     type="date"
                     required
                     value={paidOn}
                     onChange={(e) => setPaidOn(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Payment Method
                   <select
                     value={method}
                     onChange={(e) => setMethod(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm"
                   >
                     <option>TT Wire Transfer</option>
                     <option>Letter of Credit (L/C)</option>
@@ -493,7 +493,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Amount Paid ({currency}) *
                   <input
                     type="number"
@@ -503,24 +503,24 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="0.00"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Remarks / Notes
                   <input
                     value={notes}
                     onChange={(e) => setNotes(e.target.value)}
                     placeholder="e.g. 70% balance transfer upon Draft B/L"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                   />
                 </label>
               </div>
 
-              <div className="rounded-lg border border-dashed border-[#B8AE9A] bg-[#FAF8F4] p-3 space-y-2">
-                <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#36332C]">
+              <div className="rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] p-3 space-y-2">
+                <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#334155]">
                   <span className="inline-flex items-center gap-1.5">
-                    <FileImage className="h-4 w-4 text-[#1B365D]" />
+                    <FileImage className="h-4 w-4 text-[#1D5CF0]" />
                     Attach Payment Confirmation Image / Bank Slip *
                   </span>
                   <input
@@ -538,11 +538,11 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 {confirmationImages.length > 0 && (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {confirmationImages.map((img) => (
-                      <div key={img.id} className="rounded border border-[#D5CEBE] bg-white p-1.5 text-xs">
+                      <div key={img.id} className="rounded border border-[#E2E8F0] bg-white p-1.5 text-xs">
                         {img.kind === 'image' ? (
                           <img src={img.url} alt={img.name} className="h-20 w-full rounded object-cover" />
                         ) : (
-                          <div className="flex h-20 items-center justify-center bg-[#EFECE4] text-[11px]">{img.name}</div>
+                          <div className="flex h-20 items-center justify-center bg-[#F1F5F9] text-[11px]">{img.name}</div>
                         )}
                         <div className="mt-1 truncate font-mono-tabular text-[11px]">{img.name}</div>
                       </div>
@@ -555,13 +555,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowRecordModal(false)}
-                  className="rounded-lg border border-[#B8AE9A] px-4 py-2 text-xs font-medium"
+                  className="rounded-lg border border-[#CBD5E1] px-4 py-2 text-xs font-medium"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
                 >
                   Save Payment &amp; Confirmation
                 </button>
@@ -574,30 +574,30 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       {/* Specific Payment Ledger Modal */}
       {activePayment && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-4">
-            <div className="flex items-start justify-between border-b border-[#D5CEBE] pb-3">
+          <div className="max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+            <div className="flex items-start justify-between border-b border-[#E2E8F0] pb-3">
               <div>
-                <div className="font-mono-tabular text-xs font-semibold text-[#1B365D]">{activePayment.reference}</div>
-                <h2 className="text-lg font-bold text-[#1C242B]">{activePayment.title}</h2>
+                <div className="font-mono-tabular text-xs font-semibold text-[#1D5CF0]">{activePayment.reference}</div>
+                <h2 className="text-lg font-bold text-[#0F172A]">{activePayment.title}</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setActivePaymentId(null)}
-                className="rounded-lg border border-[#B8AE9A] p-1.5 text-[#6D675C] hover:text-[#1C242B]"
+                className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="space-y-2.5">
               {activeInstallments.map((inst) => (
-                <div key={inst.id} className="rounded-lg border border-[#D5CEBE] bg-[#FAF8F4] p-3 text-xs space-y-2">
+                <div key={inst.id} className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="font-mono-tabular font-bold text-[#1C242B]">
+                    <span className="font-mono-tabular font-bold text-[#0F172A]">
                       {inst.payment_ref} · {inst.currency} {inst.amount}
                     </span>
-                    <span className="font-mono-tabular text-[#6D675C]">{inst.paid_on}</span>
+                    <span className="font-mono-tabular text-[#64748B]">{inst.paid_on}</span>
                   </div>
-                  {inst.notes && <p className="text-[#36332C]">{inst.notes}</p>}
+                  {inst.notes && <p className="text-[#334155]">{inst.notes}</p>}
                   {inst.confirmation_images.length > 0 && (
                     <div className="flex flex-wrap gap-2">
                       {inst.confirmation_images.map((img) => (
@@ -605,7 +605,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           key={img.id}
                           type="button"
                           onClick={() => setLightboxImg(img)}
-                          className="rounded border border-[#D5CEBE] bg-white p-1"
+                          className="rounded border border-[#E2E8F0] bg-white p-1"
                         >
                           {img.kind === 'image' ? (
                             <img src={img.url} alt={img.name} className="h-20 w-28 rounded object-cover" />
@@ -619,7 +619,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 </div>
               ))}
               {activeInstallments.length === 0 && (
-                <p className="text-xs text-[#6D675C]">No installments recorded on this payment yet.</p>
+                <p className="text-xs text-[#64748B]">No installments recorded on this payment yet.</p>
               )}
             </div>
           </div>

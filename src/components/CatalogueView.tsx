@@ -153,8 +153,8 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-[#1C242B]">Master Product Catalogue</h1>
-          <p className="text-sm text-[#5C584F]">
+          <h1 className="text-2xl font-bold text-[#0F172A]">Master Product Catalogue</h1>
+          <p className="text-sm text-[#475569]">
             Separate Internal and Supplier SKUs, carton packing specs, and automatic unit price detection.
           </p>
         </div>
@@ -163,13 +163,13 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
             <>
               <button
                 onClick={() => setShowAddModal(true)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap"
               >
                 <Plus className="h-3.5 w-3.5" /> Add Product
               </button>
               <button
                 onClick={() => setShowImport((v) => !v)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3.5 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
               >
                 <Upload className="h-3.5 w-3.5" /> Bulk CSV Import
               </button>
@@ -178,19 +178,19 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
           <button
             disabled={selectedProducts.length === 0}
             onClick={() => exportCatalogueCSV(selectedProducts, suppliers, 'selected')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-45 whitespace-nowrap"
           >
             <FileSpreadsheet className="h-3.5 w-3.5" /> Export Selected CSV ({selectedProducts.length})
           </button>
           <button
             onClick={() => exportCatalogueCSV(filtered, suppliers, 'all')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" /> All CSV
           </button>
           <button
             onClick={() => exportCataloguePDF(selectedProducts.length ? selectedProducts : filtered, suppliers, selectedProducts.length ? 'selected' : 'all')}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
           >
             <Download className="h-3.5 w-3.5" /> Export PDF
           </button>
@@ -198,18 +198,18 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
       </div>
 
       {showImport && isStaff && canEdit && (
-        <div className="rounded-xl border border-[#D5CEBE] bg-white p-5 space-y-3">
+        <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="text-base font-semibold text-[#1C242B]">Bulk CSV Catalogue Import</h2>
-              <p className="text-xs text-[#6D675C]">
+              <h2 className="text-base font-semibold text-[#0F172A]">Bulk CSV Catalogue Import</h2>
+              <p className="text-xs text-[#64748B]">
                 Upserts products by Internal SKU and records unit prices into automatic price history.
               </p>
             </div>
             <button
               type="button"
               onClick={downloadSampleTemplate}
-              className="rounded-lg border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-1.5 text-xs font-medium text-[#36332C] hover:bg-[#EFECE4] whitespace-nowrap"
+              className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9] whitespace-nowrap"
             >
               Download CSV Template
             </button>
@@ -218,7 +218,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
             type="file"
             accept=".csv,text/csv"
             onChange={handleFileUpload}
-            className="block w-full rounded-lg border border-[#B8AE9A] bg-[#FAF8F4] px-3 py-2 text-xs text-[#36332C]"
+            className="block w-full rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2 text-xs text-[#334155]"
           />
           {csvError && <p className="text-xs font-medium text-red-600">{csvError}</p>}
           {csvPreview.length > 0 && (
@@ -226,9 +226,9 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
               <p className="text-xs font-medium text-emerald-700">
                 Ready to import {csvPreview.length} product(s). Existing Internal SKUs will be updated.
               </p>
-              <div className="max-h-44 overflow-auto rounded-lg border border-[#D5CEBE]">
+              <div className="max-h-44 overflow-auto rounded-lg border border-[#E2E8F0]">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#FAF8F4] text-[#5C584F]">
+                  <thead className="bg-[#F8FAFC] text-[#475569]">
                     <tr>
                       <th className="px-3 py-2">Internal SKU</th>
                       <th className="px-3 py-2">Supplier SKU</th>
@@ -238,11 +238,11 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                       <th className="px-3 py-2 text-right">CBM</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[#E6E0D4]">
+                  <tbody className="divide-y divide-[#F1F5F9]">
                     {csvPreview.map((item, i) => (
                       <tr key={i}>
                         <td className="px-3 py-1.5 font-mono-tabular font-medium">{item.internal_sku}</td>
-                        <td className="px-3 py-1.5 font-mono-tabular text-[#5C584F]">{item.supplier_sku || '—'}</td>
+                        <td className="px-3 py-1.5 font-mono-tabular text-[#475569]">{item.supplier_sku || '—'}</td>
                         <td className="px-3 py-1.5">{item.name}</td>
                         <td className="px-3 py-1.5 text-right font-mono-tabular">
                           {item.default_currency} {item.last_unit_price}
@@ -262,14 +262,14 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     setCsvPreview([]);
                     setShowImport(false);
                   }}
-                  className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
                 >
                   Confirm & Import {csvPreview.length} Products
                 </button>
                 <button
                   type="button"
                   onClick={() => setCsvPreview([])}
-                  className="rounded-lg border border-[#B8AE9A] px-3 py-2 text-xs font-medium text-[#5C584F]"
+                  className="rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs font-medium text-[#475569]"
                 >
                   Clear Preview
                 </button>
@@ -286,14 +286,14 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search Internal SKU, Supplier SKU, or product name..."
-            className="w-full rounded-lg border border-[#B8AE9A] bg-white pl-9 pr-3 py-2 text-sm text-[#1C242B] focus:border-[#1B365D] focus:outline-none"
+            className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A] focus:border-[#1D5CF0] focus:outline-none"
           />
         </div>
         {isStaff && (
           <select
             value={supplierFilter}
             onChange={(e) => setSupplierFilter(e.target.value)}
-            className="rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-sm text-[#36332C]"
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-sm text-[#334155]"
           >
             <option value="">All Suppliers</option>
             {suppliers.map((s) => (
@@ -306,7 +306,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
         <button
           type="button"
           onClick={toggleAllFiltered}
-          className="rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+          className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
         >
           {filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id)) ? 'Deselect Filtered' : `Select Filtered (${filtered.length})`}
         </button>
@@ -314,17 +314,17 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
           <button
             type="button"
             onClick={() => setSelectedIds(new Set())}
-            className="rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#5C584F] hover:bg-[#FAF8F4] whitespace-nowrap"
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#475569] hover:bg-[#F8FAFC] whitespace-nowrap"
           >
             Clear ({selectedIds.size})
           </button>
         )}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-[#D5CEBE] bg-white">
+      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-[#D5CEBE] bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F]">
+            <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#475569]">
               <th className="px-3 py-2.5 w-10">
                 <input
                   type="checkbox"
@@ -342,41 +342,41 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
               <th className="px-3 py-2.5 text-right">GW / NW (kg)</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#E6E0D4] text-[13px]">
+          <tbody className="divide-y divide-[#F1F5F9] text-[13px]">
             {filtered.map((p) => (
               <tr key={p.id} className="hover:bg-slate-50/80">
                 <td className="px-3 py-2.5">
                   <input type="checkbox" checked={selectedIds.has(p.id)} onChange={() => toggleOne(p.id)} />
                 </td>
-                <td className="px-3 py-2.5 font-mono-tabular font-semibold text-[#1C242B] whitespace-nowrap">
+                <td className="px-3 py-2.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                   {p.internal_sku}
                 </td>
-                <td className="px-3 py-2.5 font-mono-tabular text-[#5C584F] whitespace-nowrap">
+                <td className="px-3 py-2.5 font-mono-tabular text-[#475569] whitespace-nowrap">
                   {p.supplier_sku || '—'}
                 </td>
                 <td className="px-3 py-2.5">
-                  <div className="font-medium text-[#1C242B]">{p.name}</div>
+                  <div className="font-medium text-[#0F172A]">{p.name}</div>
                   {p.last_price_source && (
-                    <div className="text-xs text-[#6D675C]">
+                    <div className="text-xs text-[#64748B]">
                       {p.unit} · Ref {p.last_price_source}
                       {p.last_price_date ? ` · ${p.last_price_date}` : ''}
                     </div>
                   )}
                 </td>
-                <td className="px-3 py-2.5 text-[#36332C]">{supplierName(p.supplier_id)}</td>
-                <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-[#1C242B] whitespace-nowrap">
+                <td className="px-3 py-2.5 text-[#334155]">{supplierName(p.supplier_id)}</td>
+                <td className="px-3 py-2.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                   {p.default_currency} {Number(p.last_unit_price).toFixed(2)}
                 </td>
-                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#36332C]">{p.units_per_carton}</td>
-                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#36332C]">{p.carton_cbm}</td>
-                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#36332C] whitespace-nowrap">
+                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#334155]">{p.units_per_carton}</td>
+                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#334155]">{p.carton_cbm}</td>
+                <td className="px-3 py-2.5 text-right font-mono-tabular text-[#334155] whitespace-nowrap">
                   {p.carton_gross_kg} / {p.carton_net_kg}
                 </td>
               </tr>
             ))}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={9} className="px-4 py-10 text-center text-sm text-[#6D675C]">
+                <td colSpan={9} className="px-4 py-10 text-center text-sm text-[#64748B]">
                   No products match your search criteria.
                 </td>
               </tr>
@@ -386,11 +386,11 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
       </div>
 
       {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#1B2A41]/55 p-4">
-          <div className="w-full max-w-xl rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/55 p-4">
+          <div className="w-full max-w-xl rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
             <div className="flex items-center justify-between">
-              <h2 className="text-lg font-bold text-[#1C242B]">Add Master Catalogue Product</h2>
-              <button onClick={() => setShowAddModal(false)} className="text-sm text-[#6D675C] hover:text-[#292621]">
+              <h2 className="text-lg font-bold text-[#0F172A]">Add Master Catalogue Product</h2>
+              <button onClick={() => setShowAddModal(false)} className="text-sm text-[#64748B] hover:text-[#0F172A]">
                 Close
               </button>
             </div>
@@ -408,42 +408,42 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
               className="space-y-3"
             >
               <div className="grid grid-cols-2 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Internal SKU *
                   <input
                     required
                     value={formState.internal_sku}
                     onChange={(e) => setFormState({ ...formState, internal_sku: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                     placeholder="GW-MAR-1099"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Supplier SKU
                   <input
                     value={formState.supplier_sku}
                     onChange={(e) => setFormState({ ...formState, supplier_sku: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                     placeholder="PRM-99"
                   />
                 </label>
               </div>
-              <label className="block text-xs font-medium text-[#36332C]">
+              <label className="block text-xs font-medium text-[#334155]">
                 Product Name *
                 <input
                   required
                   value={formState.name}
                   onChange={(e) => setFormState({ ...formState, name: e.target.value })}
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                 />
               </label>
               <div className="grid grid-cols-3 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Supplier
                   <select
                     value={formState.supplier_id}
                     onChange={(e) => setFormState({ ...formState, supplier_id: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-sm"
                   >
                     {suppliers.map((s) => (
                       <option key={s.id} value={s.id}>
@@ -452,16 +452,16 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     ))}
                   </select>
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Unit
                   <input
                     required
                     value={formState.unit}
                     onChange={(e) => setFormState({ ...formState, unit: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Unit Price ({formState.default_currency})
                   <input
                     type="number"
@@ -469,22 +469,22 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     min="0"
                     value={formState.last_unit_price}
                     onChange={(e) => setFormState({ ...formState, last_unit_price: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
               </div>
               <div className="grid grid-cols-4 gap-3">
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Units/Carton
                   <input
                     type="number"
                     min="1"
                     value={formState.units_per_carton}
                     onChange={(e) => setFormState({ ...formState, units_per_carton: Number(e.target.value) || 1 })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Carton CBM
                   <input
                     type="number"
@@ -492,10 +492,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     min="0"
                     value={formState.carton_cbm}
                     onChange={(e) => setFormState({ ...formState, carton_cbm: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Gross kg/Ctn
                   <input
                     type="number"
@@ -503,10 +503,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     min="0"
                     value={formState.carton_gross_kg}
                     onChange={(e) => setFormState({ ...formState, carton_gross_kg: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Net kg/Ctn
                   <input
                     type="number"
@@ -514,15 +514,15 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     min="0"
                     value={formState.carton_net_kg}
                     onChange={(e) => setFormState({ ...formState, carton_net_kg: e.target.value })}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-3 py-2 text-sm font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular"
                   />
                 </label>
               </div>
               <div className="flex justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setShowAddModal(false)} className="rounded-lg border border-[#B8AE9A] px-4 py-2 text-xs font-medium">
+                <button type="button" onClick={() => setShowAddModal(false)} className="rounded-lg border border-[#CBD5E1] px-4 py-2 text-xs font-medium">
                   Cancel
                 </button>
-                <button type="submit" className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]">
+                <button type="submit" className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]">
                   Save Product
                 </button>
               </div>

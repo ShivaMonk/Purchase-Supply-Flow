@@ -201,15 +201,15 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#D5CEBE] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#D5CEBE] pb-4">
+      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
-            <div className="flex flex-wrap items-center gap-2 text-xs text-[#6D675C]">
-              <span className="inline-flex items-center gap-1 rounded bg-[#EFECE4] px-2 py-0.5 font-semibold text-[#292621]">
-                {isAirFreight ? <Plane className="h-3.5 w-3.5 text-[#1B365D]" /> : <Ship className="h-3.5 w-3.5 text-[#1B365D]" />}
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
+              <span className="inline-flex items-center gap-1 rounded bg-[#F1F5F9] px-2 py-0.5 font-semibold text-[#0F172A]">
+                {isAirFreight ? <Plane className="h-3.5 w-3.5 text-[#1D5CF0]" /> : <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />}
                 {freightModeInput}
               </span>
-              <span className="font-mono-tabular font-semibold text-[#1C242B]">{shipment.reference}</span>
+              <span className="font-mono-tabular font-semibold text-[#0F172A]">{shipment.reference}</span>
               <span aria-hidden="true">·</span>
               <span>{supplier?.name || 'Supplier'}</span>
               <span aria-hidden="true">·</span>
@@ -232,7 +232,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 </>
               )}
             </div>
-            <h2 className="mt-1 text-xl font-bold text-[#1C242B]">{shipment.title}</h2>
+            <h2 className="mt-1 text-xl font-bold text-[#0F172A]">{shipment.title}</h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -242,7 +242,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 const containerNoMap = new Map(containers.map((c) => [c.id, c.container_no]));
                 exportShipmentPackingCSV(shipment.reference, shipmentAllocations, allPOLines, poById, containerNoMap);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               <Download className="h-3.5 w-3.5" /> Export Allocation CSV
             </button>
@@ -275,7 +275,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   consignee: 'Global Waves Limited',
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
             </button>
@@ -290,43 +290,43 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 {downloadingBL ? 'Building Excel B/L...' : 'Download Draft Excel B/L (.xlsx)'}
               </button>
             )}
-            <button onClick={onClose} className="rounded-lg border border-[#B8AE9A] p-2 text-[#6D675C] hover:text-[#1C242B]">
+            <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]">
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
         {/* Automatic Freight Cargo Summary (Units, Cartons, Weight, CBM) */}
-        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-3.5 text-xs">
+        <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs">
           <div>
-            <div className="text-[#6D675C]">Freight Mode</div>
-            <div className="mt-0.5 font-bold text-[#1C242B]">{freightModeInput}</div>
+            <div className="text-[#64748B]">Freight Mode</div>
+            <div className="mt-0.5 font-bold text-[#0F172A]">{freightModeInput}</div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Units</div>
-            <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Total Units</div>
+            <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">
               {cargoSummary.totalUnits.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Cartons</div>
-            <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Total Cartons</div>
+            <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">
               {cargoSummary.totalCartons.toLocaleString()} ctns
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Gross / Net Weight</div>
-            <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">
+            <div className="text-[#64748B]">Gross / Net Weight</div>
+            <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">
               {cargoSummary.grossKgText} / {cargoSummary.netKgText} kg
             </div>
           </div>
           <div>
-            <div className="text-[#6D675C]">Total Volume</div>
-            <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">{cargoSummary.cbmText} CBM</div>
+            <div className="text-[#64748B]">Total Volume</div>
+            <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">{cargoSummary.cbmText} CBM</div>
           </div>
           <div>
-            <div className="text-[#6D675C]">{isAirFreight ? 'Air Chargeable Wt' : 'Tracking / Vessel'}</div>
-            <div className="mt-0.5 font-bold font-mono-tabular text-[#1B365D]">
+            <div className="text-[#64748B]">{isAirFreight ? 'Air Chargeable Wt' : 'Tracking / Vessel'}</div>
+            <div className="mt-0.5 font-bold font-mono-tabular text-[#1D5CF0]">
               {isAirFreight ? `${cargoSummary.chargeableKgText} kg` : shipment.vessel || 'Sea Freight'}
             </div>
           </div>
@@ -335,17 +335,17 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
         {/* Both-Party Container Confirmation & Draft Excel B/L Card */}
         <div
           className={`rounded-xl border p-4 space-y-3 ${
-            bothConfirmed ? 'border-emerald-300 bg-emerald-50/60' : 'border-[#D5CEBE] bg-[#FAF8F4]'
+            bothConfirmed ? 'border-emerald-300 bg-emerald-50/60' : 'border-[#E2E8F0] bg-[#F8FAFC]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2">
-              <ShieldCheck className={`h-4 w-4 ${bothConfirmed ? 'text-emerald-700' : 'text-[#1B365D]'}`} />
+              <ShieldCheck className={`h-4 w-4 ${bothConfirmed ? 'text-emerald-700' : 'text-[#1D5CF0]'}`} />
               <div>
-                <h3 className="text-sm font-semibold text-[#1C242B]">
+                <h3 className="text-sm font-semibold text-[#0F172A]">
                   Both-Party Container Confirmation & Draft Bill of Lading (Excel)
                 </h3>
-                <p className="text-xs text-[#5C584F]">
+                <p className="text-xs text-[#475569]">
                   Once container details, vessel, ETA, and cargo allocations are confirmed by both parties, Draft Excel B/L (.xlsx) is automatically generated in Custom Docs.
                 </p>
               </div>
@@ -358,10 +358,10 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-            <div className="flex items-center justify-between rounded-lg border border-[#D5CEBE] bg-white px-3.5 py-2.5">
+            <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5">
               <div>
-                <div className="font-semibold text-[#1C242B]">Importer Confirmation (Global Waves Limited)</div>
-                <div className="text-[#6D675C] mt-0.5">
+                <div className="font-semibold text-[#0F172A]">Importer Confirmation (Global Waves Limited)</div>
+                <div className="text-[#64748B] mt-0.5">
                   {shipment.importer_confirmed
                     ? `Confirmed by ${shipment.importer_confirmed_by || 'Importer'} · ${
                         shipment.importer_confirmed_at ? formatDateTimeInTimezone(shipment.importer_confirmed_at, viewerTimezone) : ''
@@ -376,7 +376,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
                     shipment.importer_confirmed
                       ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'bg-[#1B365D] text-white hover:bg-[#132744]'
+                      : 'bg-[#1D5CF0] text-white hover:bg-[#174CD0]'
                   }`}
                 >
                   {shipment.importer_confirmed ? 'Confirmed (Undo)' : 'Confirm Importer Side'}
@@ -384,10 +384,10 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               )}
             </div>
 
-            <div className="flex items-center justify-between rounded-lg border border-[#D5CEBE] bg-white px-3.5 py-2.5">
+            <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5">
               <div>
-                <div className="font-semibold text-[#1C242B]">Supplier Confirmation ({supplier?.name || 'Supplier'})</div>
-                <div className="text-[#6D675C] mt-0.5">
+                <div className="font-semibold text-[#0F172A]">Supplier Confirmation ({supplier?.name || 'Supplier'})</div>
+                <div className="text-[#64748B] mt-0.5">
                   {shipment.supplier_confirmed
                     ? `Confirmed by ${shipment.supplier_confirmed_by || 'Supplier'} · ${
                         shipment.supplier_confirmed_at ? formatDateTimeInTimezone(shipment.supplier_confirmed_at, viewerTimezone) : ''
@@ -402,7 +402,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
                     shipment.supplier_confirmed
                       ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'bg-[#1B365D] text-white hover:bg-[#132744]'
+                      : 'bg-[#1D5CF0] text-white hover:bg-[#174CD0]'
                   }`}
                 >
                   {shipment.supplier_confirmed ? 'Confirmed (Undo)' : 'Confirm Supplier Side'}
@@ -413,12 +413,12 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
           {bothConfirmed && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3.5 py-2.5 text-xs">
-              <div className="font-mono-tabular text-[#292621]">
+              <div className="font-mono-tabular text-[#0F172A]">
                 <span className="font-semibold text-emerald-800">
                   {shipment.draft_bl_number || `DRAFT-BL-${shipment.reference}`}
                 </span>
                 {shipment.draft_bl_generated_at && (
-                  <span className="ml-2 text-[#6D675C]">
+                  <span className="ml-2 text-[#64748B]">
                     Generated {formatDateTimeInTimezone(shipment.draft_bl_generated_at, viewerTimezone)} · Available in Custom Docs tab
                   </span>
                 )}
@@ -437,24 +437,24 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
         {/* Air Freight Tracking Summary OR MarineTraffic Live Container/Vessel Tracking */}
         {isAirFreight ? (
-          <div className="rounded-xl border border-[#C4D0E2] bg-blue-50/50 p-4 space-y-3 text-xs">
+          <div className="rounded-xl border border-[#BFDBFE] bg-blue-50/50 p-4 space-y-3 text-xs">
             <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
               <div>
-                <div className="text-[#6D675C]">Air Carrier Name</div>
-                <div className="mt-0.5 font-bold text-[#1C242B]">{carrierInput || 'Not assigned'}</div>
+                <div className="text-[#64748B]">Air Carrier Name</div>
+                <div className="mt-0.5 font-bold text-[#0F172A]">{carrierInput || 'Not assigned'}</div>
               </div>
               <div>
-                <div className="text-[#6D675C]">Air Tracking Number / AWB</div>
-                <div className="mt-0.5 font-bold font-mono-tabular text-[#1B365D]">{trackingInput || 'Pending AWB'}</div>
+                <div className="text-[#64748B]">Air Tracking Number / AWB</div>
+                <div className="mt-0.5 font-bold font-mono-tabular text-[#1D5CF0]">{trackingInput || 'Pending AWB'}</div>
               </div>
               <div>
-                <div className="text-[#6D675C]">Flight / Service</div>
-                <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">{flightInput || '—'}</div>
+                <div className="text-[#64748B]">Flight / Service</div>
+                <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">{flightInput || '—'}</div>
               </div>
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-[#6D675C]">Airport Route &amp; ETA</div>
-                  <div className="mt-0.5 font-bold font-mono-tabular text-[#1C242B]">
+                  <div className="text-[#64748B]">Airport Route &amp; ETA</div>
+                  <div className="mt-0.5 font-bold font-mono-tabular text-[#0F172A]">
                     {polInput || 'Origin'} → {podInput || 'Dest'} ({etaInput || 'TBD'})
                   </div>
                 </div>
@@ -467,7 +467,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     })}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#9FB2CE] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1B365D] hover:bg-[#F2F5FA] whitespace-nowrap"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#93C5FD] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF] whitespace-nowrap"
                   >
                     Live Air Track <ExternalLink className="h-3.5 w-3.5" />
                   </a>
@@ -476,15 +476,15 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             </div>
           </div>
         ) : (
-          <div className="rounded-xl border border-[#C4D0E2] bg-blue-50/40 p-4 space-y-3 text-xs">
+          <div className="rounded-xl border border-[#BFDBFE] bg-blue-50/40 p-4 space-y-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <MapPin className="h-4 w-4 text-[#1B365D]" />
+                <MapPin className="h-4 w-4 text-[#1D5CF0]" />
                 <div>
-                  <div className="font-semibold text-[#1C242B]">
+                  <div className="font-semibold text-[#0F172A]">
                     MarineTraffic Live Container &amp; Vessel AIS Tracking
                   </div>
-                  <div className="text-[#5C584F]">
+                  <div className="text-[#475569]">
                     Vessel: <b>{vesselInput || 'TBD'}</b>
                     {vesselImoInput ? ` · IMO ${vesselImoInput}` : ''}
                     {vesselMmsiInput ? ` · MMSI ${vesselMmsiInput}` : ''}
@@ -500,14 +500,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   })}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1B365D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#132744] whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap"
                 >
                   Open Vessel on MarineTraffic <ExternalLink className="h-3.5 w-3.5" />
                 </a>
                 <button
                   type="button"
                   onClick={() => setShowMarineMap((v) => !v)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-1.5 text-xs font-semibold text-[#36332C] hover:bg-[#FAF8F4] whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
                 >
                   {showMarineMap ? 'Hide Live AIS Map' : 'Show Live MarineTraffic Map'}
                 </button>
@@ -516,14 +516,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
             {containers.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[#5C584F] font-medium">Track Container on MarineTraffic:</span>
+                <span className="text-[#475569] font-medium">Track Container on MarineTraffic:</span>
                 {containers.map((c) => (
                   <a
                     key={c.id}
                     href={getMarineTrafficContainerUrl(c.container_no)}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border border-[#B8AE9A] bg-white px-2.5 py-1 font-mono-tabular font-semibold text-[#1B365D] hover:border-[#1B365D] hover:bg-[#F2F5FA]"
+                    className="inline-flex items-center gap-1 rounded-md border border-[#CBD5E1] bg-white px-2.5 py-1 font-mono-tabular font-semibold text-[#1D5CF0] hover:border-[#1D5CF0] hover:bg-[#EFF6FF]"
                   >
                     {c.container_no} <ExternalLink className="h-3 w-3" />
                   </a>
@@ -533,7 +533,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
             {showMarineMap && (
               <div className="space-y-2">
-                <div className="overflow-hidden rounded-lg border border-[#B8AE9A] bg-white">
+                <div className="overflow-hidden rounded-lg border border-[#CBD5E1] bg-white">
                   <iframe
                     title={`MarineTraffic Live AIS — ${vesselInput || shipment.reference}`}
                     src={getMarineTrafficEmbedUrl({ mmsi: vesselMmsiInput, imo: vesselImoInput })}
@@ -542,7 +542,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     referrerPolicy="no-referrer-when-downgrade"
                   />
                 </div>
-                <p className="text-[11px] text-[#6D675C]">
+                <p className="text-[11px] text-[#64748B]">
                   Live AIS map stream via MarineTraffic. If your browser blocks third-party embeds, use the direct MarineTraffic tracking links above.
                 </p>
               </div>
@@ -569,14 +569,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 status: statusInput,
               });
             }}
-            className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-3.5 text-xs"
+            className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
           >
-            <label className="block font-medium text-[#36332C]">
+            <label className="block font-medium text-[#334155]">
               Freight Mode
               <select
                 value={freightModeInput}
                 onChange={(e) => setFreightModeInput(e.target.value as FreightMode)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
               >
                 <option value="Container">Sea Container</option>
                 <option value="Air Freight">Air Freight</option>
@@ -585,98 +585,98 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
 
             {isAirFreight ? (
               <>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Air Carrier Name
                   <input
                     value={carrierInput}
                     onChange={(e) => setCarrierInput(e.target.value)}
                     placeholder="Air New Zealand Cargo / DHL"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Tracking Number / AWB
                   <input
                     value={trackingInput}
                     onChange={(e) => setTrackingInput(e.target.value)}
                     placeholder="AWB-086-77492011"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Flight Number
                   <input
                     value={flightInput}
                     onChange={(e) => setFlightInput(e.target.value)}
                     placeholder="NZ1088"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
                   />
                 </label>
               </>
             ) : (
               <>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Vessel Name &amp; Voyage
                   <input
                     value={vesselInput}
                     onChange={(e) => setVesselInput(e.target.value)}
                     placeholder="Maersk Sealand V.412S"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Vessel IMO (MarineTraffic)
                   <input
                     value={vesselImoInput}
                     onChange={(e) => setVesselImoInput(e.target.value)}
                     placeholder="9632179"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
                   />
                 </label>
-                <label className="block font-medium text-[#36332C]">
+                <label className="block font-medium text-[#334155]">
                   Vessel MMSI (Live AIS Map)
                   <input
                     value={vesselMmsiInput}
                     onChange={(e) => setVesselMmsiInput(e.target.value)}
                     placeholder="219022481"
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
                   />
                 </label>
               </>
             )}
 
-            <label className="block font-medium text-[#36332C]">
+            <label className="block font-medium text-[#334155]">
               Origin (POL / Airport)
               <input
                 value={polInput}
                 onChange={(e) => setPolInput(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
               />
             </label>
-            <label className="block font-medium text-[#36332C]">
+            <label className="block font-medium text-[#334155]">
               Destination (POD / Airport)
               <input
                 value={podInput}
                 onChange={(e) => setPodInput(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
               />
             </label>
-            <label className="block font-medium text-[#36332C]">
+            <label className="block font-medium text-[#334155]">
               ETA
               <input
                 type="date"
                 value={etaInput}
                 onChange={(e) => setEtaInput(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
               />
             </label>
             <div className="flex gap-2 items-end">
-              <label className="flex-1 block font-medium text-[#36332C]">
+              <label className="flex-1 block font-medium text-[#334155]">
                 Status
                 <select
                   value={statusInput}
                   onChange={(e) => setStatusInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] bg-white px-2.5 py-1.5 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                 >
                   {['Planned', 'Booked', 'In Transit', 'Arrived', 'Received'].map((s) => (
                     <option key={s} value={s}>
@@ -704,27 +704,27 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             const totalCtns = cAllocs.reduce((s, a) => s + a.cartons, 0);
             const pctCbm = Math.min(100, Math.round((usedCbm / c.max_cbm) * 100));
             return (
-              <div key={c.id} className="rounded-xl border border-[#D5CEBE] bg-[#FAF8F4] p-4 space-y-2">
+              <div key={c.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono-tabular font-bold text-[#1C242B]">{c.container_no}</span>
+                  <span className="font-mono-tabular font-bold text-[#0F172A]">{c.container_no}</span>
                   <div className="flex items-center gap-2">
-                    <span className="text-xs text-[#5C584F]">{c.size}</span>
+                    <span className="text-xs text-[#475569]">{c.size}</span>
                     <a
                       href={getMarineTrafficContainerUrl(c.container_no)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-[#C4D0E2] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1B365D] hover:bg-[#F2F5FA]"
+                      className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF]"
                     >
                       MarineTraffic <ExternalLink className="h-3 w-3" />
                     </a>
                   </div>
                 </div>
-                <div className="text-xs text-[#5C584F] font-mono-tabular">
+                <div className="text-xs text-[#475569] font-mono-tabular">
                   {totalCtns} ctns · {usedCbm.toFixed(4)} / {c.max_cbm} CBM ({pctCbm}%) · {usedKg.toFixed(2)} / {c.max_kg} kg
                   {c.seal_no ? ` · Seal ${c.seal_no}` : ''}
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                  <div className="h-full bg-[#1B365D]" style={{ width: `${pctCbm}%` }} />
+                  <div className="h-full bg-[#1D5CF0]" style={{ width: `${pctCbm}%` }} />
                 </div>
               </div>
             );
@@ -735,19 +735,19 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <form
               onSubmit={handleAllocateSubmit}
-              className={`${isAirFreight ? 'lg:col-span-3' : 'lg:col-span-2'} rounded-xl border border-[#D5CEBE] p-4 space-y-3`}
+              className={`${isAirFreight ? 'lg:col-span-3' : 'lg:col-span-2'} rounded-xl border border-[#E2E8F0] p-4 space-y-3`}
             >
-              <h3 className="text-sm font-semibold text-[#1C242B]">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
                 {isAirFreight ? 'Allocate Partial PO Quantity to Air Freight' : 'Allocate Partial PO Quantity to Container'}
               </h3>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {!isAirFreight && (
-                  <label className="block text-xs font-medium text-[#36332C]">
+                  <label className="block text-xs font-medium text-[#334155]">
                     Container
                     <select
                       value={selectedContainerId}
                       onChange={(e) => setSelectedContainerId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-xs font-mono-tabular"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
                     >
                       {containers.map((c) => (
                         <option key={c.id} value={c.id}>
@@ -757,12 +757,12 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     </select>
                   </label>
                 )}
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   PO Product Line
                   <select
                     value={selectedLineId}
                     onChange={(e) => setSelectedLineId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-xs"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
                   >
                     {allPOLines.slice(0, 60).map((l) => {
                       const rem = Math.max(0, Number(l.quantity) - (allocatedTotalByLine.get(l.id) || 0));
@@ -775,7 +775,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     })}
                   </select>
                 </label>
-                <label className="block text-xs font-medium text-[#36332C]">
+                <label className="block text-xs font-medium text-[#334155]">
                   Allocate Qty (Max {remainingForSelected})
                   <input
                     type="number"
@@ -783,14 +783,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     step="any"
                     value={allocQty}
                     onChange={(e) => setAllocQty(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-xs font-mono-tabular"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
                   />
                 </label>
               </div>
               {allocError && <p className="text-xs font-medium text-red-600">{allocError}</p>}
               <button
                 type="submit"
-                className="rounded-lg bg-[#1B365D] px-4 py-2 text-xs font-semibold text-white hover:bg-[#132744]"
+                className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
               >
                 {isAirFreight ? 'Allocate to Air Freight' : 'Allocate to Container'}
               </button>
@@ -810,25 +810,25 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   });
                   setNewContainerNo('');
                 }}
-                className="rounded-xl border border-[#D5CEBE] p-4 space-y-3"
+                className="rounded-xl border border-[#E2E8F0] p-4 space-y-3"
               >
-              <h3 className="text-sm font-semibold text-[#1C242B]">Add Container</h3>
-              <label className="block text-xs font-medium text-[#36332C]">
+              <h3 className="text-sm font-semibold text-[#0F172A]">Add Container</h3>
+              <label className="block text-xs font-medium text-[#334155]">
                 Container No
                 <input
                   required
                   value={newContainerNo}
                   onChange={(e) => setNewContainerNo(e.target.value)}
                   placeholder="MSKU9012345"
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-xs font-mono-tabular"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
                 />
               </label>
-              <label className="block text-xs font-medium text-[#36332C]">
+              <label className="block text-xs font-medium text-[#334155]">
                 Size / Type
                 <select
                   value={newContainerSize}
                   onChange={(e) => setNewContainerSize(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#B8AE9A] px-2.5 py-2 text-xs"
+                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
                 >
                   <option>40HC (High Cube)</option>
                   <option>40GP (Standard)</option>
@@ -837,7 +837,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               </label>
               <button
                 type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#B8AE9A] bg-white px-3 py-2 text-xs font-medium text-[#36332C] hover:bg-[#FAF8F4]"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
               >
                 <PackagePlus className="h-3.5 w-3.5" /> Add Container
               </button>
@@ -847,9 +847,9 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
         )}
 
         {/* Allocated Lines Table */}
-        <div className="overflow-x-auto rounded-xl border border-[#D5CEBE]">
+        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-[#FAF8F4] text-[11px] font-semibold text-[#5C584F] border-b border-[#D5CEBE]">
+            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-3 py-2.5">{isAirFreight ? 'Air Waybill / Mode' : 'Container'}</th>
                 <th className="px-3 py-2.5">PO Ref</th>
@@ -863,19 +863,19 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 <th className="px-3 py-2.5 text-right">Net kg</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#E6E0D4]">
+            <tbody className="divide-y divide-[#F1F5F9]">
               {shipmentAllocations.map((a) => {
                 const l = lineById.get(a.po_line_id);
                 const po = poById.get(a.po_id);
                 const cnt = a.container_id ? containerById.get(a.container_id) : undefined;
                 return (
-                  <tr key={a.id} className="hover:bg-[#FAF8F4]">
+                  <tr key={a.id} className="hover:bg-[#F8FAFC]">
                     <td className="px-3 py-2 font-mono-tabular font-semibold">
                       {cnt?.container_no || (a.freight_mode === 'Air Freight' || isAirFreight ? trackingInput || 'Air Freight' : a.container_id || '—')}
                     </td>
                     <td className="px-3 py-2 font-mono-tabular">{po?.reference || a.po_id}</td>
                     <td className="px-3 py-2 font-mono-tabular font-semibold">{l?.internal_sku || '—'}</td>
-                    <td className="px-3 py-2 font-mono-tabular text-[#5C584F]">{l?.supplier_sku || '—'}</td>
+                    <td className="px-3 py-2 font-mono-tabular text-[#475569]">{l?.supplier_sku || '—'}</td>
                     <td className="px-3 py-2">{l?.name || '—'}</td>
                     <td className="px-3 py-2 text-right font-mono-tabular">
                       {a.allocated_qty} {l?.unit || ''}
@@ -889,7 +889,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               })}
               {shipmentAllocations.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-[#6D675C]">
+                  <td colSpan={10} className="px-4 py-8 text-center text-[#64748B]">
                     No partial allocations recorded on this shipment yet.
                   </td>
                 </tr>
