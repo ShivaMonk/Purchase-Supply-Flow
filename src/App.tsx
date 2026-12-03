@@ -68,6 +68,17 @@ import {
 } from './lib/calculations';
 import { buildCustomDocLinkIndex, getCustomDocsForRecord } from './lib/customDocLinks';
 import { buildDraftBillOfLadingXlsx } from './lib/excelBL';
+import { resolvePOStatusOnLineChange, shouldAutoConfirmDraftPO } from './lib/poStatus';
+import {
+  computeNextRfqStatusAndProgress,
+  getHeldConsolidationLines,
+  getTransferredPoRefByRfqLineId,
+  getTransferredRfqLineIds,
+  isRfqLineHeldForConsolidation,
+  isRfqLineTransferred,
+  selectTransferableConsolidatedLines,
+  type RFQApprovalTransferMode,
+} from './lib/rfqConsolidation';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -92,6 +103,7 @@ import {
   createRecordInFirestore,
   createSupplierInFirestore,
   declineAccessRequestInFirestore,
+  deleteAllocationInFirestore,
   deleteCustomDocInFirestore,
   deleteProfileInFirestore,
   markAlertsSeenInFirestore,
@@ -198,6 +210,8 @@ export default function App() {
   const [authBusy, setAuthBusy] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
   const bootstrapAttemptedRef = useRef<string | null>(null);
+  const autoConfirmedPoIdsRef = useRef<Set<string>>(new Set());
+  const inFlightRfqLineIdsRef = useRef<Set<string>>(new Set());
 
   // Pending Access Request Form State (self-submitted — never sets role or supplier_id)
   const [reqName, setReqName] = useState('');
@@ -245,6 +259,7 @@ export default function App() {
   const [freightConsolidatorConfig, setFreightConsolidatorConfig] = useState<{
     initialPO: SFRecord | null;
     initialLineIds: string[];
+    initialShipment?: SFRecord | null;
     prefillFromQuote?: FreightQuote | null;
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
@@ -392,6 +407,9 @@ export default function App() {
   const isImporterAdmin =
     activeProfile?.role === 'importer' && activeProfile?.team_role === 'admin';
   const has = (cap: PermissionKey) => permissions.includes(cap);
+  const canSupplierShip = !isStaff && (has('shipping') || has('quote') || has('confirm'));
+  const canAutoConfirmDraftPO =
+    isImporterAdmin || (isStaff ? has('orders') || has('confirm') : has('confirm') || has('production'));
 
   // 4. Subscribe to Firestore Business Collections ONLY After Admin-Approved Profile Is Verified
   const activeUid = activeProfile?.id || '';
@@ -636,6 +654,18 @@ export default function App() {
     () => (activeProfile ? records.filter((r) => canAccessRecord(activeProfile, r.supplier_id)) : []),
     [records, activeProfile],
   );
+  const transferredRfqLineIds = useMemo(
+    () => getTransferredRfqLineIds(visibleRecords),
+    [visibleRecords],
+  );
+  const transferredPoRefByRfqLineId = useMemo(
+    () => getTransferredPoRefByRfqLineId(visibleRecords),
+    [visibleRecords],
+  );
+  const heldConsolidationCount = useMemo(
+    () => getHeldConsolidationLines(visibleRecords, { transferredLineIds: transferredRfqLineIds }).length,
+    [visibleRecords, transferredRfqLineIds],
+  );
   const visibleProducts = useMemo(
     () => (activeProfile ? products.filter((p) => canAccessRecord(activeProfile, p.supplier_id)) : []),
     [products, activeProfile],
@@ -678,6 +708,40 @@ export default function App() {
     () => (activeProfile ? freightQuotes.filter((q) => canAccessRecord(activeProfile, q.supplier_id)) : []),
     [freightQuotes, activeProfile],
   );
+
+  // Backfill existing Draft POs (e.g. PO-2026-287) whose lines are already confirmed by both importer and supplier.
+  // Later statuses (In Production, In Transit, Completed, etc.) are never overwritten.
+  useEffect(() => {
+    if (!activeProfile || !canAutoConfirmDraftPO) return;
+    const qualifying = visibleRecords.filter(
+      (r) => shouldAutoConfirmDraftPO(r) && !autoConfirmedPoIdsRef.current.has(r.id),
+    );
+    if (qualifying.length === 0) return;
+
+    for (const po of qualifying) {
+      autoConfirmedPoIdsRef.current.add(po.id);
+    }
+
+    void (async () => {
+      for (const po of qualifying) {
+        const now = new Date().toISOString();
+        try {
+          await updateRecordInFirestore(po.id, { status: 'Confirmed', updated_at: now });
+          logActivity(
+            'PO',
+            po.id,
+            po.reference,
+            'PO_STATUS_CONFIRMED',
+            `Automatically updated ${po.reference} status from Draft to Confirmed after both importer and supplier confirmed all ${po.po_lines?.length || 0} line(s).`,
+            po.supplier_id,
+          );
+        } catch (err) {
+          console.warn(`Could not auto-confirm Draft PO ${po.reference}:`, err);
+          autoConfirmedPoIdsRef.current.delete(po.id);
+        }
+      }
+    })();
+  }, [activeProfile, canAutoConfirmDraftPO, visibleRecords]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
@@ -1065,12 +1129,15 @@ export default function App() {
               ...orig,
               supplier_sku: (l.supplier_sku || '').trim(),
               price: l.price,
-              approval_status: l.approval_status,
+              approval_status: orig.consolidated_po_id ? orig.approval_status : l.approval_status,
             };
           })
         : data.lines.map((l) => {
             const orig = existingRfq?.rfq_lines?.find((o) => o.id === l.id);
             if (!orig) return l;
+            if (orig.consolidated_po_id) {
+              return orig;
+            }
             // Importer owns internal_sku & specs; preserve Supplier's supplier_sku unless switched to a different catalogue product
             const switchedCatalogueProduct = Boolean(l.product_id && l.product_id !== orig.product_id);
             return {
@@ -1163,14 +1230,32 @@ export default function App() {
     lineIds: string[],
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     negotiationNote?: string,
+    transferMode: RFQApprovalTransferMode = 'immediate',
   ) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
     const targetRfq = records.find((r) => r.id === rfqId);
     if (!targetRfq) return;
 
+    const alreadyTransferredIds = getTransferredRfqLineIds(records);
+    const requestedSet = new Set(lineIds);
+    const eligibleIds = (targetRfq.rfq_lines || [])
+      .filter(
+        (l) =>
+          requestedSet.has(l.id) &&
+          !isRfqLineTransferred(l, alreadyTransferredIds) &&
+          !inFlightRfqLineIdsRef.current.has(l.id),
+      )
+      .map((l) => l.id);
+
+    if (eligibleIds.length === 0) {
+      notify('Selected line(s) have already been transferred to a Purchase Order.');
+      return;
+    }
+
+    const eligibleSet = new Set(eligibleIds);
     const updatedLines = (targetRfq.rfq_lines || []).map((l) =>
-      lineIds.includes(l.id)
+      eligibleSet.has(l.id)
         ? {
             ...l,
             approval_status: decision,
@@ -1186,137 +1271,12 @@ export default function App() {
     );
 
     runAsync(async () => {
-      if (decision === 'Approved') {
-        const linesToMove = updatedLines.filter(
-          (l) => lineIds.includes(l.id) && l.approval_status === 'Approved' && !l.consolidated_po_id,
-        );
-
-        let movedPoRef = '';
-        let finalLines = updatedLines;
-
-        if (linesToMove.length > 0) {
-          // Reuse an existing Draft PO already started from this RFQ (same supplier & currency), or create a new PO straight away
-          const existingDraftPo = records.find(
-            (r) =>
-              r.kind === 'PO' &&
-              r.status === 'Draft' &&
-              r.supplier_id === targetRfq.supplier_id &&
-              r.currency === targetRfq.currency &&
-              (r.po_lines || []).some((pl) => pl.source_rfq_id === targetRfq.id),
-          );
-
-          const targetPoId = existingDraftPo ? existingDraftPo.id : `rec-po-${Date.now()}`;
-          const targetPoRef = existingDraftPo
-            ? existingDraftPo.reference
-            : `PO-2026-${Math.floor(120 + (Date.now() % 850))}`;
-          movedPoRef = targetPoRef;
-
-          const startLineNo = existingDraftPo ? (existingDraftPo.po_lines?.length || 0) + 1 : 1;
-          const newPoLines: POLine[] = linesToMove.map((l, idx) => ({
-            id: `pol-${Date.now()}-${idx + 1}`,
-            po_id: targetPoId,
-            line_no: startLineNo + idx,
-            source_rfq_id: targetRfq.id,
-            source_rfq_ref: targetRfq.reference,
-            source_rfq_line_id: l.id,
-            product_id: l.product_id,
-            internal_sku: l.internal_sku,
-            supplier_sku: l.supplier_sku,
-            name: l.description,
-            quantity: l.approved_qty || l.quantity,
-            unit: l.unit,
-            unit_price: l.price || l.target || '0.00',
-            units_per_carton: l.units_per_carton || 1,
-            carton_cbm: l.carton_cbm || '0.0000',
-            carton_gross_kg: l.carton_gross_kg || '0.00',
-            carton_net_kg: l.carton_net_kg || '0.00',
-            supplier_confirmed: false,
-            importer_confirmed: true,
-            importer_confirmed_by: activeProfile.name,
-            importer_confirmed_at: now,
-            production_status: 'Pending',
-          }));
-
-          if (existingDraftPo) {
-            const mergedPoLines = [...(existingDraftPo.po_lines || []), ...newPoLines];
-            const summary = summarizePOLines(mergedPoLines);
-            await updateRecordInFirestore(existingDraftPo.id, {
-              po_lines: mergedPoLines,
-              amount: formatPlainScaled(summary.totalAmountCents, 2),
-              updated_at: now,
-            });
-          } else {
-            const summary = summarizePOLines(newPoLines);
-            const newPO: SFRecord = {
-              id: targetPoId,
-              kind: 'PO',
-              reference: targetPoRef,
-              title: targetRfq.title,
-              supplier_id: targetRfq.supplier_id,
-              status: 'Draft',
-              currency: targetRfq.currency,
-              progress: 10,
-              amount: formatPlainScaled(summary.totalAmountCents, 2),
-              incoterms: 'FOB',
-              sf21_source: 'rfq-auto',
-              details: `Automatically created from approved items on ${targetRfq.reference}.`,
-              created_at: now,
-              updated_at: now,
-              po_lines: newPoLines,
-            };
-            await createRecordInFirestore(newPO);
-          }
-
-          const movedIds = new Set(linesToMove.map((l) => l.id));
-          finalLines = updatedLines.map((l) =>
-            movedIds.has(l.id) ? { ...l, consolidated_po_id: targetPoId } : l,
-          );
-
-          const newPrices: PriceHistoryEntry[] = newPoLines.map((l, i) => ({
-            id: `ph-po-${Date.now()}-${i}`,
-            product_id: l.product_id,
-            internal_sku: l.internal_sku,
-            supplier_sku: l.supplier_sku,
-            supplier_id: targetRfq.supplier_id,
-            currency: targetRfq.currency,
-            unit_price: l.unit_price,
-            source_type: 'PO',
-            source_ref: targetPoRef,
-            recorded_at: now,
-          }));
-          await createPriceHistoryBatch(newPrices);
-
-          await createAlertInFirestore({
-            id: `al-po-${Date.now()}`,
-            record_id: targetPoId,
-            supplier_id: targetRfq.supplier_id,
-            user_id: activeProfile.id,
-            body: `${targetRfq.reference}: ${linesToMove.length} approved item(s) moved straight to ${targetPoRef}`,
-            seen: false,
-            created_at: now,
-          });
-
-          logActivity(
-            'PO',
-            targetPoId,
-            targetPoRef,
-            'RFQ_APPROVED_TO_PO',
-            `Approved ${linesToMove.length} line(s) from ${targetRfq.reference} and moved straight to ${targetPoRef}.`,
-            targetRfq.supplier_id,
-          );
-        }
-
-        const approvedCount = finalLines.filter((l) => l.approval_status === 'Approved').length;
-        const hasPendingOrNegotiate = finalLines.some(
-          (l) => l.approval_status === 'Pending' || l.approval_status === 'Negotiate',
-        );
-        const nextRfqStatus =
-          !hasPendingOrNegotiate && approvedCount > 0 ? 'Converted' : targetRfq.status;
-        const nextRfqProgress =
-          finalLines.length > 0 ? Math.round((approvedCount / finalLines.length) * 100) : 100;
+      if (decision === 'Approved' && transferMode === 'hold') {
+        const { status: nextRfqStatus, progress: nextRfqProgress } =
+          computeNextRfqStatusAndProgress(targetRfq.status, updatedLines, alreadyTransferredIds);
 
         await updateRecordInFirestore(rfqId, {
-          rfq_lines: finalLines,
+          rfq_lines: updatedLines,
           status: nextRfqStatus,
           progress: nextRfqProgress,
           updated_at: now,
@@ -1326,22 +1286,179 @@ export default function App() {
           'RFQ',
           rfqId,
           targetRfq.reference,
-          'RFQ_LINES_APPROVED',
-          movedPoRef
-            ? `Approved ${lineIds.length} product line(s) on ${targetRfq.reference} and moved straight to ${movedPoRef}.`
-            : `Approved ${lineIds.length} product line(s) on ${targetRfq.reference}.`,
+          'RFQ_APPROVED_FOR_CONSOLIDATION',
+          `Approved ${eligibleIds.length} product line(s) on ${targetRfq.reference} and held for multi-RFQ consolidation.`,
           targetRfq.supplier_id,
         );
         notify(
-          movedPoRef
-            ? `Approved ${lineIds.length} item(s) and moved straight to Purchase Order ${movedPoRef}.`
-            : `Approved ${lineIds.length} RFQ line(s).`,
+          `Approved ${eligibleIds.length} item(s) on ${targetRfq.reference} and held for multi-RFQ consolidation. Use "Consolidate to PO" when ready.`,
         );
         return;
       }
 
+      if (decision === 'Approved') {
+        const linesToMove = updatedLines.filter(
+          (l) =>
+            eligibleSet.has(l.id) &&
+            l.approval_status === 'Approved' &&
+            !isRfqLineTransferred(l, alreadyTransferredIds),
+        );
+
+        linesToMove.forEach((l) => inFlightRfqLineIdsRef.current.add(l.id));
+        try {
+          let movedPoRef = '';
+          let finalLines = updatedLines;
+
+          if (linesToMove.length > 0) {
+            // Reuse an existing Draft PO already started from this RFQ (same supplier & currency), or create a new PO straight away
+            const existingDraftPo = records.find(
+              (r) =>
+                r.kind === 'PO' &&
+                r.status === 'Draft' &&
+                r.supplier_id === targetRfq.supplier_id &&
+                r.currency === targetRfq.currency &&
+                (r.po_lines || []).some((pl) => pl.source_rfq_id === targetRfq.id),
+            );
+
+            const targetPoId = existingDraftPo ? existingDraftPo.id : `rec-po-${Date.now()}`;
+            const targetPoRef = existingDraftPo
+              ? existingDraftPo.reference
+              : `PO-2026-${Math.floor(120 + (Date.now() % 850))}`;
+            movedPoRef = targetPoRef;
+
+            const startLineNo = existingDraftPo ? (existingDraftPo.po_lines?.length || 0) + 1 : 1;
+            const newPoLines: POLine[] = linesToMove.map((l, idx) => ({
+              id: `pol-${Date.now()}-${idx + 1}`,
+              po_id: targetPoId,
+              line_no: startLineNo + idx,
+              source_rfq_id: targetRfq.id,
+              source_rfq_ref: targetRfq.reference,
+              source_rfq_line_id: l.id,
+              product_id: l.product_id,
+              internal_sku: l.internal_sku,
+              supplier_sku: l.supplier_sku,
+              name: l.description,
+              quantity: l.approved_qty || l.quantity,
+              unit: l.unit,
+              unit_price: l.price || l.target || '0.00',
+              units_per_carton: l.units_per_carton || 1,
+              carton_cbm: l.carton_cbm || '0.0000',
+              carton_gross_kg: l.carton_gross_kg || '0.00',
+              carton_net_kg: l.carton_net_kg || '0.00',
+              supplier_confirmed: false,
+              importer_confirmed: true,
+              importer_confirmed_by: activeProfile.name,
+              importer_confirmed_at: now,
+            }));
+
+            if (existingDraftPo) {
+              const mergedPoLines = [...(existingDraftPo.po_lines || []), ...newPoLines];
+              const summary = summarizePOLines(mergedPoLines);
+              await updateRecordInFirestore(existingDraftPo.id, {
+                po_lines: mergedPoLines,
+                amount: formatPlainScaled(summary.totalAmountCents, 2),
+                updated_at: now,
+              });
+            } else {
+              const summary = summarizePOLines(newPoLines);
+              const newPO: SFRecord = {
+                id: targetPoId,
+                kind: 'PO',
+                reference: targetPoRef,
+                title: targetRfq.title,
+                supplier_id: targetRfq.supplier_id,
+                status: 'Draft',
+                currency: targetRfq.currency,
+                progress: 10,
+                amount: formatPlainScaled(summary.totalAmountCents, 2),
+                incoterms: 'FOB',
+                sf21_source: 'rfq-auto',
+                details: `Automatically created from approved items on ${targetRfq.reference}.`,
+                created_at: now,
+                updated_at: now,
+                po_lines: newPoLines,
+              };
+              await createRecordInFirestore(newPO);
+            }
+
+            const movedIds = new Set(linesToMove.map((l) => l.id));
+            finalLines = updatedLines.map((l) =>
+              movedIds.has(l.id) ? { ...l, consolidated_po_id: targetPoId } : l,
+            );
+
+            const newPrices: PriceHistoryEntry[] = newPoLines.map((l, i) => ({
+              id: `ph-po-${Date.now()}-${i}`,
+              product_id: l.product_id,
+              internal_sku: l.internal_sku,
+              supplier_sku: l.supplier_sku,
+              supplier_id: targetRfq.supplier_id,
+              currency: targetRfq.currency,
+              unit_price: l.unit_price,
+              source_type: 'PO',
+              source_ref: targetPoRef,
+              recorded_at: now,
+            }));
+            await createPriceHistoryBatch(newPrices);
+
+            await createAlertInFirestore({
+              id: `al-po-${Date.now()}`,
+              record_id: targetPoId,
+              supplier_id: targetRfq.supplier_id,
+              user_id: activeProfile.id,
+              body: `${targetRfq.reference}: ${linesToMove.length} approved item(s) moved straight to ${targetPoRef}`,
+              seen: false,
+              created_at: now,
+            });
+
+            logActivity(
+              'PO',
+              targetPoId,
+              targetPoRef,
+              'RFQ_APPROVED_TO_PO',
+              `Approved ${linesToMove.length} line(s) from ${targetRfq.reference} and moved straight to ${targetPoRef}.`,
+              targetRfq.supplier_id,
+            );
+          }
+
+          const updatedTransferred = new Set(alreadyTransferredIds);
+          linesToMove.forEach((l) => updatedTransferred.add(l.id));
+          const { status: nextRfqStatus, progress: nextRfqProgress } =
+            computeNextRfqStatusAndProgress(targetRfq.status, finalLines, updatedTransferred);
+
+          await updateRecordInFirestore(rfqId, {
+            rfq_lines: finalLines,
+            status: nextRfqStatus,
+            progress: nextRfqProgress,
+            updated_at: now,
+          });
+
+          logActivity(
+            'RFQ',
+            rfqId,
+            targetRfq.reference,
+            'RFQ_LINES_APPROVED',
+            movedPoRef
+              ? `Approved ${eligibleIds.length} product line(s) on ${targetRfq.reference} and moved straight to ${movedPoRef}.`
+              : `Approved ${eligibleIds.length} product line(s) on ${targetRfq.reference}.`,
+            targetRfq.supplier_id,
+          );
+          notify(
+            movedPoRef
+              ? `Approved ${eligibleIds.length} item(s) and moved straight to Purchase Order ${movedPoRef}.`
+              : `Approved ${eligibleIds.length} RFQ line(s).`,
+          );
+        } finally {
+          linesToMove.forEach((l) => inFlightRfqLineIdsRef.current.delete(l.id));
+        }
+        return;
+      }
+
+      const { status: nextRfqStatus, progress: nextRfqProgress } =
+        computeNextRfqStatusAndProgress(targetRfq.status, updatedLines, alreadyTransferredIds);
       await updateRecordInFirestore(rfqId, {
         rfq_lines: updatedLines,
+        status: nextRfqStatus,
+        progress: nextRfqProgress,
         updated_at: now,
       });
       if (decision === 'Negotiate') {
@@ -1350,7 +1467,7 @@ export default function App() {
           record_id: rfqId,
           supplier_id: targetRfq.supplier_id,
           user_id: activeProfile.id,
-          body: `${targetRfq.reference}: Importer marked ${lineIds.length} line(s) for Negotiation${
+          body: `${targetRfq.reference}: Importer marked ${eligibleIds.length} line(s) for Negotiation${
             negotiationNote ? ` (${negotiationNote})` : ''
           }`,
           seen: false,
@@ -1362,10 +1479,10 @@ export default function App() {
         rfqId,
         targetRfq.reference,
         `RFQ_LINES_${decision.toUpperCase()}`,
-        `${decision} ${lineIds.length} product line(s) on ${targetRfq.reference}.`,
+        `${decision} ${eligibleIds.length} product line(s) on ${targetRfq.reference}.`,
         targetRfq.supplier_id,
       );
-      notify(`${decision} ${lineIds.length} RFQ line(s).`);
+      notify(`${decision} ${eligibleIds.length} RFQ line(s).`);
     });
   };
 
@@ -1379,11 +1496,33 @@ export default function App() {
     pod: string;
     lines: Omit<POLine, 'po_id'>[];
   }) => {
+    const { eligibleLines, skippedCount } = selectTransferableConsolidatedLines(
+      records,
+      payload,
+      inFlightRfqLineIdsRef.current,
+    );
+
+    if (eligibleLines.length === 0) {
+      notify(
+        'No eligible lines could be consolidated — they may have already been transferred or belong to a different supplier/currency.',
+      );
+      return;
+    }
+
     const now = new Date().toISOString();
     const poId = `rec-po-${Date.now()}`;
-    const poLines: POLine[] = payload.lines.map((l) => ({ ...l, po_id: poId }));
+    const poLines: POLine[] = eligibleLines.map((l) => ({
+      ...l,
+      po_id: poId,
+      supplier_confirmed: false,
+      importer_confirmed: true,
+      importer_confirmed_by: l.importer_confirmed_by || activeProfile?.name || 'Importer',
+      importer_confirmed_at: l.importer_confirmed_at || now,
+    }));
     const summary = summarizePOLines(poLines);
-    const usedRfqLineIds = new Set(poLines.map((l) => l.source_rfq_line_id).filter(Boolean));
+    const usedRfqLineIds = new Set(
+      poLines.map((l) => l.source_rfq_line_id).filter((id): id is string => Boolean(id)),
+    );
     const sourceRefs = [...new Set(poLines.map((l) => l.source_rfq_ref).filter(Boolean))];
 
     const newPO: SFRecord = {
@@ -1409,6 +1548,8 @@ export default function App() {
     const touchedRfqs = records.filter(
       (r) => r.kind === 'RFQ' && (r.rfq_lines || []).some((l) => usedRfqLineIds.has(l.id)),
     );
+    const updatedTransferredIds = new Set(getTransferredRfqLineIds(records));
+    usedRfqLineIds.forEach((id) => updatedTransferredIds.add(id));
 
     const newPrices: PriceHistoryEntry[] = poLines.map((l, i) => ({
       id: `ph-po-${Date.now()}-${i}`,
@@ -1423,29 +1564,56 @@ export default function App() {
       recorded_at: now,
     }));
 
+    usedRfqLineIds.forEach((id) => inFlightRfqLineIdsRef.current.add(id));
     runAsync(async () => {
-      await createRecordInFirestore(newPO);
-      for (const rfq of touchedRfqs) {
-        const nextLines = (rfq.rfq_lines || []).map((l) =>
-          usedRfqLineIds.has(l.id) ? { ...l, consolidated_po_id: poId } : l,
+      try {
+        await createRecordInFirestore(newPO);
+        for (const rfq of touchedRfqs) {
+          const nextLines = (rfq.rfq_lines || []).map((l) =>
+            usedRfqLineIds.has(l.id) ? { ...l, consolidated_po_id: poId } : l,
+          );
+          const { status: nextStatus, progress: nextProgress } =
+            computeNextRfqStatusAndProgress(rfq.status, nextLines, updatedTransferredIds);
+          await updateRecordInFirestore(rfq.id, {
+            rfq_lines: nextLines,
+            status: nextStatus,
+            progress: nextProgress,
+            updated_at: now,
+          });
+        }
+        await createPriceHistoryBatch(newPrices);
+        if (activeProfile) {
+          await createAlertInFirestore({
+            id: `al-po-${Date.now()}`,
+            record_id: poId,
+            supplier_id: payload.supplier_id,
+            user_id: activeProfile.id,
+            body: `Consolidated ${poLines.length} approved line(s) from ${sourceRefs.join(', ')} into ${payload.reference}`,
+            seen: false,
+            created_at: now,
+          });
+        }
+        logActivity(
+          'PO',
+          poId,
+          payload.reference,
+          'MULTI_RFQ_CONSOLIDATED',
+          `Created ${payload.reference} (${poLines.length} lines from ${sourceRefs.join(', ')}) totaling ${moneyText(
+            summary.totalAmountCents,
+            payload.currency,
+          )}.`,
+          payload.supplier_id,
         );
-        await updateRecordInFirestore(rfq.id, { rfq_lines: nextLines, updated_at: now });
+        setShowConsolidator(false);
+        setActivePOId(poId);
+        notify(
+          skippedCount > 0
+            ? `Created ${payload.reference} from ${sourceRefs.length} RFQ(s) (${skippedCount} already-transferred/mismatched line(s) skipped).`
+            : `Created ${payload.reference} from ${sourceRefs.length} RFQ(s).`,
+        );
+      } finally {
+        usedRfqLineIds.forEach((id) => inFlightRfqLineIdsRef.current.delete(id));
       }
-      await createPriceHistoryBatch(newPrices);
-      logActivity(
-        'PO',
-        poId,
-        payload.reference,
-        'MULTI_RFQ_CONSOLIDATED',
-        `Created ${payload.reference} (${poLines.length} lines from ${sourceRefs.join(', ')}) totaling ${moneyText(
-          summary.totalAmountCents,
-          payload.currency,
-        )}.`,
-        payload.supplier_id,
-      );
-      setShowConsolidator(false);
-      setActivePOId(poId);
-      notify(`Created ${payload.reference} from ${sourceRefs.length} RFQ(s).`);
     });
   };
 
@@ -1453,13 +1621,28 @@ export default function App() {
     const now = new Date().toISOString();
     const summary = summarizePOLines(updatedLines);
     const po = records.find((r) => r.id === poId);
+    const nextStatus = po ? resolvePOStatusOnLineChange(po.status, updatedLines) : undefined;
+    const promotedToConfirmed = Boolean(po && nextStatus && nextStatus !== po.status && nextStatus === 'Confirmed');
     runAsync(async () => {
-      await updateRecordInFirestore(poId, {
+      const patch: Record<string, unknown> = {
         amount: formatPlainScaled(summary.totalAmountCents, 2),
         updated_at: now,
         po_lines: updatedLines,
-      });
-      logActivity('PO', poId, po?.reference || poId, 'PO_LINES_UPDATED', summaryDesc, po?.supplier_id);
+      };
+      if (promotedToConfirmed) {
+        patch.status = 'Confirmed';
+      }
+      await updateRecordInFirestore(poId, patch);
+      logActivity(
+        'PO',
+        poId,
+        po?.reference || poId,
+        promotedToConfirmed ? 'PO_STATUS_CONFIRMED' : 'PO_LINES_UPDATED',
+        promotedToConfirmed
+          ? `${summaryDesc} — all lines confirmed by both parties; status updated to Confirmed.`
+          : summaryDesc,
+        po?.supplier_id,
+      );
     });
   };
 
@@ -1485,17 +1668,44 @@ export default function App() {
           };
     });
 
+    const nextStatus = resolvePOStatusOnLineChange(po.status, nextLines);
+    const promotedToConfirmed = nextStatus !== po.status && nextStatus === 'Confirmed';
+
     runAsync(async () => {
-      await updateRecordInFirestore(poId, { po_lines: nextLines, updated_at: now });
+      const patch: Record<string, unknown> = {
+        po_lines: nextLines,
+        updated_at: now,
+      };
+      if (promotedToConfirmed) {
+        patch.status = 'Confirmed';
+      }
+      await updateRecordInFirestore(poId, patch);
+      if (promotedToConfirmed) {
+        await createAlertInFirestore({
+          id: `al-po-conf-${Date.now()}`,
+          record_id: poId,
+          supplier_id: po.supplier_id,
+          user_id: activeProfile.id,
+          body: `${po.reference} is now Confirmed — both importer and supplier confirmed all ${nextLines.length} line(s).`,
+          seen: false,
+          created_at: now,
+        });
+      }
       logActivity(
         'PO',
         poId,
         po.reference,
-        `${party.toUpperCase()}_LINE_CONFIRM`,
-        `${confirmed ? 'Confirmed' : 'Unconfirmed'} ${lineIds.length} ${party} line(s) on ${po.reference}.`,
+        promotedToConfirmed ? 'PO_STATUS_CONFIRMED' : `${party.toUpperCase()}_LINE_CONFIRM`,
+        promotedToConfirmed
+          ? `${confirmed ? 'Confirmed' : 'Unconfirmed'} ${lineIds.length} ${party} line(s) on ${po.reference}. All lines confirmed by both importer and supplier — status saved as Confirmed.`
+          : `${confirmed ? 'Confirmed' : 'Unconfirmed'} ${lineIds.length} ${party} line(s) on ${po.reference}.`,
         po.supplier_id,
       );
-      notify(`${confirmed ? 'Confirmed' : 'Updated'} ${lineIds.length} line(s).`);
+      notify(
+        promotedToConfirmed
+          ? `${po.reference} is now Confirmed (both importer and supplier confirmed all lines).`
+          : `${confirmed ? 'Confirmed' : 'Updated'} ${lineIds.length} line(s).`,
+      );
     });
   };
 
@@ -1527,6 +1737,26 @@ export default function App() {
         supId,
       );
       notify('Partial shipment freight allocation saved.');
+    });
+  };
+
+  const handleDeleteAllocation = (allocationId: string) => {
+    if (!activeProfile || !isImporterAdmin) return;
+    const alloc = allocations.find((a) => a.id === allocationId);
+    if (!alloc) return;
+    const shp = records.find((r) => r.id === alloc.shipment_id);
+    const po = records.find((r) => r.id === alloc.po_id);
+    runAsync(async () => {
+      await deleteAllocationInFirestore(allocationId);
+      logActivity(
+        'Shipment',
+        alloc.shipment_id,
+        shp?.reference || alloc.shipment_id,
+        'ALLOCATION_REMOVED',
+        `Removed freight allocation of ${alloc.allocated_qty} unit(s) from ${shp?.reference || alloc.shipment_id} (released back to ${po?.reference || alloc.po_id}).`,
+        alloc.supplier_id || shp?.supplier_id || po?.supplier_id,
+      );
+      notify(`Removed allocation from ${shp?.reference || 'shipment'} — items are now available to consolidate again.`);
     });
   };
 
@@ -1601,6 +1831,12 @@ export default function App() {
 
   const handleConsolidatePOItemsToFreight = (payload: FreightConsolidationPayload) => {
     if (!activeProfile) return;
+    const effectiveSupplierId =
+      !isStaff && activeProfile.supplier_id ? activeProfile.supplier_id : payload.supplier_id;
+    if (!effectiveSupplierId) {
+      notify('Unable to create booking: supplier company is missing.');
+      return;
+    }
     const now = new Date().toISOString();
     const isAir = payload.freight_mode === 'Air Freight';
 
@@ -1626,7 +1862,12 @@ export default function App() {
 
     if (payload.target_mode === 'new' && payload.new_shipment) {
       targetShipmentId = `rec-shp-${Date.now()}`;
-      targetRef = payload.new_shipment.reference;
+      targetRef =
+        (payload.new_shipment.reference || '').trim() ||
+        `SHP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+      const cleanTitle =
+        (payload.new_shipment.title || '').trim() ||
+        `New ${payload.freight_mode} Booking — ${targetRef}`;
       const newContainerId = !isAir ? `cnt-${Date.now()}` : null;
       targetContainerId = newContainerId;
 
@@ -1635,7 +1876,7 @@ export default function App() {
             {
               id: newContainerId!,
               shipment_id: targetShipmentId,
-              container_no: payload.new_shipment.container_no || 'TBD-CNT-001',
+              container_no: (payload.new_shipment.container_no || '').trim() || 'TBD-CNT-001',
               size: payload.new_shipment.container_size || '40HQ',
               max_cbm: 67.5,
               max_kg: 26500,
@@ -1652,8 +1893,8 @@ export default function App() {
         id: targetShipmentId,
         kind: 'Shipment',
         reference: targetRef,
-        title: payload.new_shipment.title,
-        supplier_id: payload.supplier_id,
+        title: cleanTitle,
+        supplier_id: effectiveSupplierId,
         status: 'Booked',
         currency: 'USD',
         progress: 25,
@@ -1683,7 +1924,7 @@ export default function App() {
     const createdAllocs: Array<ShipmentAllocation & { supplier_id: string }> = payload.items.map((item, idx) => ({
       id: `alloc-${Date.now()}-${idx}`,
       shipment_id: targetShipmentId,
-      supplier_id: payload.supplier_id,
+      supplier_id: effectiveSupplierId,
       freight_mode: payload.freight_mode,
       container_id: isAir ? null : targetContainerId,
       po_id: item.po_id,
@@ -1709,7 +1950,7 @@ export default function App() {
         await createAlertInFirestore({
           id: `al-shp-book-${Date.now()}`,
           record_id: targetShipmentId,
-          supplier_id: payload.supplier_id,
+          supplier_id: effectiveSupplierId,
           user_id: activeProfile.id,
           body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name}${
             payload.items.length === 0 ? ' — ready for importer item consolidation' : ''
@@ -1732,7 +1973,7 @@ export default function App() {
               isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
             }).`
           : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
-        payload.supplier_id,
+        effectiveSupplierId,
       );
       setFreightConsolidatorConfig(null);
       setActivePOId(null);
@@ -2187,23 +2428,32 @@ export default function App() {
     attachments: MediaAttachment[];
   }) => {
     if (!activeProfile) return;
+    if (!isImporterAdmin && !has('claims')) {
+      notify('Your account does not have the "Manage or respond to claims" permission. Ask the importer administrator to enable it in Team & Roles.');
+      return;
+    }
+    const targetSupplierId = isStaff ? payload.supplier_id : activeProfile.supplier_id || '';
+    if (!targetSupplierId) {
+      notify('A valid supplier account is required to raise a claim ticket.');
+      return;
+    }
     const now = new Date().toISOString();
     const id = `rec-clm-${Date.now()}`;
     const newClaim: SFRecord = {
       id,
       kind: 'Claim',
-      reference: payload.reference,
-      title: payload.title,
-      supplier_id: payload.supplier_id,
+      reference: payload.reference.trim().slice(0, 120),
+      title: payload.title.trim().slice(0, 240),
+      supplier_id: targetSupplierId,
       status: 'Open',
       currency: payload.currency,
       progress: 15,
-      amount: payload.amount,
+      amount: String(payload.amount || '0.00').trim().slice(0, 32) || '0.00',
       sf21_purchase_order: payload.linked_record_id || null,
-      claim_category: payload.claim_category,
+      claim_category: payload.claim_category.trim().slice(0, 80),
       priority: payload.priority,
       claim_attachments: payload.attachments,
-      details: payload.details,
+      details: payload.details.trim().slice(0, 4000),
       created_at: now,
       updated_at: now,
     };
@@ -2213,21 +2463,21 @@ export default function App() {
       await createAlertInFirestore({
         id: `al-clm-${Date.now()}`,
         record_id: id,
-        supplier_id: payload.supplier_id,
+        supplier_id: targetSupplierId,
         user_id: activeProfile.id,
-        body: `New Claim Ticket ${payload.reference} (${payload.priority}): ${payload.title}`,
+        body: `New Claim Ticket ${newClaim.reference} (${payload.priority}): ${newClaim.title}`,
         seen: false,
         created_at: now,
       });
       logActivity(
         'Claim',
         id,
-        payload.reference,
+        newClaim.reference,
         'CLAIM_TICKET_RAISED',
-        `Raised claim ticket ${payload.reference} (${payload.claim_category}) with ${payload.attachments.length} attachment(s).`,
-        payload.supplier_id,
+        `Raised claim ticket ${newClaim.reference} (${newClaim.claim_category}) with ${payload.attachments.length} attachment(s).`,
+        targetSupplierId,
       );
-      notify(`Raised claim ticket ${payload.reference}.`);
+      notify(`Raised claim ticket ${newClaim.reference}.`);
     });
   };
 
@@ -2328,9 +2578,21 @@ export default function App() {
       notify('Only the supplier can record the final claim outcome.');
       return;
     }
+    if (!has('claims')) {
+      notify('Your account does not have the "Manage or respond to claims" permission. Ask the importer administrator to enable it in Team & Roles.');
+      return;
+    }
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
     if (!rec) return;
+    if (rec.supplier_id !== activeProfile.supplier_id) {
+      notify('You can only record outcomes on claims assigned to your supplier account.');
+      return;
+    }
+    if (rec.status === 'Closed' || rec.status === 'Resolved') {
+      notify('This claim case is already closed and its outcome can no longer be edited.');
+      return;
+    }
 
     const cleanedValue =
       payload.outcome === 'Declined'
@@ -2352,7 +2614,7 @@ export default function App() {
       claim_outcome: payload.outcome,
       claim_outcome_amount: cleanedValue,
       claim_outcome_ref: payload.outcome_ref ? payload.outcome_ref.trim().slice(0, 120) : '',
-      claim_outcome_notes: payload.outcome_notes ? payload.outcome_notes.trim().slice(0, 1000) : '',
+      claim_outcome_notes: payload.outcome_notes ? payload.outcome_notes.trim().slice(0, 2000) : '',
       claim_outcome_by: activeProfile.name.slice(0, 120),
       claim_outcome_at: now,
       updated_at: now,
@@ -2880,7 +3142,7 @@ export default function App() {
       id: 'Shipments',
       label: 'Shipments',
       icon: <Ship className="h-4 w-4" />,
-      show: isStaff ? has('shipping') || activeProfile.team_role === 'admin' : true,
+      show: isStaff ? has('shipping') || activeProfile.team_role === 'admin' : canSupplierShip,
       badge:
         (isStaff
           ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
@@ -3310,9 +3572,18 @@ export default function App() {
                   {isStaff && has('approve') && (
                     <button
                       onClick={() => setShowConsolidator(true)}
-                      className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+                      className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                        heldConsolidationCount > 0
+                          ? 'border-[#1D5CF0] bg-blue-50 text-[#1D5CF0] hover:bg-blue-100'
+                          : 'border-slate-300 bg-white text-[#0F172A] hover:bg-slate-50'
+                      }`}
                     >
-                      Consolidate to PO
+                      <span>Consolidate to PO</span>
+                      {heldConsolidationCount > 0 && (
+                        <span className="rounded bg-[#1D5CF0] px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
+                          {heldConsolidationCount} held
+                        </span>
+                      )}
                     </button>
                   )}
                   {isStaff && has('orders') && (
@@ -3371,6 +3642,9 @@ export default function App() {
                     {filteredTableRecords('RFQ').map((rfq) => {
                       const lines = rfq.rfq_lines || [];
                       const appCount = lines.filter((l) => l.approval_status === 'Approved').length;
+                      const heldInRfq = lines.filter((l) =>
+                        isRfqLineHeldForConsolidation(l, transferredRfqLineIds),
+                      ).length;
                       return (
                         <tr key={rfq.id} className="hover:bg-[#F8FAFC]">
                           <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
@@ -3378,8 +3652,13 @@ export default function App() {
                           </td>
                           <td className="px-4 py-3.5 text-[#0F172A]">{rfq.title}</td>
                           <td className="px-4 py-3.5 text-slate-500">{supplierName(rfq.supplier_id)}</td>
-                          <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600">
-                            {appCount} / {lines.length}
+                          <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
+                            <span>{appCount} / {lines.length}</span>
+                            {heldInRfq > 0 && (
+                              <span className="ml-1.5 text-[11px] font-semibold text-[#1D5CF0]">
+                                ({heldInRfq} held)
+                              </span>
+                            )}
                           </td>
                           <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                             {rfq.currency} {Number(rfq.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -3421,20 +3700,26 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {(has('shipping') || has('orders')) && (
+                  {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
                     <button
                       onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [] })}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
-                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" /> Ship Items (Sea / Air)
+                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />{' '}
+                      {isStaff ? 'Consolidate to Container' : 'Book Shipment (Sea / Air)'}
                     </button>
                   )}
                   {isStaff && has('approve') && (
                     <button
                       onClick={() => setShowConsolidator(true)}
-                      className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
+                      className="inline-flex items-center gap-2 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
                     >
-                      Create PO from RFQs
+                      <span>Create PO from RFQs</span>
+                      {heldConsolidationCount > 0 && (
+                        <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
+                          {heldConsolidationCount} held
+                        </span>
+                      )}
                     </button>
                   )}
                 </div>
@@ -3487,6 +3772,26 @@ export default function App() {
                     {filteredTableRecords('PO').map((po) => {
                       const poDocs = getCustomDocsForRecord(po.id, visibleCustomDocs, customDocLinkIndex, 'PO');
                       const poFixCount = poDocs.filter((d) => d.review_status === 'Corrections Requested').length;
+                      const activeShipmentIdSet = new Set(
+                        visibleRecords.filter((r) => r.kind === 'Shipment').map((r) => r.id),
+                      );
+                      const poAllocs = allocations.filter(
+                        (a) =>
+                          a.po_id === po.id &&
+                          (activeShipmentIdSet.size === 0 || activeShipmentIdSet.has(a.shipment_id)),
+                      );
+                      const allocQtyByLine = new Map<string, number>();
+                      for (const a of poAllocs) {
+                        const q = Number.parseFloat(String(a.allocated_qty || '0').replace(/,/g, '').trim());
+                        allocQtyByLine.set(a.po_line_id, (allocQtyByLine.get(a.po_line_id) || 0) + (Number.isFinite(q) && q > 0 ? q : 0));
+                      }
+                      const poLines = po.po_lines || [];
+                      const unallocatedLineCount = poLines.filter((l) => {
+                        const ord = Number.parseFloat(String(l.quantity || '0').replace(/,/g, '').trim());
+                        const safeOrd = Number.isFinite(ord) && ord > 0 ? ord : 0;
+                        return safeOrd - (allocQtyByLine.get(l.id) || 0) > 0;
+                      }).length;
+                      const fullyAllocated = poLines.length > 0 && unallocatedLineCount === 0;
                       return (
                       <tr key={po.id} className="hover:bg-[#F8FAFC]">
                         <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
@@ -3495,7 +3800,7 @@ export default function App() {
                         <td className="px-4 py-3.5 text-[#0F172A]">{po.title}</td>
                         <td className="px-4 py-3.5 text-slate-500">{supplierName(po.supplier_id)}</td>
                         <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600">
-                          {po.po_lines?.length || 0}
+                          {poLines.length}
                         </td>
                         <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
                           {po.currency} {Number(po.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
@@ -3527,12 +3832,21 @@ export default function App() {
                         </td>
                         <td className="px-5 py-3.5 text-right">
                           <div className="inline-flex items-center gap-2">
-                            {(has('shipping') || has('orders')) && (po.po_lines?.length || 0) > 0 && (
+                            {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && poLines.length > 0 && (
                               <button
                                 onClick={() => setFreightConsolidatorConfig({ initialPO: po, initialLineIds: [] })}
-                                className="rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer"
+                                title={
+                                  fullyAllocated
+                                    ? 'All items on this PO are already allocated to a shipment — click to view allocations or consolidate other POs'
+                                    : `${unallocatedLineCount} of ${poLines.length} line(s) available to consolidate`
+                                }
+                                className={
+                                  fullyAllocated
+                                    ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer'
+                                    : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer'
+                                }
                               >
-                                Ship
+                                {fullyAllocated ? 'Allocated' : isStaff ? 'Consolidate' : 'Ship'}
                               </button>
                             )}
                             <button
@@ -3580,7 +3894,7 @@ export default function App() {
                       <Package className="h-3.5 w-3.5" /> Consolidate Items for Container
                     </button>
                   )}
-                  {!isStaff && (has('shipping') || activeProfile.team_role === 'sales' || activeProfile.team_role === 'logistics') && (
+                  {!isStaff && canSupplierShip && (
                     <button
                       type="button"
                       onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [], prefillFromQuote: null })}
@@ -3643,7 +3957,7 @@ export default function App() {
                   shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
                   suppliers={visibleSuppliers}
                   isStaff={isStaff}
-                  canSubmitQuote={!isStaff && (has('shipping') || has('quote') || activeProfile.team_role === 'sales' || activeProfile.team_role === 'logistics')}
+                  canSubmitQuote={canSupplierShip}
                   canReviewQuote={isStaff && (has('shipping') || has('orders') || has('approve') || isImporterAdmin)}
                   viewerTimezone={viewerLocation.timezone}
                   onCreateQuote={handleCreateFreightQuote}
@@ -3799,7 +4113,9 @@ export default function App() {
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-slate-400">No cargo yet</span>
+                              <span className="font-sans text-xs font-medium text-[#1D5CF0]">
+                                Booked · Ready to consolidate
+                              </span>
                             )}
                           </td>
                           <td className="px-4 py-3.5 font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
@@ -3848,6 +4164,22 @@ export default function App() {
                                 >
                                   Track AWB <ExternalLink className="h-3 w-3" />
                                 </a>
+                              )}
+                              {isStaff && (has('shipping') || has('orders')) && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setFreightConsolidatorConfig({
+                                      initialPO: null,
+                                      initialLineIds: [],
+                                      initialShipment: shp,
+                                      prefillFromQuote: null,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                                >
+                                  <Package className="h-3 w-3" /> Consolidate Items
+                                </button>
                               )}
                               <button
                                 onClick={() => setActiveShipmentId(shp.id)}
@@ -4218,12 +4550,14 @@ export default function App() {
           suppliers={visibleSuppliers}
           catalogue={visibleProducts}
           priceHistory={priceHistory}
+          transferredPoRefByLineId={transferredPoRefByRfqLineId}
           isStaff={isStaff}
           canWrite={has('orders')}
           canApprove={has('approve')}
           canQuote={has('quote')}
           currentUserName={activeProfile.name}
           onClose={() => setActiveRFQ(null)}
+          onOpenConsolidator={isStaff && has('approve') ? () => setShowConsolidator(true) : undefined}
           onSaveRFQ={handleSaveRFQ}
           onApproveLines={handleApproveRFQLines}
         />
@@ -4232,7 +4566,9 @@ export default function App() {
       {showConsolidator && (
         <ConsolidatePOModal
           rfqs={visibleRecords.filter((r) => r.kind === 'RFQ')}
+          purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
           suppliers={visibleSuppliers}
+          currentUserName={activeProfile.name}
           onClose={() => setShowConsolidator(false)}
           onCreateConsolidatedPO={handleCreateConsolidatedPO}
         />
@@ -4248,9 +4584,11 @@ export default function App() {
           lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
           initialPO={freightConsolidatorConfig.initialPO}
           initialLineIds={freightConsolidatorConfig.initialLineIds}
+          initialShipment={freightConsolidatorConfig.initialShipment || null}
           prefillFromQuote={freightConsolidatorConfig.prefillFromQuote || null}
           onClose={() => setFreightConsolidatorConfig(null)}
           onSubmitConsolidation={handleConsolidatePOItemsToFreight}
+          onRemoveAllocation={isImporterAdmin ? handleDeleteAllocation : undefined}
         />
       )}
 
@@ -4268,7 +4606,7 @@ export default function App() {
           canWriteOrders={has('orders')}
           canConfirm={has('confirm') || (isStaff && has('orders'))}
           canChat={has('chat')}
-          canConsolidateFreight={has('shipping') || has('orders')}
+          canConsolidateFreight={isStaff ? has('shipping') || has('orders') : canSupplierShip}
           viewerTimezone={viewerLocation.timezone}
           currentUserName={activeProfile.name}
           onClose={() => setActivePOId(null)}
@@ -4303,13 +4641,14 @@ export default function App() {
           linkedCustomDocs={getCustomDocsForRecord(activeShipment.id, visibleCustomDocs, customDocLinkIndex, 'Shipment')}
           recordById={visibleRecordById}
           isStaff={isStaff}
-          canShip={has('shipping')}
-          canConfirm={has('confirm') || (isStaff && has('shipping'))}
+          canShip={isStaff ? has('shipping') : canSupplierShip}
+          canConfirm={has('confirm') || (isStaff && has('shipping')) || canSupplierShip}
           viewerTimezone={viewerLocation.timezone}
           onClose={() => setActiveShipmentId(null)}
           onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
           onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
           onAddAllocation={handleAddAllocation}
+          onDeleteAllocation={isImporterAdmin ? handleDeleteAllocation : undefined}
           onAddContainer={handleAddContainer}
           onUpdateShipmentMeta={handleUpdateShipmentMeta}
           onConfirmContainerDetails={handleConfirmContainerDetails}

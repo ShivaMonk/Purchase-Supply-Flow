@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Info, PackageCheck, Plane, Ship, X } from 'lucide-react';
+import { Info, PackageCheck, Plane, Ship, Trash2, X } from 'lucide-react';
 import { calculateFreightConsolidationSummary, calculateLineMetrics } from '../lib/calculations';
 import type {
   FreightMode,
@@ -9,6 +9,12 @@ import type {
   ShipmentAllocation,
   Supplier,
 } from '../lib/types';
+
+function parseQty(raw: unknown): number {
+  const cleaned = String(raw ?? '').replace(/,/g, '').trim();
+  const n = Number.parseFloat(cleaned);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
 
 export interface FreightConsolidationPayload {
   freight_mode: FreightMode;
@@ -50,9 +56,11 @@ interface ConsolidateFreightModalProps {
   lockedSupplierId?: string | null;
   initialPO?: SFRecord | null;
   initialLineIds?: string[];
+  initialShipment?: SFRecord | null;
   prefillFromQuote?: FreightQuote | null;
   onClose: () => void;
   onSubmitConsolidation: (payload: FreightConsolidationPayload) => void;
+  onRemoveAllocation?: (allocationId: string) => void;
 }
 
 export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = ({
@@ -64,9 +72,11 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   lockedSupplierId = null,
   initialPO = null,
   initialLineIds = [],
+  initialShipment = null,
   prefillFromQuote = null,
   onClose,
   onSubmitConsolidation,
+  onRemoveAllocation,
 }) => {
   // Importer side ONLY consolidates PO items into existing containers/shipments.
   // Supplier side creates New Shipment Bookings (and may optionally allocate PO items).
@@ -74,6 +84,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
   const defaultSupplierId =
     lockedSupplierId ||
+    initialShipment?.supplier_id ||
     prefillFromQuote?.supplier_id ||
     initialPO?.supplier_id ||
     purchaseOrders[0]?.supplier_id ||
@@ -93,30 +104,68 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   const [supplierId, setSupplierId] = useState(defaultSupplierId);
   const [onlyInitialPO, setOnlyInitialPO] = useState(Boolean(effectiveInitialPO));
   const [freightMode, setFreightMode] = useState<FreightMode>(
-    prefillFromQuote?.freight_mode || 'Container',
+    initialShipment?.freight_mode || prefillFromQuote?.freight_mode || 'Container',
   );
   const [errorMsg, setErrorMsg] = useState('');
 
+  const shipmentById = useMemo(
+    () => new Map(shipments.filter((s) => s.kind === 'Shipment').map((s) => [s.id, s])),
+    [shipments],
+  );
+
+  const activeAllocations = useMemo(
+    () =>
+      allocations.filter((a) =>
+        shipmentById.size === 0 ? true : shipmentById.has(a.shipment_id),
+      ),
+    [allocations, shipmentById],
+  );
+
   const allocatedByLine = useMemo(() => {
     const map = new Map<string, number>();
-    for (const a of allocations) {
-      map.set(a.po_line_id, (map.get(a.po_line_id) || 0) + Number(a.allocated_qty || 0));
+    for (const a of activeAllocations) {
+      map.set(a.po_line_id, (map.get(a.po_line_id) || 0) + parseQty(a.allocated_qty));
     }
     return map;
-  }, [allocations]);
+  }, [activeAllocations]);
 
-  const candidateRows = useMemo(() => {
+  const allocationsByLine = useMemo(() => {
+    const map = new Map<string, ShipmentAllocation[]>();
+    for (const a of activeAllocations) {
+      const list = map.get(a.po_line_id) || [];
+      list.push(a);
+      map.set(a.po_line_id, list);
+    }
+    return map;
+  }, [activeAllocations]);
+
+  const allSupplierCandidateRows = useMemo(() => {
     const out: Array<{ po: SFRecord; line: POLine; remaining: number }> = [];
     for (const po of purchaseOrders) {
       if (po.kind !== 'PO' || po.supplier_id !== supplierId) continue;
-      if (onlyInitialPO && effectiveInitialPO && po.id !== effectiveInitialPO.id) continue;
       for (const line of po.po_lines || []) {
-        const rem = Math.max(0, Number(line.quantity) - (allocatedByLine.get(line.id) || 0));
+        const ordered = parseQty(line.quantity);
+        const rem = Math.max(0, ordered - (allocatedByLine.get(line.id) || 0));
         if (rem > 0) out.push({ po, line, remaining: rem });
       }
     }
     return out;
-  }, [purchaseOrders, supplierId, onlyInitialPO, effectiveInitialPO, allocatedByLine]);
+  }, [purchaseOrders, supplierId, allocatedByLine]);
+
+  const candidateRows = useMemo(() => {
+    if (!onlyInitialPO || !effectiveInitialPO) return allSupplierCandidateRows;
+    return allSupplierCandidateRows.filter((row) => row.po.id === effectiveInitialPO.id);
+  }, [allSupplierCandidateRows, onlyInitialPO, effectiveInitialPO]);
+
+  const initialPOAllocatedLines = useMemo(() => {
+    if (!effectiveInitialPO) return [];
+    return (effectiveInitialPO.po_lines || []).map((line) => ({
+      line,
+      ordered: parseQty(line.quantity),
+      allocated: allocatedByLine.get(line.id) || 0,
+      lineAllocs: allocationsByLine.get(line.id) || [],
+    }));
+  }, [effectiveInitialPO, allocatedByLine, allocationsByLine]);
 
   const [pickedIds, setPickedIds] = useState<Set<string>>(() => {
     if (initialLineIds.length > 0) return new Set(initialLineIds);
@@ -127,11 +176,25 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
   const [qtyMap, setQtyMap] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
-    for (const row of candidateRows) {
+    for (const row of allSupplierCandidateRows) {
       init[row.line.id] = String(row.remaining);
     }
     return init;
   });
+
+  const revealAllSupplierPOs = () => {
+    setOnlyInitialPO(false);
+    setQtyMap((prev) => {
+      const next = { ...prev };
+      for (const row of allSupplierCandidateRows) {
+        if (!next[row.line.id]) next[row.line.id] = String(row.remaining);
+      }
+      return next;
+    });
+    setPickedIds((prev) =>
+      prev.size > 0 ? prev : new Set(allSupplierCandidateRows.slice(0, 20).map((c) => c.line.id)),
+    );
+  };
 
   const matchingShipments = useMemo(
     () =>
@@ -147,12 +210,15 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
   const [targetMode, setTargetMode] = useState<'existing' | 'new'>(() => {
     if (!allowCreateNew) return 'existing';
+    if (initialShipment) return 'existing';
     if (prefillFromQuote) return 'new';
     return 'new';
   });
-  const [existingShipmentId, setExistingShipmentId] = useState<string>(matchingShipments[0]?.id || '');
+  const [existingShipmentId, setExistingShipmentId] = useState<string>(
+    initialShipment?.id || matchingShipments[0]?.id || '',
+  );
   const [existingContainerId, setExistingContainerId] = useState<string>(
-    matchingShipments[0]?.containers?.[0]?.id || '',
+    initialShipment?.containers?.[0]?.id || matchingShipments[0]?.containers?.[0]?.id || '',
   );
 
   // New shipment booking fields (Supplier side)
@@ -248,7 +314,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
     for (const po of purchaseOrders) {
       if (po.kind !== 'PO' || po.supplier_id !== nextSupId) continue;
       for (const l of po.po_lines || []) {
-        const rem = Math.max(0, Number(l.quantity) - (allocatedByLine.get(l.id) || 0));
+        const rem = Math.max(0, parseQty(l.quantity) - (allocatedByLine.get(l.id) || 0));
         if (rem > 0) {
           nextRows.push(l.id);
           nextQty[l.id] = String(rem);
@@ -500,11 +566,17 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             </label>
 
             {effectiveInitialPO && (
-              <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#334155]">
+              <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#334155] cursor-pointer">
                 <input
                   type="checkbox"
                   checked={onlyInitialPO}
-                  onChange={(e) => setOnlyInitialPO(e.target.checked)}
+                  onChange={(e) => {
+                    if (e.target.checked) {
+                      setOnlyInitialPO(true);
+                    } else {
+                      revealAllSupplierPOs();
+                    }
+                  }}
                 />
                 <span>Only show {effectiveInitialPO.reference} (uncheck to consolidate across POs)</span>
               </label>
@@ -874,8 +946,68 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                   })}
                   {candidateRows.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">
-                        All PO lines for this supplier are already fully allocated to shipments.
+                      <td colSpan={9} className="px-4 py-5 text-center text-[#475569]">
+                        {onlyInitialPO && effectiveInitialPO ? (
+                          <div className="space-y-3">
+                            <div className="font-semibold text-[#0F172A]">
+                              All lines on <span className="font-mono-tabular">{effectiveInitialPO.reference}</span> are already allocated to shipment(s).
+                            </div>
+                            {initialPOAllocatedLines.length > 0 && (
+                              <div className="mx-auto max-w-3xl rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-left text-[11px] space-y-1.5">
+                                {initialPOAllocatedLines.map(({ line, ordered, allocated, lineAllocs }) => (
+                                  <div
+                                    key={line.id}
+                                    className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] last:border-b-0 pb-1.5 last:pb-0"
+                                  >
+                                    <div>
+                                      <span className="font-mono-tabular font-semibold text-[#0F172A]">
+                                        {line.internal_sku}
+                                      </span>{' '}
+                                      · {line.name}{' '}
+                                      <span className="font-mono-tabular text-[#64748B]">
+                                        ({allocated}/{ordered} {line.unit})
+                                      </span>
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {lineAllocs.map((a) => {
+                                        const shp = shipmentById.get(a.shipment_id);
+                                        return (
+                                          <span
+                                            key={a.id}
+                                            className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 font-mono-tabular text-[#1D5CF0]"
+                                          >
+                                            {shp?.reference || a.shipment_id} ({a.allocated_qty} {line.unit})
+                                            {onRemoveAllocation && (
+                                              <button
+                                                type="button"
+                                                title="Remove this allocation to re-consolidate into another container"
+                                                onClick={() => onRemoveAllocation(a.id)}
+                                                className="ml-0.5 text-red-600 hover:text-red-800 cursor-pointer"
+                                              >
+                                                <Trash2 className="h-3 w-3" />
+                                              </button>
+                                            )}
+                                          </span>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            {allSupplierCandidateRows.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={revealAllSupplierPOs}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                              >
+                                Show All Unallocated POs for This Supplier ({allSupplierCandidateRows.length} line(s))
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <span>All PO lines for this supplier are already fully allocated to shipments.</span>
+                        )}
                       </td>
                     </tr>
                   )}

@@ -1,7 +1,8 @@
 import React, { useMemo, useState } from 'react';
-import { Check, ImagePlus, Plus, Trash2, X } from 'lucide-react';
+import { Check, Clock, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
 import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
 import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
+import type { RFQApprovalTransferMode } from '../lib/rfqConsolidation';
 import type { CatalogueProduct, CurrencyCode, MediaAttachment, PriceHistoryEntry, RFQLine, SFRecord, Supplier } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
 
@@ -10,12 +11,14 @@ interface RFQModalProps {
   suppliers: Supplier[];
   catalogue: CatalogueProduct[];
   priceHistory: PriceHistoryEntry[];
+  transferredPoRefByLineId?: Map<string, string>;
   isStaff: boolean;
   canWrite: boolean;
   canApprove: boolean;
   canQuote: boolean;
   currentUserName: string;
   onClose: () => void;
+  onOpenConsolidator?: () => void;
   onSaveRFQ: (rfqData: {
     id?: string;
     reference: string;
@@ -32,6 +35,7 @@ interface RFQModalProps {
     lineIds: string[],
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     negotiationNote?: string,
+    transferMode?: RFQApprovalTransferMode,
   ) => void;
 }
 
@@ -40,12 +44,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   suppliers,
   catalogue,
   priceHistory,
+  transferredPoRefByLineId,
   isStaff,
   canWrite,
   canApprove,
   canQuote,
   currentUserName,
   onClose,
+  onOpenConsolidator,
   onSaveRFQ,
   onApproveLines,
 }) => {
@@ -91,6 +97,35 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
   const requestEditable = isStaff && canWrite && (!rfq || !rfqLocked);
   const quoteEditable = !isStaff && canQuote && Boolean(rfq) && !rfqLocked;
+
+  const isLineTransferred = (line: RFQLine) =>
+    Boolean(line.consolidated_po_id) || Boolean(transferredPoRefByLineId?.has(line.id));
+
+  const getLinePoRef = (line: RFQLine) =>
+    transferredPoRefByLineId?.get(line.id) || (line.consolidated_po_id ? 'PO' : undefined);
+
+  const selectableLines = useMemo(
+    () => lines.filter((l) => !isLineTransferred(l)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lines, transferredPoRefByLineId],
+  );
+
+  const heldCount = useMemo(
+    () => lines.filter((l) => l.approval_status === 'Approved' && !isLineTransferred(l)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lines, transferredPoRefByLineId],
+  );
+
+  const movedCount = useMemo(
+    () => lines.filter((l) => isLineTransferred(l)).length,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [lines, transferredPoRefByLineId],
+  );
+
+  const activeSelectedIds = useMemo(() => {
+    const selectableIdSet = new Set(selectableLines.map((l) => l.id));
+    return [...selectedLineIds].filter((id) => selectableIdSet.has(id));
+  }, [selectedLineIds, selectableLines]);
 
   const isNewProductLine = (line: RFQLine) => {
     if (line.product_id && catalogue.some((p) => p.id === line.product_id)) return false;
@@ -198,19 +233,23 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     ]);
   };
 
-  const toggleSelectLine = (id: string) => {
+  const toggleSelectLine = (line: RFQLine) => {
+    if (isLineTransferred(line)) return;
     const next = new Set(selectedLineIds);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
+    if (next.has(line.id)) next.delete(line.id);
+    else next.add(line.id);
     setSelectedLineIds(next);
   };
 
-  const handleBulkDecision = (decision: 'Approved' | 'Rejected' | 'Negotiate') => {
-    const ids = [...selectedLineIds];
+  const handleBulkDecision = (
+    decision: 'Approved' | 'Rejected' | 'Negotiate',
+    transferMode: RFQApprovalTransferMode = 'immediate',
+  ) => {
+    const ids = activeSelectedIds;
     if (!ids.length) return;
     setLines((prev) =>
       prev.map((l) =>
-        ids.includes(l.id)
+        ids.includes(l.id) && !isLineTransferred(l)
           ? {
               ...l,
               approval_status: decision,
@@ -222,14 +261,27 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           : l,
       ),
     );
-    if (rfq?.id) onApproveLines(rfq.id, ids, decision, decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined);
+    if (rfq?.id) {
+      onApproveLines(
+        rfq.id,
+        ids,
+        decision,
+        decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined,
+        decision === 'Approved' ? transferMode : undefined,
+      );
+    }
     setSelectedLineIds(new Set());
   };
 
-  const handleSingleDecision = (lineId: string, decision: 'Approved' | 'Rejected' | 'Negotiate') => {
+  const handleSingleDecision = (
+    line: RFQLine,
+    decision: 'Approved' | 'Rejected' | 'Negotiate',
+    transferMode: RFQApprovalTransferMode = 'immediate',
+  ) => {
+    if (isLineTransferred(line)) return;
     setLines((prev) =>
       prev.map((l) =>
-        l.id === lineId
+        l.id === line.id && !isLineTransferred(l)
           ? {
               ...l,
               approval_status: decision,
@@ -241,7 +293,15 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           : l,
       ),
     );
-    if (rfq?.id) onApproveLines(rfq.id, [lineId], decision, decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined);
+    if (rfq?.id) {
+      onApproveLines(
+        rfq.id,
+        [line.id],
+        decision,
+        decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined,
+        decision === 'Approved' ? transferMode : undefined,
+      );
+    }
   };
 
   return (
@@ -392,57 +452,86 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           )}
 
           {isStaff && canApprove && rfq && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5">
-              <div className="flex items-center gap-2 text-xs text-[#334155]">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const allChecked = lines.every((l) => selectedLineIds.has(l.id));
-                    setSelectedLineIds(allChecked ? new Set() : new Set(lines.map((l) => l.id)));
-                  }}
-                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-medium hover:bg-[#F1F5F9]"
-                >
-                  {lines.every((l) => selectedLineIds.has(l.id)) ? 'Deselect All' : 'Select All Lines'}
-                </button>
-                <span className="font-mono-tabular">
-                  {selectedLineIds.size} selected · {summary.approvedCount}/{lines.length} approved
-                </span>
-                <span className="hidden sm:inline text-[11px] text-emerald-700 font-medium">
-                  · Approved items move straight to Purchase Orders
-                </span>
+            <div className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#334155]">
+                  <button
+                    type="button"
+                    disabled={selectableLines.length === 0}
+                    onClick={() => {
+                      const allChecked =
+                        selectableLines.length > 0 &&
+                        selectableLines.every((l) => selectedLineIds.has(l.id));
+                      setSelectedLineIds(
+                        allChecked ? new Set() : new Set(selectableLines.map((l) => l.id)),
+                      );
+                    }}
+                    className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-medium hover:bg-[#F1F5F9] disabled:opacity-45 cursor-pointer"
+                  >
+                    {selectableLines.length > 0 && selectableLines.every((l) => selectedLineIds.has(l.id))
+                      ? 'Deselect All'
+                      : 'Select Available Lines'}
+                  </button>
+                  <span className="font-mono-tabular">
+                    {activeSelectedIds.length} selected · {heldCount} held · {movedCount} in PO
+                  </span>
+                </div>
+                {heldCount > 0 && onOpenConsolidator && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenConsolidator();
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-blue-50 px-3 py-1 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                  >
+                    <Layers className="h-3.5 w-3.5" /> Consolidate Held Lines to PO
+                  </button>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
                   value={negotiateNoteInput}
                   onChange={(e) => setNegotiateNoteInput(e.target.value)}
                   placeholder="Optional negotiation / counter-offer note..."
-                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs min-w-[210px]"
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs min-w-[210px] flex-1 max-w-xs"
                 />
                 <button
                   type="button"
-                  disabled={selectedLineIds.size === 0}
-                  onClick={() => handleBulkDecision('Approved')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45"
+                  disabled={activeSelectedIds.length === 0}
+                  onClick={() => handleBulkDecision('Approved', 'hold')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
                 >
-                  <Check className="h-3.5 w-3.5" /> Approve &amp; Move to PO ({selectedLineIds.size})
+                  <Clock className="h-3.5 w-3.5" /> Approve for Consolidation ({activeSelectedIds.length})
                 </button>
                 <button
                   type="button"
-                  disabled={selectedLineIds.size === 0}
+                  disabled={activeSelectedIds.length === 0}
+                  onClick={() => handleBulkDecision('Approved', 'immediate')}
+                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
+                >
+                  <Check className="h-3.5 w-3.5" /> Approve &amp; Move to PO ({activeSelectedIds.length})
+                </button>
+                <button
+                  type="button"
+                  disabled={activeSelectedIds.length === 0}
                   onClick={() => handleBulkDecision('Negotiate')}
-                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-45"
+                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-45 cursor-pointer"
                 >
-                  Bulk Negotiate ({selectedLineIds.size})
+                  Bulk Negotiate ({activeSelectedIds.length})
                 </button>
                 <button
                   type="button"
-                  disabled={selectedLineIds.size === 0}
+                  disabled={activeSelectedIds.length === 0}
                   onClick={() => handleBulkDecision('Rejected')}
-                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45"
+                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45 cursor-pointer"
                 >
                   Bulk Reject
                 </button>
               </div>
+              <p className="text-[11px] text-[#64748B]">
+                Choose <span className="font-semibold text-[#1D5CF0]">Approve for Consolidation</span> to hold approved lines across multiple RFQs for the same supplier &amp; currency, or <span className="font-semibold text-emerald-700">Approve &amp; Move to PO</span> to transfer immediately. Lines already in a PO are locked to prevent duplicate transfer.
+              </p>
             </div>
           )}
 
@@ -451,7 +540,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               const prevPrice = findPreviousPrice(line.internal_sku);
               const isNewProduct = isNewProductLine(line);
               const needsSupplierSku = isNewProduct && !String(line.supplier_sku || '').trim();
-              const suggestions = activeSuggestIndex === idx && requestEditable ? getSuggestions(line.internal_sku || line.description) : [];
+              const lineTransferred = isLineTransferred(line);
+              const lineHeld = line.approval_status === 'Approved' && !lineTransferred;
+              const linePoRef = getLinePoRef(line);
+              const suggestions = activeSuggestIndex === idx && requestEditable && !lineTransferred ? getSuggestions(line.internal_sku || line.description) : [];
               const metrics = calculateLineMetrics({
                 quantity: line.quantity,
                 unit_price: isStaff ? line.price || line.target || '0' : line.price || '0',
@@ -468,8 +560,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       {isStaff && canApprove && rfq && (
                         <input
                           type="checkbox"
-                          checked={selectedLineIds.has(line.id)}
-                          onChange={() => toggleSelectLine(line.id)}
+                          disabled={lineTransferred}
+                          title={lineTransferred ? `Already moved to ${linePoRef || 'PO'}` : 'Select line'}
+                          checked={!lineTransferred && selectedLineIds.has(line.id)}
+                          onChange={() => toggleSelectLine(line)}
                         />
                       )}
                       <span className="font-semibold text-[#0F172A]">Line {idx + 1}</span>
@@ -500,11 +594,19 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           {quoteEditable ? 'Supplier SKU Required' : 'Awaiting Supplier SKU'}
                         </span>
                       )}
-                      {line.consolidated_po_id && (
+                      {lineTransferred && (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
-                            <Check className="h-3 w-3" /> Moved to PO
+                            <Check className="h-3 w-3" /> Moved to {linePoRef || 'PO'}
+                          </span>
+                        </>
+                      )}
+                      {lineHeld && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 font-semibold text-[#1D5CF0]">
+                            <Clock className="h-3 w-3" /> Held for Consolidation
                           </span>
                         </>
                       )}
@@ -525,37 +627,46 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         </>
                       )}
                     </div>
-                    <div className="flex items-center gap-2">
-                      {isStaff && canApprove && rfq && !line.consolidated_po_id && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {isStaff && canApprove && rfq && !lineTransferred && (
                         <>
+                          {!lineHeld && (
+                            <button
+                              type="button"
+                              onClick={() => handleSingleDecision(line, 'Approved', 'hold')}
+                              className="rounded border border-[#BFDBFE] bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                            >
+                              Approve for Consolidation
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => handleSingleDecision(line.id, 'Approved')}
-                            className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100"
+                            onClick={() => handleSingleDecision(line, 'Approved', 'immediate')}
+                            className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
                           >
-                            Approve → PO
+                            {lineHeld ? 'Move to PO Now' : 'Approve → PO'}
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSingleDecision(line.id, 'Negotiate')}
-                            className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100"
+                            onClick={() => handleSingleDecision(line, 'Negotiate')}
+                            className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
                           >
                             Negotiate
                           </button>
                           <button
                             type="button"
-                            onClick={() => handleSingleDecision(line.id, 'Rejected')}
-                            className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50"
+                            onClick={() => handleSingleDecision(line, 'Rejected')}
+                            className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
                           >
                             Reject
                           </button>
                         </>
                       )}
-                      {requestEditable && lines.length > 1 && (
+                      {requestEditable && !lineTransferred && lines.length > 1 && (
                         <button
                           type="button"
                           onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-slate-400 hover:text-red-600 p-1"
+                          className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
                           title="Remove line"
                         >
                           <Trash2 className="h-4 w-4" />

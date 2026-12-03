@@ -176,12 +176,24 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
       <div className="max-h-[94vh] w-full max-w-[1380px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
-            <div className="flex items-center gap-2 text-xs text-[#64748B]">
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
               <span className="font-mono-tabular font-semibold text-[#0F172A]">{po.reference}</span>
               <span aria-hidden="true">·</span>
               <span>{supplier?.name || 'Supplier'}</span>
               <span aria-hidden="true">·</span>
-              <span>Status: {po.status}</span>
+              <span
+                className={
+                  ['Confirmed', 'Completed', 'Received'].includes(po.status)
+                    ? 'font-semibold text-emerald-700'
+                    : po.status === 'In Production'
+                    ? 'font-semibold text-amber-700'
+                    : po.status === 'In Transit'
+                    ? 'font-semibold text-[#1D5CF0]'
+                    : 'font-semibold text-[#334155]'
+                }
+              >
+                Status: {po.status}
+              </span>
               <span aria-hidden="true">·</span>
               <span>{lines.length} product lines</span>
             </div>

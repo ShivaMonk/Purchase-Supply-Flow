@@ -12,6 +12,7 @@ import {
   Plane,
   ShieldCheck,
   Ship,
+  Trash2,
   X,
 } from 'lucide-react';
 import { calculateFreightConsolidationSummary, calculateLineMetrics } from '../lib/calculations';
@@ -41,6 +42,7 @@ interface ShipmentModalProps {
   onOpenCustomDoc?: (docId: string, recordId: string) => void;
   onViewAllCustomDocs?: (recordId: string) => void;
   onAddAllocation: (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => void;
+  onDeleteAllocation?: (allocationId: string) => void;
   onAddContainer: (container: Omit<ContainerRecord, 'id'>) => void;
   onUpdateShipmentMeta?: (
     shipmentId: string,
@@ -77,6 +79,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   onOpenCustomDoc,
   onViewAllCustomDocs,
   onAddAllocation,
+  onDeleteAllocation,
   onAddContainer,
   onUpdateShipmentMeta,
   onConfirmContainerDetails,
@@ -881,6 +884,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 <th className="px-3 py-2.5 text-right">CBM</th>
                 <th className="px-3 py-2.5 text-right">Gross kg</th>
                 <th className="px-3 py-2.5 text-right">Net kg</th>
+                {onDeleteAllocation && <th className="px-3 py-2.5 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F1F5F9]">
@@ -904,12 +908,24 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.cbm}</td>
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.gross_kg}</td>
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.net_kg}</td>
+                    {onDeleteAllocation && (
+                      <td className="px-3 py-2 text-right">
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAllocation(a.id)}
+                          className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                          title="Remove allocation to release units back to PO for consolidation"
+                        >
+                          <Trash2 className="h-3 w-3" /> Remove
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}
               {shipmentAllocations.length === 0 && (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-[#64748B]">
+                  <td colSpan={onDeleteAllocation ? 11 : 10} className="px-4 py-8 text-center text-[#64748B]">
                     No partial allocations recorded on this shipment yet.
                   </td>
                 </tr>

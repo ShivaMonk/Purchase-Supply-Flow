@@ -1,11 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import { Layers, X } from 'lucide-react';
 import { moneyText, roundedCents } from '../lib/calculations';
-import type { CurrencyCode, POLine, RFQLine, SFRecord, Supplier } from '../lib/types';
+import {
+  getHeldConsolidationGroups,
+  getHeldConsolidationLines,
+  getTransferredRfqLineIds,
+} from '../lib/rfqConsolidation';
+import type { CurrencyCode, POLine, SFRecord, Supplier } from '../lib/types';
+
+const CURRENCIES: CurrencyCode[] = ['USD', 'NZD', 'CNY'];
 
 interface ConsolidatePOModalProps {
   rfqs: SFRecord[];
+  purchaseOrders?: SFRecord[];
   suppliers: Supplier[];
+  currentUserName?: string;
   onClose: () => void;
   onCreateConsolidatedPO: (payload: {
     supplier_id: string;
@@ -21,54 +30,107 @@ interface ConsolidatePOModalProps {
 
 export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
   rfqs,
+  purchaseOrders = [],
   suppliers,
+  currentUserName,
   onClose,
   onCreateConsolidatedPO,
 }) => {
-  const [supplierId, setSupplierId] = useState(suppliers[0]?.id || '');
-  const [reference, setReference] = useState(`PO-2026-${Math.floor(100 + Math.random() * 90)}`);
+  const transferredLineIds = useMemo(
+    () => getTransferredRfqLineIds([...rfqs, ...purchaseOrders]),
+    [rfqs, purchaseOrders],
+  );
+
+  const heldGroups = useMemo(
+    () => getHeldConsolidationGroups(rfqs, transferredLineIds),
+    [rfqs, transferredLineIds],
+  );
+
+  const initialGroup = heldGroups[0];
+  const [supplierId, setSupplierId] = useState(initialGroup?.supplier_id || suppliers[0]?.id || '');
+  const [currency, setCurrency] = useState<CurrencyCode>(initialGroup?.currency || 'USD');
+  const [reference, setReference] = useState(`PO-2026-${Math.floor(100 + Math.random() * 850)}`);
   const [title, setTitle] = useState('Consolidated Multi-RFQ Purchase Order');
-  const [currency, setCurrency] = useState<CurrencyCode>('USD');
   const [incoterms, setIncoterms] = useState('FOB Shenzhen');
   const [pol, setPol] = useState('Yantian, CN');
   const [pod, setPod] = useState('Auckland, NZ');
+  const [submitting, setSubmitting] = useState(false);
 
-  const candidateLines = useMemo(() => {
-    const items: Array<{ rfq: SFRecord; line: RFQLine }> = [];
-    for (const rfq of rfqs) {
-      if (rfq.kind !== 'RFQ' || rfq.supplier_id !== supplierId) continue;
-      for (const line of rfq.rfq_lines || []) {
-        if (line.approval_status === 'Approved' && !line.consolidated_po_id) {
-          items.push({ rfq, line });
-        }
-      }
-    }
-    return items;
-  }, [rfqs, supplierId]);
+  const supplierNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const s of suppliers) map.set(s.id, s.name);
+    return map;
+  }, [suppliers]);
 
-  const [pickedIds, setPickedIds] = useState<Set<string>>(() => new Set(candidateLines.map((c) => c.line.id)));
+  const candidateLines = useMemo(
+    () =>
+      getHeldConsolidationLines(rfqs, {
+        supplierId,
+        currency,
+        transferredLineIds,
+      }),
+    [rfqs, supplierId, currency, transferredLineIds],
+  );
+
+  const otherCurrencyGroupsForSupplier = useMemo(
+    () => heldGroups.filter((g) => g.supplier_id === supplierId && g.currency !== currency),
+    [heldGroups, supplierId, currency],
+  );
+
+  const [pickedIds, setPickedIds] = useState<Set<string>>(
+    () => new Set(candidateLines.map((c) => c.line.id)),
+  );
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
 
-  // Sync pickedIds when supplier switches
+  const selectAllForPair = (nextSupId: string, nextCurr: CurrencyCode) => {
+    const nextCandidates = getHeldConsolidationLines(rfqs, {
+      supplierId: nextSupId,
+      currency: nextCurr,
+      transferredLineIds,
+    });
+    setPickedIds(new Set(nextCandidates.map((c) => c.line.id)));
+  };
+
   const handleSupplierChange = (newSupId: string) => {
     setSupplierId(newSupId);
-    const nextIds = new Set<string>();
-    for (const rfq of rfqs) {
-      if (rfq.kind === 'RFQ' && rfq.supplier_id === newSupId) {
-        for (const l of rfq.rfq_lines || []) {
-          if (l.approval_status === 'Approved' && !l.consolidated_po_id) nextIds.add(l.id);
-        }
-      }
+    // If the newly chosen supplier has held lines in another currency but none in the current one, switch automatically
+    const hasCurrentCurrency = heldGroups.some(
+      (g) => g.supplier_id === newSupId && g.currency === currency,
+    );
+    const fallbackGroup = heldGroups.find((g) => g.supplier_id === newSupId);
+    const nextCurrency = !hasCurrentCurrency && fallbackGroup ? fallbackGroup.currency : currency;
+    if (nextCurrency !== currency) {
+      setCurrency(nextCurrency);
     }
-    setPickedIds(nextIds);
+    selectAllForPair(newSupId, nextCurrency);
+  };
+
+  const handleCurrencyChange = (newCurr: CurrencyCode) => {
+    setCurrency(newCurr);
+    selectAllForPair(supplierId, newCurr);
+  };
+
+  const handlePickGroup = (supId: string, curr: CurrencyCode) => {
+    setSupplierId(supId);
+    setCurrency(curr);
+    selectAllForPair(supId, curr);
   };
 
   const selectedItems = candidateLines.filter((c) => pickedIds.has(c.line.id));
+  const allPicked = candidateLines.length > 0 && selectedItems.length === candidateLines.length;
   const totalCents = selectedItems.reduce((sum, { line }) => {
     const q = qtyOverrides[line.id] ?? line.approved_qty ?? line.quantity;
     const p = line.price || line.target || '0';
     return sum + (roundedCents(q, p) ?? 0n);
   }, 0n);
+
+  const countForSupplier = (supId: string) =>
+    heldGroups.filter((g) => g.supplier_id === supId).reduce((sum, g) => sum + g.lineCount, 0);
+
+  const countForCurrency = (curr: CurrencyCode) =>
+    heldGroups
+      .filter((g) => g.supplier_id === supplierId && g.currency === curr)
+      .reduce((sum, g) => sum + g.lineCount, 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
@@ -77,18 +139,48 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
           <div>
             <h2 className="text-xl font-bold text-[#0F172A]">Consolidate Approved RFQs into One Purchase Order</h2>
             <p className="text-xs text-[#64748B]">
-              Combine approved product lines from multiple RFQs for the same supplier into a single PO (supports 100+ lines).
+              Combine lines held for consolidation across multiple RFQs for the same supplier and currency into one PO. Already-transferred lines are automatically excluded.
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]">
+          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer">
             <X className="h-4 w-4" />
           </button>
         </div>
 
+        {heldGroups.length > 0 && (
+          <div className="rounded-xl border border-[#BFDBFE] bg-blue-50/60 px-4 py-3 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1E3A8A]">
+              <Layers className="h-3.5 w-3.5 text-[#1D5CF0]" />
+              <span>Held for Consolidation ({heldGroups.reduce((s, g) => s + g.lineCount, 0)} line(s) ready across {heldGroups.length} supplier/currency group(s))</span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {heldGroups.map((g) => {
+                const isSelected = g.supplier_id === supplierId && g.currency === currency;
+                return (
+                  <button
+                    key={`${g.supplier_id}-${g.currency}`}
+                    type="button"
+                    onClick={() => handlePickGroup(g.supplier_id, g.currency)}
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'border-[#1D5CF0] bg-[#1D5CF0] text-white'
+                        : 'border-[#BFDBFE] bg-white text-[#1E3A8A] hover:bg-blue-50'
+                    }`}
+                  >
+                    {supplierNameById.get(g.supplier_id) || g.supplier_id} · {g.currency} ({g.lineCount} line{g.lineCount === 1 ? '' : 's'} / {g.rfqCount} RFQ{g.rfqCount === 1 ? '' : 's'})
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            if (!selectedItems.length) return;
+            if (!selectedItems.length || submitting) return;
+            setSubmitting(true);
+            const now = new Date().toISOString();
             const lines: Omit<POLine, 'po_id'>[] = selectedItems.map(({ rfq, line }, index) => ({
               id: `pol-${Date.now()}-${index + 1}`,
               line_no: index + 1,
@@ -107,7 +199,9 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
               carton_gross_kg: line.carton_gross_kg || '0.00',
               carton_net_kg: line.carton_net_kg || '0.00',
               supplier_confirmed: false,
-              importer_confirmed: false,
+              importer_confirmed: true,
+              importer_confirmed_by: currentUserName || 'Importer',
+              importer_confirmed_at: now,
               remarks: `Consolidated from ${rfq.reference}`,
             }));
             onCreateConsolidatedPO({ supplier_id: supplierId, reference, title, currency, incoterms, pol, pod, lines });
@@ -116,17 +210,20 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
         >
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <label className="block text-xs font-medium text-[#334155]">
-              Supplier
+              Supplier (Same Supplier Required)
               <select
                 value={supplierId}
                 onChange={(e) => handleSupplierChange(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               >
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
+                {suppliers.map((s) => {
+                  const held = countForSupplier(s.id);
+                  return (
+                    <option key={s.id} value={s.id}>
+                      {s.name}{held > 0 ? ` (${held} held)` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </label>
             <label className="block text-xs font-medium text-[#334155]">
@@ -139,15 +236,20 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
               />
             </label>
             <label className="block text-xs font-medium text-[#334155]">
-              Currency
+              Currency (Same Currency Required)
               <select
                 value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                onChange={(e) => handleCurrencyChange(e.target.value as CurrencyCode)}
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
               >
-                <option value="USD">USD</option>
-                <option value="NZD">NZD</option>
-                <option value="CNY">CNY</option>
+                {CURRENCIES.map((c) => {
+                  const held = countForCurrency(c);
+                  return (
+                    <option key={c} value={c}>
+                      {c}{held > 0 ? ` (${held} held)` : ''}
+                    </option>
+                  );
+                })}
               </select>
             </label>
           </div>
@@ -191,13 +293,27 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
             <table className="w-full text-left border-collapse text-xs">
               <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
-                  <th className="px-3 py-2.5 w-10">Pick</th>
+                  <th className="px-3 py-2.5 w-10">
+                    <input
+                      type="checkbox"
+                      aria-label="Select all held lines"
+                      disabled={candidateLines.length === 0}
+                      checked={allPicked}
+                      onChange={(e) => {
+                        setPickedIds(
+                          e.target.checked
+                            ? new Set(candidateLines.map((c) => c.line.id))
+                            : new Set(),
+                        );
+                      }}
+                    />
+                  </th>
                   <th className="px-3 py-2.5">Source RFQ</th>
                   <th className="px-3 py-2.5">Internal SKU</th>
                   <th className="px-3 py-2.5">Supplier SKU</th>
                   <th className="px-3 py-2.5">Product</th>
                   <th className="px-3 py-2.5 text-right">Order Qty</th>
-                  <th className="px-3 py-2.5 text-right">Unit Price</th>
+                  <th className="px-3 py-2.5 text-right">Unit Price ({currency})</th>
                   <th className="px-3 py-2.5 text-right">Line Total</th>
                 </tr>
               </thead>
@@ -220,7 +336,10 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                           }}
                         />
                       </td>
-                      <td className="px-3 py-2 font-mono-tabular font-medium text-[#0F172A]">{rfq.reference}</td>
+                      <td className="px-3 py-2 font-mono-tabular font-medium text-[#0F172A]">
+                        {rfq.reference}
+                        <span className="ml-1.5 text-[10px] font-semibold text-[#64748B]">{rfq.currency}</span>
+                      </td>
                       <td className="px-3 py-2 font-mono-tabular font-semibold">{line.internal_sku}</td>
                       <td className="px-3 py-2 font-mono-tabular text-[#475569]">{line.supplier_sku || '—'}</td>
                       <td className="px-3 py-2">{line.description}</td>
@@ -245,8 +364,32 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                 })}
                 {candidateLines.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-8 text-center text-[#64748B]">
-                      No approved, unconsolidated RFQ lines available for this supplier. Approve lines inside an RFQ first.
+                    <td colSpan={8} className="px-4 py-8 text-center text-[#64748B] space-y-2">
+                      <div>
+                        No held, unconsolidated RFQ lines available for{' '}
+                        <span className="font-semibold text-[#0F172A]">
+                          {supplierNameById.get(supplierId) || 'this supplier'}
+                        </span>{' '}
+                        in <span className="font-semibold text-[#0F172A]">{currency}</span>.
+                      </div>
+                      <div className="text-[11px] text-[#64748B]">
+                        Open an RFQ and click <span className="font-semibold text-[#1D5CF0]">Approve for Consolidation</span> on the lines you want to hold and combine into one PO.
+                      </div>
+                      {otherCurrencyGroupsForSupplier.length > 0 && (
+                        <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                          <span className="text-[11px] text-[#475569]">Held lines for this supplier in another currency:</span>
+                          {otherCurrencyGroupsForSupplier.map((g) => (
+                            <button
+                              key={g.currency}
+                              type="button"
+                              onClick={() => handleCurrencyChange(g.currency)}
+                              className="rounded-lg border border-[#BFDBFE] bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                            >
+                              Switch to {g.currency} ({g.lineCount} held)
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </td>
                   </tr>
                 )}
@@ -254,16 +397,16 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
             </table>
           </div>
 
-          <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
             <span className="text-xs font-mono-tabular font-semibold text-[#0F172A]">
-              Selected: {selectedItems.length} line(s) across {new Set(selectedItems.map((i) => i.rfq.id)).size} RFQ(s) · Total: {moneyText(totalCents, currency)}
+              Selected: {selectedItems.length} line(s) across {new Set(selectedItems.map((i) => i.rfq.id)).size} RFQ(s) · Currency: {currency} · Total: {moneyText(totalCents, currency)}
             </span>
             <button
               type="submit"
-              disabled={selectedItems.length === 0}
-              className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45"
+              disabled={selectedItems.length === 0 || submitting}
+              className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
             >
-              Create Consolidated PO ({selectedItems.length} lines)
+              {submitting ? 'Creating PO...' : `Create Consolidated PO (${selectedItems.length} lines)`}
             </button>
           </div>
         </form>

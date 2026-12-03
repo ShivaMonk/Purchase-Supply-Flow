@@ -94,33 +94,33 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
     created_at: rec.created_at,
     updated_at: rec.updated_at,
   };
-  if (rec.due !== undefined) cleaned.due = rec.due;
-  if (rec.eta !== undefined) cleaned.eta = rec.eta;
+  if (rec.due !== undefined) cleaned.due = rec.due ? String(rec.due).slice(0, 40) : rec.due;
+  if (rec.eta !== undefined) cleaned.eta = rec.eta ? String(rec.eta).slice(0, 40) : rec.eta;
   if (rec.details !== undefined) cleaned.details = rec.details.slice(0, 4000);
-  if (rec.sf21_source !== undefined) cleaned.sf21_source = rec.sf21_source;
-  if (rec.sf21_purchase_order !== undefined) cleaned.sf21_purchase_order = rec.sf21_purchase_order;
+  if (rec.sf21_source !== undefined) cleaned.sf21_source = rec.sf21_source ? String(rec.sf21_source).slice(0, 80) : rec.sf21_source;
+  if (rec.sf21_purchase_order !== undefined) cleaned.sf21_purchase_order = rec.sf21_purchase_order ? String(rec.sf21_purchase_order).slice(0, 128) : rec.sf21_purchase_order;
   if (rec.freight_mode !== undefined) cleaned.freight_mode = rec.freight_mode;
-  if (rec.carrier_name !== undefined) cleaned.carrier_name = rec.carrier_name;
-  if (rec.tracking_number !== undefined) cleaned.tracking_number = rec.tracking_number;
-  if (rec.flight_number !== undefined) cleaned.flight_number = rec.flight_number;
-  if (rec.incoterms !== undefined) cleaned.incoterms = rec.incoterms;
-  if (rec.vessel !== undefined) cleaned.vessel = rec.vessel;
-  if (rec.vessel_imo !== undefined) cleaned.vessel_imo = rec.vessel_imo;
-  if (rec.vessel_mmsi !== undefined) cleaned.vessel_mmsi = rec.vessel_mmsi;
-  if (rec.voyage !== undefined) cleaned.voyage = rec.voyage;
-  if (rec.pol !== undefined) cleaned.pol = rec.pol;
-  if (rec.pod !== undefined) cleaned.pod = rec.pod;
-  if (rec.consignee !== undefined) cleaned.consignee = rec.consignee;
-  if (rec.notify_party !== undefined) cleaned.notify_party = rec.notify_party;
+  if (rec.carrier_name !== undefined) cleaned.carrier_name = rec.carrier_name ? String(rec.carrier_name).slice(0, 120) : rec.carrier_name;
+  if (rec.tracking_number !== undefined) cleaned.tracking_number = rec.tracking_number ? String(rec.tracking_number).slice(0, 120) : rec.tracking_number;
+  if (rec.flight_number !== undefined) cleaned.flight_number = rec.flight_number ? String(rec.flight_number).slice(0, 64) : rec.flight_number;
+  if (rec.incoterms !== undefined) cleaned.incoterms = rec.incoterms ? String(rec.incoterms).slice(0, 64) : rec.incoterms;
+  if (rec.vessel !== undefined) cleaned.vessel = rec.vessel ? String(rec.vessel).slice(0, 120) : rec.vessel;
+  if (rec.vessel_imo !== undefined) cleaned.vessel_imo = rec.vessel_imo ? String(rec.vessel_imo).slice(0, 32) : rec.vessel_imo;
+  if (rec.vessel_mmsi !== undefined) cleaned.vessel_mmsi = rec.vessel_mmsi ? String(rec.vessel_mmsi).slice(0, 32) : rec.vessel_mmsi;
+  if (rec.voyage !== undefined) cleaned.voyage = rec.voyage ? String(rec.voyage).slice(0, 64) : rec.voyage;
+  if (rec.pol !== undefined) cleaned.pol = rec.pol ? String(rec.pol).slice(0, 120) : rec.pol;
+  if (rec.pod !== undefined) cleaned.pod = rec.pod ? String(rec.pod).slice(0, 120) : rec.pod;
+  if (rec.consignee !== undefined) cleaned.consignee = rec.consignee ? String(rec.consignee).slice(0, 160) : rec.consignee;
+  if (rec.notify_party !== undefined) cleaned.notify_party = rec.notify_party ? String(rec.notify_party).slice(0, 200) : rec.notify_party;
   if (rec.importer_confirmed !== undefined) cleaned.importer_confirmed = rec.importer_confirmed;
-  if (rec.importer_confirmed_by !== undefined) cleaned.importer_confirmed_by = rec.importer_confirmed_by;
-  if (rec.importer_confirmed_at !== undefined) cleaned.importer_confirmed_at = rec.importer_confirmed_at;
+  if (rec.importer_confirmed_by !== undefined) cleaned.importer_confirmed_by = rec.importer_confirmed_by ? String(rec.importer_confirmed_by).slice(0, 120) : rec.importer_confirmed_by;
+  if (rec.importer_confirmed_at !== undefined) cleaned.importer_confirmed_at = rec.importer_confirmed_at ? String(rec.importer_confirmed_at).slice(0, 64) : rec.importer_confirmed_at;
   if (rec.supplier_confirmed !== undefined) cleaned.supplier_confirmed = rec.supplier_confirmed;
-  if (rec.supplier_confirmed_by !== undefined) cleaned.supplier_confirmed_by = rec.supplier_confirmed_by;
-  if (rec.supplier_confirmed_at !== undefined) cleaned.supplier_confirmed_at = rec.supplier_confirmed_at;
-  if (rec.draft_bl_number !== undefined) cleaned.draft_bl_number = rec.draft_bl_number;
-  if (rec.draft_bl_generated_at !== undefined) cleaned.draft_bl_generated_at = rec.draft_bl_generated_at;
-  if (rec.claim_category !== undefined) cleaned.claim_category = rec.claim_category;
+  if (rec.supplier_confirmed_by !== undefined) cleaned.supplier_confirmed_by = rec.supplier_confirmed_by ? String(rec.supplier_confirmed_by).slice(0, 120) : rec.supplier_confirmed_by;
+  if (rec.supplier_confirmed_at !== undefined) cleaned.supplier_confirmed_at = rec.supplier_confirmed_at ? String(rec.supplier_confirmed_at).slice(0, 64) : rec.supplier_confirmed_at;
+  if (rec.draft_bl_number !== undefined) cleaned.draft_bl_number = rec.draft_bl_number ? String(rec.draft_bl_number).slice(0, 120) : rec.draft_bl_number;
+  if (rec.draft_bl_generated_at !== undefined) cleaned.draft_bl_generated_at = rec.draft_bl_generated_at ? String(rec.draft_bl_generated_at).slice(0, 64) : rec.draft_bl_generated_at;
+  if (rec.claim_category !== undefined) cleaned.claim_category = String(rec.claim_category || '').slice(0, 80);
   if (rec.priority !== undefined) cleaned.priority = rec.priority;
   if (rec.claim_attachments !== undefined) {
     cleaned.claim_attachments = rec.claim_attachments.slice(0, 20).map(sanitizeAttachmentForFirestore);
@@ -128,7 +128,7 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
   if (rec.claim_outcome !== undefined) cleaned.claim_outcome = rec.claim_outcome;
   if (rec.claim_outcome_amount !== undefined) cleaned.claim_outcome_amount = String(rec.claim_outcome_amount).slice(0, 32);
   if (rec.claim_outcome_ref !== undefined) cleaned.claim_outcome_ref = rec.claim_outcome_ref.slice(0, 120);
-  if (rec.claim_outcome_notes !== undefined) cleaned.claim_outcome_notes = rec.claim_outcome_notes.slice(0, 1000);
+  if (rec.claim_outcome_notes !== undefined) cleaned.claim_outcome_notes = rec.claim_outcome_notes.slice(0, 2000);
   if (rec.claim_outcome_by !== undefined) cleaned.claim_outcome_by = rec.claim_outcome_by.slice(0, 120);
   if (rec.claim_outcome_at !== undefined) cleaned.claim_outcome_at = rec.claim_outcome_at.slice(0, 64);
   if (rec.rfq_lines !== undefined) {
@@ -454,6 +454,11 @@ export async function updateRecordInFirestore(
         }),
       );
   }
+  if (Array.isArray(cleanedPatch.po_lines)) {
+    cleanedPatch.po_lines = (cleanedPatch.po_lines as Array<Record<string, unknown>>)
+      .slice(0, 500)
+      .map((line) => stripUndefined(line));
+  }
   if (Array.isArray(cleanedPatch.claim_attachments)) {
     cleanedPatch.claim_attachments = (cleanedPatch.claim_attachments as MediaAttachment[])
       .slice(0, 20)
@@ -494,6 +499,15 @@ export async function createAllocationInFirestore(alloc: ShipmentAllocation & { 
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAllocationInFirestore(allocationId: string): Promise<void> {
+  const path = `allocations/${allocationId}`;
+  try {
+    await deleteDoc(doc(db, 'allocations', allocationId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

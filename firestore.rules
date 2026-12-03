@@ -104,6 +104,12 @@ service cloud.firestore {
         (p.team_role in allowedTeamRoles || profilePermTrue(p, perm));
     }
 
+    function profileSupplierCanShip(p) {
+      return profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) ||
+        profileSupplierHasPerm(p, 'quote', ['sales', 'logistics']) ||
+        profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics']);
+    }
+
     // Single-lookup wrappers (at most 1 exists() + 1 get())
     function isImporterAdmin() {
       return isBootstrapAdmin() || (hasProfile() && profileIsImporterAdmin(myProfile()));
@@ -138,10 +144,10 @@ service cloud.firestore {
         (incoming().kind == 'Shipment' && (
           profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
           profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-          (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']))
+          (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierCanShip(p))
         )) ||
         (incoming().kind == 'Payment' && profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts'])) ||
-        (incoming().kind == 'Claim' && (profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) || (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']))));
+        (incoming().kind == 'Claim' && (profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) || (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']))));
     }
 
     function canUpdateRecordWithProfile(p) {
@@ -170,7 +176,14 @@ service cloud.firestore {
           existing().kind == 'PO' &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
           (profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics']) || profileSupplierHasPerm(p, 'production', ['logistics'])) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'updated_at', 'updatedAt'])
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'updated_at', 'updatedAt']) ||
+            (
+              existing().status == 'Draft' &&
+              incoming().status == 'Confirmed' &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['po_lines', 'status', 'updated_at', 'updatedAt'])
+            )
+          )
         ) ||
         // Action: Staff updating Shipment metadata, containers, confirmation, or Draft B/L
         (
@@ -188,7 +201,7 @@ service cloud.firestore {
         (
           existing().kind == 'Shipment' &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          (profileSupplierHasPerm(p, 'shipping', ['logistics']) || profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics'])) &&
+          profileSupplierCanShip(p) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'freight_mode', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
             'carrier_name', 'tracking_number', 'flight_number', 'pol', 'pod',
@@ -208,7 +221,7 @@ service cloud.firestore {
           existing().kind == 'Claim' &&
           !(existing().status in ['Closed', 'Resolved']) &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']) &&
+          profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
           !(incoming().status in ['Closed', 'Resolved']) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'progress',
@@ -232,7 +245,7 @@ service cloud.firestore {
     function canCreateAllocationWithProfile(p) {
       return profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
         profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']));
+        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierCanShip(p));
     }
 
     function canCreateCustomDocWithProfile(p) {
@@ -300,7 +313,7 @@ service cloud.firestore {
           incoming().author_id == request.auth.uid &&
           (
             profileStaffHasPerm(p, 'chat', ['admin', 'purchasing', 'accounts']) ||
-            (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'chat', ['sales', 'logistics']))
+            (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'chat', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']))
           )
         );
     }
@@ -350,7 +363,7 @@ service cloud.firestore {
         // Supplier linking a newly booked shipment to an accepted quote
         (
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) &&
+          profileSupplierCanShip(p) &&
           existing().status == 'Accepted' &&
           incoming().status == 'Accepted' &&
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -525,7 +538,7 @@ service cloud.firestore {
         isStr(data.status, 1, 64) &&
         data.currency in ['USD', 'NZD', 'CNY'] &&
         data.progress is number && data.progress >= 0 && data.progress <= 100 &&
-        isStr(data.amount, 1, 32) &&
+        isStr(data.amount, 0, 32) &&
         isStr(data.created_at, 1, 64) &&
         isStr(data.updated_at, 1, 64) &&
         data.createdAt is timestamp &&
@@ -616,13 +629,14 @@ service cloud.firestore {
     function isValidClaimRecord(data) {
       return data.keys().hasOnly([
           'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
-          'progress', 'amount', 'due', 'details', 'sf21_purchase_order',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_purchase_order',
           'claim_category', 'priority', 'claim_attachments',
           'claim_outcome', 'claim_outcome_amount', 'claim_outcome_ref',
           'claim_outcome_notes', 'claim_outcome_by', 'claim_outcome_at',
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         isOptStr(data, 'due', 40) &&
+        isOptStr(data, 'eta', 40) &&
         isOptStr(data, 'details', 4000) &&
         isOptStr(data, 'sf21_purchase_order', 128) &&
         isOptStr(data, 'claim_category', 80) &&
@@ -631,7 +645,7 @@ service cloud.firestore {
         (!('claim_outcome' in data) || data.claim_outcome in ['Credit Added', 'Replacement Issued', 'Declined'] || data.claim_outcome == null) &&
         isOptStr(data, 'claim_outcome_amount', 32) &&
         isOptStr(data, 'claim_outcome_ref', 120) &&
-        isOptStr(data, 'claim_outcome_notes', 1000) &&
+        isOptStr(data, 'claim_outcome_notes', 2000) &&
         isOptStr(data, 'claim_outcome_by', 120) &&
         isOptStr(data, 'claim_outcome_at', 64);
     }

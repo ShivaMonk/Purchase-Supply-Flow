@@ -46,7 +46,7 @@ export const TEAM_ROLE_DEFAULTS: Record<TeamRole, PermissionKey[]> = {
   ],
   purchasing: ['suppliers', 'orders', 'approve', 'production', 'confirm', 'customs', 'payment_view', 'payment_write', 'receipt', 'claims', 'chat', 'files'],
   accounts: ['shipping', 'customs', 'payment_view', 'payment_write', 'receipt', 'claims', 'chat', 'files'],
-  sales: ['quote', 'confirm', 'customs', 'payment_confirm', 'claims', 'chat', 'files'],
+  sales: ['quote', 'confirm', 'shipping', 'customs', 'payment_confirm', 'claims', 'chat', 'files'],
   logistics: ['production', 'confirm', 'shipping', 'customs', 'claims', 'chat', 'files'],
 };
 

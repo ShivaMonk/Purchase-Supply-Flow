@@ -1436,7 +1436,9 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <p className="text-xs text-[#64748B]">
                   {isStaff
                     ? 'Waiting for the supplier to record the final outcome (Credit Added, Replacement Issued, or Declined). Only the supplier can submit this outcome, and the case can be closed once submitted.'
-                    : 'Select whether you are approving Credit Added, issuing a Replacement, or Declining this claim.'}
+                    : canRecordOutcome
+                    ? 'Select whether you are approving Credit Added, issuing a Replacement, or Declining this claim.'
+                    : 'Your account does not currently have the "Manage or respond to claims" authority. Ask the importer administrator to enable it in Team & Roles.'}
                 </p>
               )}
 

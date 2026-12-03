@@ -20,7 +20,13 @@ export class ErrorBoundary extends React.Component<
     try {
       const parsed = JSON.parse(readable);
       if (parsed && typeof parsed.error === 'string') {
-        readable = `${parsed.error}${parsed.path ? ` (path: ${parsed.path})` : ''}`;
+        const meta = [
+          parsed.operationType ? `operation: ${parsed.operationType}` : '',
+          parsed.path ? `path: ${parsed.path}` : '',
+        ]
+          .filter(Boolean)
+          .join(', ');
+        readable = `${parsed.error}${meta ? ` (${meta})` : ''}`;
       }
     } catch {
       // keep raw message
