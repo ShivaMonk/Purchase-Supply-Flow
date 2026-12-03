@@ -528,6 +528,60 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "shipment_id", "shipment_ref", "po_id", "po_reference", "supplier_id", "supplier_name", "internal_sku", "product_name", "quantity_basis", "applicable_qty", "original_currency", "original_unit_price", "exchange_rate", "purchase_unit_cost_nzd", "freight_per_unit_nzd", "duty_per_unit_nzd", "insurance_per_unit_nzd", "clearance_per_unit_nzd", "transport_per_unit_nzd", "other_per_unit_nzd", "estimated_landed_unit_cost_nzd", "final_landed_unit_cost_nzd", "total_landed_cost_nzd", "recorded_at", "recorded_by", "createdAt"]
+    },
+    "SupplierProduct": {
+      "title": "SupplierProduct",
+      "description": "Strictly supplier-isolated product projection containing only a single supplier's SKU, pricing, and non-confidential product specifications. Never stores other suppliers' quotes, target prices, landed costs, selling prices, or profit margins.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "product_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "internal_sku": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "normalized_sku": { "type": "string", "maxLength": 80 },
+        "supplier_sku": { "type": "string", "maxLength": 80 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "specifications": { "type": "string", "maxLength": 2000 },
+        "unit": { "type": "string", "maxLength": 32 },
+        "default_currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "last_unit_price": { "type": "string", "maxLength": 32 },
+        "last_price_source": { "type": "string", "maxLength": 80 },
+        "last_price_date": { "type": "string", "maxLength": 40 },
+        "last_lead_time": { "type": "string", "maxLength": 64 },
+        "moq": { "type": "string", "maxLength": 64 },
+        "units_per_carton": { "type": "number" },
+        "carton_dimensions": { "type": "string", "maxLength": 120 },
+        "carton_cbm": { "type": "string", "maxLength": 32 },
+        "carton_gross_kg": { "type": "string", "maxLength": 32 },
+        "carton_net_kg": { "type": "string", "maxLength": 32 },
+        "hs_code": { "type": "string", "maxLength": 40 },
+        "country_of_origin": { "type": "string", "maxLength": 80 },
+        "status": { "type": "string", "enum": ["Active", "Archived", "Inactive"] },
+        "archived_at": { "type": "string", "maxLength": 64 },
+        "archived_by": { "type": "string", "maxLength": 120 },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "product_id", "supplier_id", "internal_sku", "supplier_sku", "name", "unit", "default_currency", "last_unit_price", "units_per_carton", "carton_cbm", "carton_gross_kg", "carton_net_kg", "status", "created_at", "updated_at", "createdAt", "updatedAt"]
+    },
+    "RfqPrivateTargets": {
+      "title": "RfqPrivateTargets",
+      "description": "Importer-only confidential RFQ target prices per line ID. Zero supplier read or write access.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rfq_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targets_by_line_id": { "type": "object" },
+        "updated_by": { "type": "string", "maxLength": 120 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "rfq_id", "targets_by_line_id", "updated_at", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -545,7 +599,15 @@
     },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/CatalogueProduct" },
-      "description": "Master product catalogue with multi-supplier SKU history and archiving; suppliers may read only products linked to their own supplier_id or supplier_ids. Landed costs are never stored on products."
+      "description": "Master product catalogue; single-supplier items are readable by their assigned supplier_id, while multi-supplier items clear supplier_id and expose isolated per-supplier views via /supplier_products. Landed costs and target prices are never stored on products."
+    },
+    "/supplier_products/{mappingId}": {
+      "schema": { "$ref": "#/entities/SupplierProduct" },
+      "description": "Per-supplier isolated product catalogue views strictly scoped by supplier_id equality so no supplier can ever read another supplier's pricing or SKU mappings."
+    },
+    "/rfq_private_targets/{rfqId}": {
+      "schema": { "$ref": "#/entities/RfqPrivateTargets" },
+      "description": "Importer-only private target unit prices per RFQ line. Strictly inaccessible to suppliers at the Firestore rules level."
     },
     "/sku_index/{skuKey}": {
       "schema": { "type": "object" },

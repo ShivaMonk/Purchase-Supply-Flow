@@ -43,6 +43,7 @@ import type {
   SkuLandedCostHistoryEntry,
   Supplier,
   SupplierCreditRecord,
+  SupplierProductRecord,
   TeamRole,
   UserProfile,
 } from './types';
@@ -183,15 +184,18 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
     cleaned.claim_importer_confirmed_at = String(rec.claim_importer_confirmed_at || '').slice(0, 64);
   }
   if (rec.rfq_lines !== undefined) {
-    cleaned.rfq_lines = rec.rfq_lines.slice(0, 250).map((line) =>
-      stripUndefined({
-        ...line,
+    cleaned.rfq_lines = rec.rfq_lines.slice(0, 250).map((line) => {
+      // Strip importer-confidential target price before writing to supplier-readable /records.
+      // Private target prices are persisted exclusively in Importer-only /rfq_private_targets/{rfqId}.
+      const { target: _privateTarget, ...supplierSafeLine } = line;
+      return stripUndefined({
+        ...supplierSafeLine,
         product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
         supporting_docs: Array.isArray(line.supporting_docs)
           ? line.supporting_docs.slice(0, 5).map(sanitizeAttachmentForFirestore)
           : undefined,
-      }),
-    );
+      });
+    });
   }
   if (rec.po_lines !== undefined) {
     cleaned.po_lines = rec.po_lines.slice(0, 500).map((l) =>
@@ -408,8 +412,119 @@ export async function createSupplierInFirestore(supplier: Supplier): Promise<voi
   }
 }
 
-function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, unknown> {
+export function supplierProductDocId(supplierId: string, productId: string): string {
+  const safeSup = String(supplierId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 48);
+  const safeProd = String(productId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 68);
+  if (!safeSup || !safeProd) return '';
+  return `sp_${safeSup}__${safeProd}`.slice(0, 128);
+}
+
+/**
+ * Builds a strictly tenant-isolated product projection for `/supplier_products/{mappingId}`.
+ * Contains ONLY this supplier's SKU, own unit price, and shared product/packaging specifications.
+ * Never includes other suppliers' mappings, `supplier_ids`, cross-supplier `purchase_summary`,
+ * importer target prices, landed costs, selling prices, or profit margins.
+ */
+export function buildSupplierProductProjection(
+  product: CatalogueProduct,
+  supplierId: string,
+): SupplierProductRecord {
+  const mapping = (product.supplier_sku_mappings || []).find((m) => m.supplier_id === supplierId);
+  const isPrimarySupplier = product.supplier_id === supplierId;
   const normSku = normalizeSku(product.normalized_sku || product.internal_sku);
+  const ownSupplierSku =
+    mapping?.supplier_sku?.trim() || (isPrimarySupplier ? (product.supplier_sku || '').trim() : '');
+  const ownUnitPrice =
+    mapping?.last_unit_price && String(mapping.last_unit_price).trim()
+      ? String(mapping.last_unit_price).trim()
+      : isPrimarySupplier
+      ? String(product.last_unit_price || '0')
+      : '0';
+  const ownCurrency = mapping?.currency || product.default_currency || 'USD';
+  const ownPriceSource = mapping?.source_ref || (isPrimarySupplier ? product.last_price_source : undefined);
+
+  return stripUndefined({
+    id: supplierProductDocId(supplierId, product.id),
+    product_id: product.id,
+    supplier_id: supplierId,
+    internal_sku: product.internal_sku.trim().slice(0, 80),
+    normalized_sku: normSku.slice(0, 80),
+    supplier_sku: ownSupplierSku.slice(0, 80),
+    name: product.name.trim().slice(0, 200),
+    category: product.category ? product.category.trim().slice(0, 80) : undefined,
+    description: product.description ? product.description.slice(0, 1000) : undefined,
+    specifications: product.specifications ? product.specifications.slice(0, 2000) : undefined,
+    photo: product.photo ? sanitizeAttachmentForFirestore(product.photo) : product.photo === null ? null : undefined,
+    unit: (product.unit || 'pcs').slice(0, 32),
+    default_currency: ownCurrency,
+    last_unit_price: ownUnitPrice.slice(0, 32),
+    last_price_source: ownPriceSource ? String(ownPriceSource).slice(0, 80) : undefined,
+    last_price_date: product.last_price_date?.slice(0, 40),
+    last_lead_time: product.last_lead_time?.slice(0, 64),
+    moq: product.moq?.slice(0, 64),
+    units_per_carton: Math.max(1, Number(product.units_per_carton || 1)),
+    carton_dimensions: product.carton_dimensions?.slice(0, 120),
+    carton_cbm: String(product.carton_cbm || '0.0000').slice(0, 32),
+    carton_gross_kg: String(product.carton_gross_kg || '0.00').slice(0, 32),
+    carton_net_kg: String(product.carton_net_kg || '0.00').slice(0, 32),
+    hs_code: product.hs_code?.slice(0, 40),
+    country_of_origin: product.country_of_origin?.slice(0, 80),
+    creation_source: product.creation_source || 'Manual',
+    status: product.status || 'Active',
+    archived_at: product.archived_at ? String(product.archived_at).slice(0, 64) : undefined,
+    archived_by: product.archived_by ? String(product.archived_by).slice(0, 120) : undefined,
+    created_at: product.created_at,
+    updated_at: product.updated_at,
+  });
+}
+
+/**
+ * Converts a tenant-isolated `/supplier_products` document into a CatalogueProduct view model
+ * keyed by master `product_id` for Supplier Portal UI rendering.
+ */
+export function supplierProductToCatalogueView(sp: SupplierProductRecord): CatalogueProduct {
+  return {
+    id: sp.product_id,
+    internal_sku: sp.internal_sku,
+    normalized_sku: sp.normalized_sku,
+    supplier_sku: sp.supplier_sku,
+    name: sp.name,
+    category: sp.category,
+    description: sp.description,
+    specifications: sp.specifications,
+    photo: sp.photo ?? null,
+    supplier_id: sp.supplier_id,
+    supplier_ids: [sp.supplier_id],
+    unit: sp.unit,
+    default_currency: sp.default_currency,
+    last_unit_price: sp.last_unit_price,
+    last_price_source: sp.last_price_source,
+    last_price_date: sp.last_price_date,
+    last_lead_time: sp.last_lead_time,
+    moq: sp.moq,
+    units_per_carton: sp.units_per_carton,
+    carton_dimensions: sp.carton_dimensions,
+    carton_cbm: sp.carton_cbm,
+    carton_gross_kg: sp.carton_gross_kg,
+    carton_net_kg: sp.carton_net_kg,
+    hs_code: sp.hs_code,
+    country_of_origin: sp.country_of_origin,
+    creation_source: sp.creation_source,
+    status: sp.status,
+    archived_at: sp.archived_at,
+    archived_by: sp.archived_by,
+    created_at: sp.created_at,
+    updated_at: sp.updated_at,
+  };
+}
+
+function collectDistinctProductSupplierIds(product: CatalogueProduct): string[] {
   const supplierIdsSet = new Set<string>();
   if (product.supplier_id) supplierIdsSet.add(product.supplier_id);
   for (const sid of product.supplier_ids || []) {
@@ -418,6 +533,46 @@ function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, 
   for (const m of product.supplier_sku_mappings || []) {
     if (m.supplier_id) supplierIdsSet.add(m.supplier_id);
   }
+  return [...supplierIdsSet].slice(0, 50);
+}
+
+export async function syncSupplierProductsForMasterProduct(product: CatalogueProduct): Promise<void> {
+  const supplierIds = collectDistinctProductSupplierIds(product);
+  if (supplierIds.length === 0) return;
+
+  for (const sid of supplierIds) {
+    const projection = buildSupplierProductProjection(product, sid);
+    if (!projection.id) continue;
+    const spRef = doc(db, 'supplier_products', projection.id);
+    const path = `supplier_products/${projection.id}`;
+    try {
+      const existingSnap = await getDoc(spRef);
+      if (existingSnap.exists()) {
+        const { id: _id, product_id: _pid, supplier_id: _sid, created_at: _c, ...updateFields } = projection;
+        await updateDoc(spRef, {
+          ...updateFields,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(spRef, {
+          ...projection,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  }
+}
+
+export function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, unknown> {
+  const normSku = normalizeSku(product.normalized_sku || product.internal_sku);
+  const supplierIds = collectDistinctProductSupplierIds(product);
+  // Confidentiality guarantee: when a master product has 2+ suppliers, set supplier_id to null
+  // on /products/{productId} so NO supplier can read cross-supplier mappings or pricing.
+  // Each supplier reads only their isolated projection in /supplier_products/{supplierId}__{productId}.
+  const scopedMasterSupplierId = supplierIds.length === 1 ? supplierIds[0] : null;
 
   return stripUndefined({
     id: product.id,
@@ -429,8 +584,8 @@ function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, 
     description: product.description ? product.description.slice(0, 1000) : undefined,
     specifications: product.specifications ? product.specifications.slice(0, 2000) : undefined,
     photo: product.photo ? sanitizeAttachmentForFirestore(product.photo) : product.photo === null ? null : undefined,
-    supplier_id: product.supplier_id || null,
-    supplier_ids: [...supplierIdsSet].slice(0, 50),
+    supplier_id: scopedMasterSupplierId,
+    supplier_ids: supplierIds,
     supplier_sku_mappings: Array.isArray(product.supplier_sku_mappings)
       ? product.supplier_sku_mappings.slice(0, 60).map((m) =>
           stripUndefined({
@@ -529,6 +684,7 @@ export async function saveProductInFirestore(product: CatalogueProduct, isUpdate
         });
       });
     }
+    await syncSupplierProductsForMasterProduct(product);
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('DUPLICATE_SKU:')) {
       throw error;
@@ -541,17 +697,28 @@ export async function archiveOrRestoreProductInFirestore(
   productId: string,
   nextStatus: 'Active' | 'Archived',
   actorName: string,
+  supplierIds: string[] = [],
 ): Promise<void> {
   const path = `products/${productId}`;
   const now = new Date().toISOString();
+  const statusPatch = {
+    status: nextStatus,
+    archived_at: nextStatus === 'Archived' ? now : '',
+    archived_by: nextStatus === 'Archived' ? actorName.slice(0, 120) : '',
+    updated_at: now,
+    updatedAt: serverTimestamp(),
+  };
   try {
-    await updateDoc(doc(db, 'products', productId), {
-      status: nextStatus,
-      archived_at: nextStatus === 'Archived' ? now : '',
-      archived_by: nextStatus === 'Archived' ? actorName.slice(0, 120) : '',
-      updated_at: now,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'products', productId), statusPatch);
+    for (const sid of Array.from(new Set(supplierIds.filter(Boolean)))) {
+      const spId = supplierProductDocId(sid, productId);
+      if (!spId) continue;
+      const spRef = doc(db, 'supplier_products', spId);
+      const spSnap = await getDoc(spRef);
+      if (spSnap.exists()) {
+        await updateDoc(spRef, statusPatch);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -561,13 +728,19 @@ export async function archiveProductsBatchInFirestore(
   productIds: string[],
   nextStatus: 'Active' | 'Archived',
   actorName: string,
+  supplierIdsByProductId?: Record<string, string[]>,
 ): Promise<number> {
   let updated = 0;
   const CONCURRENCY = 5;
   for (let i = 0; i < productIds.length; i += CONCURRENCY) {
     await Promise.all(
       productIds.slice(i, i + CONCURRENCY).map(async (pid) => {
-        await archiveOrRestoreProductInFirestore(pid, nextStatus, actorName);
+        await archiveOrRestoreProductInFirestore(
+          pid,
+          nextStatus,
+          actorName,
+          supplierIdsByProductId?.[pid] || [],
+        );
         updated += 1;
       }),
     );
@@ -626,6 +799,63 @@ export async function createRecordInFirestore(record: SFRecord): Promise<void> {
   }
 }
 
+export function extractRfqTargetsByLineId(
+  lines: Array<{ id: string; target?: string }> | undefined,
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const line of lines || []) {
+    const val = String(line.target || '').trim();
+    if (line.id && val) {
+      map[line.id] = val.slice(0, 32);
+    }
+  }
+  return map;
+}
+
+/**
+ * Persists Importer-confidential RFQ target prices in the strictly Importer-only
+ * `/rfq_private_targets/{rfqId}` collection (zero supplier read access in Firestore rules).
+ */
+export async function saveRfqPrivateTargetsInFirestore(
+  rfqId: string,
+  targetsByLineId: Record<string, string>,
+  actorName: string,
+): Promise<void> {
+  const path = `rfq_private_targets/${rfqId}`;
+  const now = new Date().toISOString();
+  const cleanMap: Record<string, string> = {};
+  for (const [lineId, val] of Object.entries(targetsByLineId).slice(0, 250)) {
+    const trimmed = String(val || '').trim();
+    if (lineId && trimmed) {
+      cleanMap[lineId.slice(0, 128)] = trimmed.slice(0, 32);
+    }
+  }
+  const ref = doc(db, 'rfq_private_targets', rfqId);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      await updateDoc(ref, {
+        targets_by_line_id: cleanMap,
+        updated_by: (actorName || 'Importer Staff').slice(0, 120),
+        updated_at: now,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (Object.keys(cleanMap).length > 0) {
+      await setDoc(ref, {
+        id: rfqId,
+        rfq_id: rfqId,
+        targets_by_line_id: cleanMap,
+        updated_by: (actorName || 'Importer Staff').slice(0, 120),
+        updated_at: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
 export async function updateRecordInFirestore(
   recordId: string,
   patch: Record<string, unknown>,
@@ -635,17 +865,19 @@ export async function updateRecordInFirestore(
   if (Array.isArray(cleanedPatch.rfq_lines)) {
     cleanedPatch.rfq_lines = (cleanedPatch.rfq_lines as Array<Record<string, unknown>>)
       .slice(0, 250)
-      .map((line) =>
-        stripUndefined({
-          ...line,
+      .map((line) => {
+        // Strip importer-confidential target price before persisting to supplier-readable /records
+        const { target: _privateTarget, ...supplierSafeLine } = line;
+        return stripUndefined({
+          ...supplierSafeLine,
           product_image: line.product_image
             ? sanitizeAttachmentForFirestore(line.product_image as MediaAttachment)
             : null,
           supporting_docs: Array.isArray(line.supporting_docs)
             ? (line.supporting_docs as MediaAttachment[]).slice(0, 5).map(sanitizeAttachmentForFirestore)
             : undefined,
-        }),
-      );
+        });
+      });
   }
   if (Array.isArray(cleanedPatch.po_lines)) {
     cleanedPatch.po_lines = (cleanedPatch.po_lines as Array<Record<string, unknown>>)
@@ -2195,7 +2427,12 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
               }),
             );
           }
-          return { mode: 'created' as const, productId: targetProductId, specsMismatch: false };
+          return {
+            mode: 'created' as const,
+            productId: targetProductId,
+            specsMismatch: false,
+            syncedProduct: newProduct,
+          };
         }
 
         // Existing product -> preserve internal_sku, append/update multi-supplier SKU history & purchase summary
@@ -2334,9 +2571,15 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
             }),
           );
         }
-        return { mode: 'updated' as const, productId: targetProductId, specsMismatch: mapResult.specsMismatch };
+        return {
+          mode: 'updated' as const,
+          productId: targetProductId,
+          specsMismatch: mapResult.specsMismatch,
+          syncedProduct: mergedProduct,
+        };
       });
 
+      await syncSupplierProductsForMasterProduct(outcome.syncedProduct);
       linkedLineProductIds[line.id] = outcome.productId;
       if (outcome.mode === 'created') createdSkus.push(normSku);
       else updatedSkus.push(normSku);
@@ -2402,6 +2645,13 @@ export async function executeAdminTestDataCleanupInFirestore(
           const path = `${item.collection}/${item.id}`;
           try {
             await deleteDoc(doc(db, item.collection, item.id));
+            if (item.collection === 'records' && item.id.startsWith('rec-rfq-')) {
+              const targetRef = doc(db, 'rfq_private_targets', item.id);
+              const targetSnap = await getDoc(targetRef);
+              if (targetSnap.exists()) {
+                await deleteDoc(targetRef);
+              }
+            }
             deletedCount += 1;
             deletedByCollection[item.collection] = (deletedByCollection[item.collection] || 0) + 1;
           } catch (error) {

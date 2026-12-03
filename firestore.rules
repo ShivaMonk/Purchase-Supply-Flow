@@ -129,6 +129,16 @@ service cloud.firestore {
       return isBootstrapAdmin() || (hasProfile() && profileStaffHasPerm(myProfile(), perm, allowedTeamRoles));
     }
 
+    function canWriteCatalogueWithProfile(p) {
+      return profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+        profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing']);
+    }
+
+    function canWriteRfqTargetsWithProfile(p) {
+      return profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+        profileStaffHasPerm(p, 'approve', ['admin', 'purchasing']);
+    }
+
     function canReadSupplierScoped(supplierId) {
       return isBootstrapAdmin() || (
         hasProfile() && canReadSupplierScopedWithProfile(myProfile(), supplierId)
@@ -722,6 +732,77 @@ service cloud.firestore {
         isOptStr(data, 'archived_at', 64) &&
         isOptStr(data, 'archived_by', 120) &&
         isReqStr(data, 'created_at', 1, 64) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSupplierProduct(data, mappingId) {
+      return data.keys().hasAll([
+          'id', 'product_id', 'supplier_id', 'internal_sku', 'supplier_sku', 'name',
+          'unit', 'default_currency', 'last_unit_price', 'units_per_carton',
+          'carton_cbm', 'carton_gross_kg', 'carton_net_kg', 'status',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'product_id', 'supplier_id', 'internal_sku', 'normalized_sku',
+          'supplier_sku', 'name', 'category', 'description', 'specifications',
+          'photo', 'unit', 'default_currency', 'last_unit_price',
+          'last_price_source', 'last_price_date', 'last_lead_time', 'moq',
+          'units_per_carton', 'carton_dimensions', 'carton_cbm', 'carton_gross_kg',
+          'carton_net_kg', 'hs_code', 'country_of_origin', 'creation_source',
+          'status', 'archived_at', 'archived_by',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == mappingId &&
+        isValidId(data.product_id) &&
+        isValidId(data.supplier_id) &&
+        isReqStr(data, 'internal_sku', 1, 80) &&
+        isOptStr(data, 'normalized_sku', 80) &&
+        isReqStr(data, 'supplier_sku', 0, 80) &&
+        isReqStr(data, 'name', 1, 200) &&
+        isOptStr(data, 'category', 80) &&
+        isOptStr(data, 'description', 1000) &&
+        isOptStr(data, 'specifications', 2000) &&
+        (!('photo' in data) || data.photo == null || (data.photo is map && data.photo.size() <= 10)) &&
+        isReqStr(data, 'unit', 1, 32) &&
+        data.default_currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'last_unit_price', 1, 32) &&
+        isOptStr(data, 'last_price_source', 80) &&
+        isOptStr(data, 'last_price_date', 40) &&
+        isOptStr(data, 'last_lead_time', 64) &&
+        isOptStr(data, 'moq', 64) &&
+        data.units_per_carton is number && data.units_per_carton >= 1 && data.units_per_carton <= 1000000 &&
+        isOptStr(data, 'carton_dimensions', 120) &&
+        isReqStr(data, 'carton_cbm', 1, 32) &&
+        isReqStr(data, 'carton_gross_kg', 1, 32) &&
+        isReqStr(data, 'carton_net_kg', 1, 32) &&
+        isOptStr(data, 'hs_code', 40) &&
+        isOptStr(data, 'country_of_origin', 80) &&
+        (!('creation_source' in data) || data.creation_source in ['Manual', 'CSV Import', 'Confirmed PO']) &&
+        data.status in ['Active', 'Archived', 'Inactive'] &&
+        isOptStr(data, 'archived_at', 64) &&
+        isOptStr(data, 'archived_by', 120) &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRfqPrivateTargets(data, rfqId) {
+      return data.keys().hasAll([
+          'id', 'rfq_id', 'targets_by_line_id', 'updated_by', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'rfq_id', 'targets_by_line_id', 'updated_by', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == rfqId &&
+        data.rfq_id == rfqId &&
+        data.targets_by_line_id is map &&
+        data.targets_by_line_id.size() <= 250 &&
+        isReqStr(data, 'updated_by', 1, 120) &&
         isReqStr(data, 'updated_at', 1, 64) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -1597,15 +1678,10 @@ service cloud.firestore {
 
     match /products/{productId} {
       allow get: if isEmailVerified() && isValidId(productId) && (
-        canReadSupplierScoped(existing().supplier_id) ||
-        (isApprovedSupplier() && ('supplier_ids' in existing()) && existing().supplier_ids is list && myProfile().supplier_id in existing().supplier_ids)
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
       );
-      allow list: if isStaffUser() || (
-        isApprovedSupplier() && (
-          existing().supplier_id == myProfile().supplier_id ||
-          (('supplier_ids' in existing()) && existing().supplier_ids is list && myProfile().supplier_id in existing().supplier_ids)
-        )
-      );
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
         isValidId(productId) &&
@@ -1679,6 +1755,45 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // 4C. SUPPLIER-ISOLATED PRODUCT PROJECTIONS (STRICT TENANT CONFIDENTIALITY)
+    // =========================================================================
+
+    match /supplier_products/{mappingId} {
+      allow get: if isEmailVerified() && isValidId(mappingId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(mappingId) &&
+        isValidSupplierProduct(incoming(), mappingId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+        existsAfter(/databases/$(database)/documents/products/$(incoming().product_id)) &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canWriteCatalogueWithProfile(myProfile()))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(mappingId) &&
+        isValidSupplierProduct(incoming(), mappingId) &&
+        incoming().id == existing().id &&
+        incoming().product_id == existing().product_id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canWriteCatalogueWithProfile(myProfile()))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(mappingId) && isImporterAdmin();
+    }
+
+    // =========================================================================
     // 5. PRICE HISTORY LEDGER
     // =========================================================================
 
@@ -1748,7 +1863,7 @@ service cloud.firestore {
               (
                 isBootstrapAdmin() &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
-                  'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'updated_at', 'updatedAt'
+                  'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
                 ])
               ) ||
               (hasProfile() && canUpdatePoTargetedWithProfile(myProfile()))
@@ -2203,6 +2318,39 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isEmailVerified() && isValidId(entryId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 19. RFQ PRIVATE TARGET PRICES (STRICTLY IMPORTER-ONLY — ZERO SUPPLIER ACCESS)
+    // =========================================================================
+
+    match /rfq_private_targets/{rfqId} {
+      allow get: if isEmailVerified() && isValidId(rfqId) && isStaffUser();
+      allow list: if isStaffUser();
+
+      allow create: if isEmailVerified() &&
+        isValidId(rfqId) &&
+        isValidRfqPrivateTargets(incoming(), rfqId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canWriteRfqTargetsWithProfile(myProfile()))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(rfqId) &&
+        isValidRfqPrivateTargets(incoming(), rfqId) &&
+        incoming().id == existing().id &&
+        incoming().rfq_id == existing().rfq_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canWriteRfqTargetsWithProfile(myProfile()))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(rfqId) && isImporterAdmin();
     }
   }
 }

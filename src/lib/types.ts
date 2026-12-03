@@ -123,6 +123,40 @@ export interface CatalogueProduct {
   updated_at: string;
 }
 
+export interface SupplierProductRecord {
+  id: string;
+  product_id: string;
+  supplier_id: string;
+  internal_sku: string;
+  normalized_sku?: string;
+  supplier_sku: string;
+  name: string;
+  category?: string;
+  description?: string;
+  specifications?: string;
+  photo?: MediaAttachment | null;
+  unit: string;
+  default_currency: CurrencyCode;
+  last_unit_price: string;
+  last_price_source?: string;
+  last_price_date?: string;
+  last_lead_time?: string;
+  moq?: string;
+  units_per_carton: number;
+  carton_dimensions?: string;
+  carton_cbm: string;
+  carton_gross_kg: string;
+  carton_net_kg: string;
+  hs_code?: string;
+  country_of_origin?: string;
+  creation_source?: CatalogueCreationSource;
+  status: CatalogueProductStatus;
+  archived_at?: string;
+  archived_by?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PriceHistoryEntry {
   id: string;
   product_id?: string | null;
@@ -215,6 +249,14 @@ export interface RFQLine {
   previous_price_ref?: string;
   product_image?: MediaAttachment | null;
   supporting_docs?: MediaAttachment[];
+}
+
+export interface RfqPrivateTargetsRecord {
+  id: string;
+  rfq_id: string;
+  targets_by_line_id: Record<string, string>;
+  updated_by: string;
+  updated_at: string;
 }
 
 export interface POLine {

@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   calculateLineMetrics,
   computeCartons,
@@ -18,6 +20,7 @@ import {
   upsertSupplierSkuMapping,
 } from '../src/lib/catalogueEngine';
 import { buildCSV, parseCSV, sanitizeCSVCell } from '../src/lib/csv';
+import { canAccessRecord, isStaffRole, resolvePermissions } from '../src/lib/permissions';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
 import type {
   ActivityEntry,
@@ -502,6 +505,126 @@ test('Admin Cleanup Audit', 'Identifies verified demo records, preserves Team/Se
   assert.equal(backup.counts.suppliers, 1);
   assert.equal(backup.counts.products, 14);
   return 'Demo audit separated 2 demo docs, preserved 1 Team security log, and proposed 10 retained / 4 archived products';
+});
+
+// 7. Firestore Security Rules Static Audit (Supplier Portal Query Compatibility & Importer-Only Isolation)
+test('Firestore Rules Audit', 'Zero unprovable array-contains list rules; strict supplier tenant scoping and Importer-only confidential collections', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+
+  // Ensure /products allow list uses provable single-field equality (never unprovable 'supplier_ids' in existing() / is list)
+  assert.equal(
+    rulesText.includes("('supplier_ids' in existing())"),
+    false,
+    'firestore.rules must not contain unprovable supplier_ids existence checks in list rules',
+  );
+  assert.ok(
+    rulesText.includes(
+      'match /products/{productId} {\n      allow get: if isEmailVerified() && isValidId(productId) && (\n        isStaffUser() ||\n        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))\n      );\n      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);',
+    ),
+    '/products rules must enforce verified equality scoping for suppliers',
+  );
+
+  // Ensure /supplier_products exists with strict supplier_id equality and forbids cross-supplier / importer confidential fields
+  assert.ok(rulesText.includes('match /supplier_products/{mappingId} {'));
+  assert.ok(rulesText.includes('function isValidSupplierProduct(data, mappingId)'));
+  const supplierProductValidatorMatch = rulesText.match(
+    /function isValidSupplierProduct\(data, mappingId\) \{[\s\S]*?\n    \}/,
+  );
+  assert.ok(supplierProductValidatorMatch, 'isValidSupplierProduct validator must exist');
+  const spValidator = supplierProductValidatorMatch[0];
+  assert.equal(spValidator.includes('supplier_sku_mappings'), false);
+  assert.equal(spValidator.includes('purchase_summary'), false);
+  assert.equal(spValidator.includes('landed_cost'), false);
+  assert.equal(spValidator.includes('selling_price'), false);
+  assert.equal(spValidator.includes('profit_margin'), false);
+
+  // Ensure confidential collections are strictly Importer-only (zero supplier access)
+  for (const col of [
+    'landed_cost_sheets/{sheetId}',
+    'shipment_expenses/{expenseId}',
+    'sku_landed_cost_history/{entryId}',
+    'rfq_private_targets/{rfqId}',
+  ]) {
+    const blockRegex = new RegExp(`match /${col.replace(/[{}]/g, '\\$&')} \\{[\\s\\S]*?allow list: if isStaffUser\\(\\);`);
+    assert.ok(blockRegex.test(rulesText), `${col} must restrict allow list strictly to isStaffUser()`);
+  }
+
+  return 'Verified /products, /supplier_products, /rfq_private_targets, and landed cost rules are provable and tenant-isolated';
+});
+
+// 8. Supplier Portal Query Safety & Private Target Price Stripping Verification
+test('Supplier Query & Confidentiality', 'No array-contains on /products, verified auth/profile gate, and RFQ target stripping', () => {
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+
+  assert.equal(
+    appText.includes("where('supplier_ids', 'array-contains'"),
+    false,
+    'App.tsx must not issue unprovable array-contains queries against /products',
+  );
+  assert.ok(
+    appText.includes("query(collection(db, 'supplier_products'), where('supplier_id', '==', activeSupplierId))"),
+    'App.tsx must subscribe to /supplier_products with equality on supplier_id',
+  );
+  assert.ok(
+    appText.includes('!authReady || !authUser || !authUser.emailVerified || !profileLoaded || !activeUid || !activeRole'),
+    'App.tsx must gate business queries until auth, emailVerified, and profileLoaded are ready',
+  );
+  assert.ok(
+    storeText.includes('const { target: _privateTarget, ...supplierSafeLine } = line;'),
+    'firestoreStore.ts must strip private RFQ target prices before writing /records',
+  );
+  assert.ok(
+    storeText.includes('const scopedMasterSupplierId = supplierIds.length === 1 ? supplierIds[0] : null;'),
+    'firestoreStore.ts must clear supplier_id on multi-supplier /products docs to prevent cross-supplier leaks',
+  );
+  return 'Confirmed provable supplier queries, verified auth/profile gating, and DB-level target price & multi-supplier isolation';
+});
+
+// 9. Role Parity & Tenant Access Control Verification
+test('Role & Tenant Permissions', 'Importer Admin sees all, Approved Supplier sees own company only, unlinked/pending suppliers denied', () => {
+  const adminUser: UserProfile = {
+    id: 'uid-admin',
+    role: 'importer',
+    team_role: 'admin',
+    name: 'Importer Admin',
+    supplier_id: null,
+    approval_status: 'approved',
+    permissions: {},
+  };
+  const supplierA: UserProfile = {
+    id: 'uid-sup-a',
+    role: 'supplier',
+    team_role: 'sales',
+    name: 'Supplier A Rep',
+    supplier_id: 'sup-a',
+    approval_status: 'approved',
+    permissions: {},
+  };
+  const unlinkedSupplier: UserProfile = {
+    id: 'uid-sup-unlinked',
+    role: 'supplier',
+    team_role: 'sales',
+    name: 'Unlinked Supplier',
+    supplier_id: null,
+    approval_status: 'approved',
+    permissions: {},
+  };
+
+  assert.equal(isStaffRole(adminUser.role), true);
+  assert.equal(isStaffRole(supplierA.role), false);
+  assert.equal(canAccessRecord(adminUser, 'sup-a'), true);
+  assert.equal(canAccessRecord(adminUser, 'sup-b'), true);
+  assert.equal(canAccessRecord(adminUser, null), true);
+  assert.equal(canAccessRecord(supplierA, 'sup-a'), true);
+  assert.equal(canAccessRecord(supplierA, 'sup-b'), false);
+  assert.equal(canAccessRecord(supplierA, null), false);
+  assert.equal(canAccessRecord(unlinkedSupplier, 'sup-a'), false);
+  assert.ok(resolvePermissions(supplierA).includes('quote'));
+  assert.equal(resolvePermissions(supplierA).includes('team'), false);
+  assert.equal(resolvePermissions(supplierA).includes('suppliers'), false);
+
+  return 'Verified role parity across importer admin, approved supplier, cross-tenant supplier, and unlinked supplier profiles';
 });
 
 for (const item of queue) {

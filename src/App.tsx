@@ -15,6 +15,7 @@ import {
 } from 'firebase/firestore';
 import {
   Activity,
+  AlertTriangle,
   Archive,
   BadgeDollarSign,
   Bell,
@@ -36,6 +37,7 @@ import {
   Package,
   Plane,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -122,15 +124,18 @@ import {
   deleteProfileInFirestore,
   deleteShipmentExpenseInFirestore,
   executeAdminTestDataCleanupInFirestore,
+  extractRfqTargetsByLineId,
   finaliseLandedCostBatchInFirestore,
   markAlertsSeenInFirestore,
   recordShipmentReceivingBatchInFirestore,
   reuploadCustomDocInFirestore,
   saveLandedCostSheetInFirestore,
   saveProductInFirestore,
+  saveRfqPrivateTargetsInFirestore,
   saveShipmentExpenseInFirestore,
   submitAccessRequest,
   submitClaimOutcomeBatchInFirestore,
+  supplierProductToCatalogueView,
   syncConfirmedPoToCatalogueTransactionInFirestore,
   transferAllocationInFirestore,
   updateClaimWorkflowBatchInFirestore,
@@ -207,12 +212,14 @@ import type {
   POLine,
   PriceHistoryEntry,
   RFQLine,
+  RfqPrivateTargetsRecord,
   SFRecord,
   ShipmentAllocation,
   ShipmentExpense,
   SkuLandedCostHistoryEntry,
   Supplier,
   SupplierCreditRecord,
+  SupplierProductRecord,
   TeamRole,
   UserProfile,
 } from './lib/types';
@@ -283,8 +290,10 @@ export default function App() {
   const [accessRequests, setAccessRequests] = useState<AccessRequest[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [products, setProducts] = useState<CatalogueProduct[]>([]);
+  const [productsLoaded, setProductsLoaded] = useState(false);
   const [priceHistory, setPriceHistory] = useState<PriceHistoryEntry[]>([]);
   const [records, setRecords] = useState<SFRecord[]>([]);
+  const [rfqPrivateTargets, setRfqPrivateTargets] = useState<Record<string, Record<string, string>>>({});
   const [allocations, setAllocations] = useState<ShipmentAllocation[]>([]);
   const [customDocs, setCustomDocs] = useState<CustomDocument[]>([]);
   const [paymentInstallments, setPaymentInstallments] = useState<PaymentInstallment[]>([]);
@@ -298,6 +307,11 @@ export default function App() {
   const [landedCostSheets, setLandedCostSheets] = useState<LandedCostSheet[]>([]);
   const [shipmentExpenses, setShipmentExpenses] = useState<ShipmentExpense[]>([]);
   const [skuCostHistory, setSkuCostHistory] = useState<SkuLandedCostHistoryEntry[]>([]);
+  // Module-scoped non-crashing listener errors + manual retry nonce
+  const [moduleErrors, setModuleErrors] = useState<
+    Record<string, { label: string; path: string; operation: OperationType; message: string }>
+  >({});
+  const [subRetryNonce, setSubRetryNonce] = useState(0);
 
   // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
@@ -350,6 +364,36 @@ export default function App() {
     throw fatalError;
   }
 
+  const clearModuleError = (moduleKey: string) => {
+    setModuleErrors((prev) => {
+      if (!(moduleKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[moduleKey];
+      return next;
+    });
+  };
+
+  const reportModuleSnapshotError =
+    (moduleKey: string, label: string, op: OperationType, path: string) => (error: unknown) => {
+      if (signingOutRef.current || !auth.currentUser) {
+        return;
+      }
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      try {
+        handleFirestoreError(error, op, path);
+      } catch {
+        // Structured JSON diagnostic already emitted to console by handleFirestoreError.
+        // Record error per-module so a single failed query never crashes the entire portal.
+      }
+      const friendlyMessage = /missing or insufficient permissions|permission-denied/i.test(rawMessage)
+        ? `Access restricted while loading ${label} (${path}). Verify your account role and supplier assignment, then retry.`
+        : `Unable to load ${label} (${path}): ${rawMessage}`;
+      setModuleErrors((prev) => ({
+        ...prev,
+        [moduleKey]: { label, path, operation: op, message: friendlyMessage },
+      }));
+    };
+
   const reportSnapshotError = (op: OperationType, path: string) => (error: unknown) => {
     if (signingOutRef.current || !auth.currentUser) {
       return;
@@ -399,8 +443,10 @@ export default function App() {
         setAccessRequests([]);
         setSuppliers([]);
         setProducts([]);
+        setProductsLoaded(false);
         setPriceHistory([]);
         setRecords([]);
+        setRfqPrivateTargets({});
         setAllocations([]);
         setCustomDocs([]);
         setPaymentInstallments([]);
@@ -413,6 +459,7 @@ export default function App() {
         setLandedCostSheets([]);
         setShipmentExpenses([]);
         setSkuCostHistory([]);
+        setModuleErrors({});
         bootstrapAttemptedRef.current = null;
       } else {
         setReqName(user.displayName || user.email?.split('@')[0] || '');
@@ -508,11 +555,17 @@ export default function App() {
   const canViewPayments = has('payment_view') || has('payment_write') || has('claims');
 
   useEffect(() => {
-    if (!authReady || !authUser || !activeUid || !activeRole) return;
+    // Strictly wait for Firebase Auth, verified email, loaded user profile, and valid role/company mapping
+    if (!authReady || !authUser || !authUser.emailVerified || !profileLoaded || !activeUid || !activeRole) {
+      return;
+    }
     const isStaffMode = activeRole === 'importer' || activeRole === 'employee';
     const isAdminMode = activeRole === 'importer' && activeTeamRole === 'admin';
 
     if (!isStaffMode && !activeSupplierId) return;
+
+    setModuleErrors({});
+    setProductsLoaded(false);
 
     const unsubs: Unsubscribe[] = [];
     const addSub = (u: Unsubscribe) => {
@@ -525,10 +578,11 @@ export default function App() {
         onSnapshot(
           collection(db, 'suppliers'),
           (snap) => {
+            clearModuleError('suppliers');
             const list = snap.docs.map((d) => d.data() as Supplier);
             setSuppliers(list.sort((a, b) => a.name.localeCompare(b.name)));
           },
-          reportSnapshotError(OperationType.LIST, 'suppliers'),
+          reportModuleSnapshotError('suppliers', 'Suppliers', OperationType.LIST, 'suppliers'),
         ),
       );
     } else {
@@ -536,9 +590,15 @@ export default function App() {
         onSnapshot(
           doc(db, 'suppliers', activeSupplierId),
           (snap) => {
+            clearModuleError('suppliers');
             setSuppliers(snap.exists() ? [snap.data() as Supplier] : []);
           },
-          reportSnapshotError(OperationType.GET, `suppliers/${activeSupplierId}`),
+          reportModuleSnapshotError(
+            'suppliers',
+            'Supplier Company Profile',
+            OperationType.GET,
+            `suppliers/${activeSupplierId}`,
+          ),
         ),
       );
     }
@@ -548,45 +608,93 @@ export default function App() {
         ? collection(db, colName)
         : query(collection(db, colName), where('supplier_id', '==', activeSupplierId));
 
+    // Product Catalogue:
+    // - Importer staff receive full master catalogue from /products
+    // - Suppliers query ONLY their own assigned products via provable equality constraints:
+    //   1) /products where supplier_id == activeSupplierId (single-supplier products, incl. existing 117 records)
+    //   2) /supplier_products where supplier_id == activeSupplierId (strictly tenant-isolated multi-supplier projections)
     if (isStaffMode) {
       addSub(
         onSnapshot(
           collection(db, 'products'),
           (snap) => {
+            clearModuleError('products');
             setProducts(sortDescByIso(snap.docs.map((d) => d.data() as CatalogueProduct), (x) => x.updated_at));
+            setProductsLoaded(true);
           },
-          reportSnapshotError(OperationType.LIST, 'products'),
+          (err) => {
+            setProductsLoaded(true);
+            reportModuleSnapshotError('products', 'Master Product Catalogue', OperationType.LIST, 'products')(err);
+          },
         ),
       );
     } else {
-      const primaryProductMap = new Map<string, CatalogueProduct>();
-      const multiSupplierProductMap = new Map<string, CatalogueProduct>();
+      const legacySingleSupplierMap = new Map<string, CatalogueProduct>();
+      const isolatedSupplierProductMap = new Map<string, CatalogueProduct>();
+      let primarySettled = false;
+      let projectionSettled = false;
+
+      const stripCrossSupplierFields = (p: CatalogueProduct): CatalogueProduct => ({
+        ...p,
+        supplier_ids: [activeSupplierId],
+        supplier_sku_mappings: undefined,
+        purchase_summary: undefined,
+      });
+
       const publishMergedSupplierProducts = () => {
         const merged = new Map<string, CatalogueProduct>();
-        primaryProductMap.forEach((v, k) => merged.set(k, v));
-        multiSupplierProductMap.forEach((v, k) => merged.set(k, v));
+        legacySingleSupplierMap.forEach((v, k) => merged.set(k, stripCrossSupplierFields(v)));
+        // Prefer isolated /supplier_products projection when present
+        isolatedSupplierProductMap.forEach((v, k) => merged.set(k, v));
         setProducts(sortDescByIso(Array.from(merged.values()), (x) => x.updated_at));
+        if (primarySettled || projectionSettled) {
+          setProductsLoaded(true);
+        }
       };
+
       addSub(
         onSnapshot(
           query(collection(db, 'products'), where('supplier_id', '==', activeSupplierId)),
           (snap) => {
-            primaryProductMap.clear();
-            snap.docs.forEach((d) => primaryProductMap.set(d.id, d.data() as CatalogueProduct));
+            primarySettled = true;
+            clearModuleError('products');
+            legacySingleSupplierMap.clear();
+            snap.docs.forEach((d) => legacySingleSupplierMap.set(d.id, d.data() as CatalogueProduct));
             publishMergedSupplierProducts();
           },
-          reportSnapshotError(OperationType.LIST, 'products'),
+          (err) => {
+            primarySettled = true;
+            setProductsLoaded(true);
+            reportModuleSnapshotError('products', 'My Linked Products', OperationType.LIST, 'products')(err);
+          },
         ),
       );
+
       addSub(
         onSnapshot(
-          query(collection(db, 'products'), where('supplier_ids', 'array-contains', activeSupplierId)),
+          query(collection(db, 'supplier_products'), where('supplier_id', '==', activeSupplierId)),
           (snap) => {
-            multiSupplierProductMap.clear();
-            snap.docs.forEach((d) => multiSupplierProductMap.set(d.id, d.data() as CatalogueProduct));
+            projectionSettled = true;
+            clearModuleError('supplier_products');
+            isolatedSupplierProductMap.clear();
+            snap.docs.forEach((d) => {
+              const sp = d.data() as SupplierProductRecord;
+              if (sp.product_id) {
+                isolatedSupplierProductMap.set(sp.product_id, supplierProductToCatalogueView(sp));
+              }
+            });
             publishMergedSupplierProducts();
           },
-          reportSnapshotError(OperationType.LIST, 'products'),
+          (err) => {
+            projectionSettled = true;
+            setProductsLoaded(true);
+            reportModuleSnapshotError(
+              'supplier_products',
+              'Assigned Supplier Products',
+              OperationType.LIST,
+              'supplier_products',
+            )(err);
+          },
         ),
       );
     }
@@ -595,9 +703,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('price_history'),
         (snap) => {
+          clearModuleError('price_history');
           setPriceHistory(sortDescByIso(snap.docs.map((d) => d.data() as PriceHistoryEntry), (x) => x.recorded_at));
         },
-        reportSnapshotError(OperationType.LIST, 'price_history'),
+        reportModuleSnapshotError('price_history', 'Price History', OperationType.LIST, 'price_history'),
       ),
     );
 
@@ -605,9 +714,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('records'),
         (snap) => {
+          clearModuleError('records');
           setRecords(sortDescByIso(snap.docs.map((d) => d.data() as SFRecord), (x) => x.updated_at));
         },
-        reportSnapshotError(OperationType.LIST, 'records'),
+        reportModuleSnapshotError('records', 'Operational Records', OperationType.LIST, 'records'),
       ),
     );
 
@@ -615,9 +725,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('allocations'),
         (snap) => {
+          clearModuleError('allocations');
           setAllocations(sortDescByIso(snap.docs.map((d) => d.data() as ShipmentAllocation), (x) => x.created_at));
         },
-        reportSnapshotError(OperationType.LIST, 'allocations'),
+        reportModuleSnapshotError('allocations', 'Shipment Allocations', OperationType.LIST, 'allocations'),
       ),
     );
 
@@ -625,9 +736,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('custom_docs'),
         (snap) => {
+          clearModuleError('custom_docs');
           setCustomDocs(sortDescByIso(snap.docs.map((d) => d.data() as CustomDocument), (x) => x.uploaded_at));
         },
-        reportSnapshotError(OperationType.LIST, 'custom_docs'),
+        reportModuleSnapshotError('custom_docs', 'Customs Documents', OperationType.LIST, 'custom_docs'),
       ),
     );
 
@@ -636,11 +748,17 @@ export default function App() {
         onSnapshot(
           scopedQuery('payment_installments'),
           (snap) => {
+            clearModuleError('payment_installments');
             setPaymentInstallments(
               sortDescByIso(snap.docs.map((d) => d.data() as PaymentInstallment), (x) => x.recorded_at),
             );
           },
-          reportSnapshotError(OperationType.LIST, 'payment_installments'),
+          reportModuleSnapshotError(
+            'payment_installments',
+            'Payments',
+            OperationType.LIST,
+            'payment_installments',
+          ),
         ),
       );
     } else {
@@ -651,9 +769,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('alerts'),
         (snap) => {
+          clearModuleError('alerts');
           setAlerts(sortDescByIso(snap.docs.map((d) => d.data() as AlertItem), (x) => x.created_at));
         },
-        reportSnapshotError(OperationType.LIST, 'alerts'),
+        reportModuleSnapshotError('alerts', 'Notifications & Alerts', OperationType.LIST, 'alerts'),
       ),
     );
 
@@ -661,10 +780,11 @@ export default function App() {
       onSnapshot(
         scopedQuery('messages'),
         (snap) => {
+          clearModuleError('messages');
           const list = snap.docs.map((d) => d.data() as MessageItem);
           setMessages(list.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || '')));
         },
-        reportSnapshotError(OperationType.LIST, 'messages'),
+        reportModuleSnapshotError('messages', 'Messages', OperationType.LIST, 'messages'),
       ),
     );
 
@@ -672,9 +792,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('activity'),
         (snap) => {
+          clearModuleError('activity');
           setActivity(sortDescByIso(snap.docs.map((d) => d.data() as ActivityEntry), (x) => x.happened_at));
         },
-        reportSnapshotError(OperationType.LIST, 'activity'),
+        reportModuleSnapshotError('activity', 'Activity Log', OperationType.LIST, 'activity'),
       ),
     );
 
@@ -682,9 +803,10 @@ export default function App() {
       onSnapshot(
         scopedQuery('freight_quotes'),
         (snap) => {
+          clearModuleError('freight_quotes');
           setFreightQuotes(sortDescByIso(snap.docs.map((d) => d.data() as FreightQuote), (x) => x.updated_at));
         },
-        reportSnapshotError(OperationType.LIST, 'freight_quotes'),
+        reportModuleSnapshotError('freight_quotes', 'Freight Quotes', OperationType.LIST, 'freight_quotes'),
       ),
     );
 
@@ -692,11 +814,12 @@ export default function App() {
       onSnapshot(
         scopedQuery('supplier_credits'),
         (snap) => {
+          clearModuleError('supplier_credits');
           setSupplierCredits(
             sortDescByIso(snap.docs.map((d) => d.data() as SupplierCreditRecord), (x) => x.submitted_at),
           );
         },
-        reportSnapshotError(OperationType.LIST, 'supplier_credits'),
+        reportModuleSnapshotError('supplier_credits', 'Supplier Credits', OperationType.LIST, 'supplier_credits'),
       ),
     );
 
@@ -704,50 +827,97 @@ export default function App() {
       onSnapshot(
         scopedQuery('claim_replacements'),
         (snap) => {
+          clearModuleError('claim_replacements');
           setClaimReplacements(
             sortDescByIso(snap.docs.map((d) => d.data() as ClaimReplacementRecord), (x) => x.submitted_at),
           );
         },
-        reportSnapshotError(OperationType.LIST, 'claim_replacements'),
+        reportModuleSnapshotError(
+          'claim_replacements',
+          'Claim Replacements',
+          OperationType.LIST,
+          'claim_replacements',
+        ),
       ),
     );
 
-    // Importer-Only Confidential Landed Cost Subscriptions (NEVER attached for suppliers)
+    // Importer-Only Confidential Subscriptions (NEVER attached for suppliers)
     if (isStaffMode) {
+      addSub(
+        onSnapshot(
+          collection(db, 'rfq_private_targets'),
+          (snap) => {
+            clearModuleError('rfq_private_targets');
+            const byRfq: Record<string, Record<string, string>> = {};
+            snap.docs.forEach((d) => {
+              const data = d.data() as RfqPrivateTargetsRecord;
+              if (data.rfq_id && data.targets_by_line_id) {
+                byRfq[data.rfq_id] = data.targets_by_line_id;
+              }
+            });
+            setRfqPrivateTargets(byRfq);
+          },
+          reportModuleSnapshotError(
+            'rfq_private_targets',
+            'Private RFQ Targets',
+            OperationType.LIST,
+            'rfq_private_targets',
+          ),
+        ),
+      );
       addSub(
         onSnapshot(
           collection(db, 'landed_cost_sheets'),
           (snap) => {
+            clearModuleError('landed_cost_sheets');
             setLandedCostSheets(
               sortDescByIso(snap.docs.map((d) => d.data() as LandedCostSheet), (x) => x.updated_at),
             );
           },
-          reportSnapshotError(OperationType.LIST, 'landed_cost_sheets'),
+          reportModuleSnapshotError(
+            'landed_cost_sheets',
+            'Landed Cost Sheets',
+            OperationType.LIST,
+            'landed_cost_sheets',
+          ),
         ),
       );
       addSub(
         onSnapshot(
           collection(db, 'shipment_expenses'),
           (snap) => {
+            clearModuleError('shipment_expenses');
             setShipmentExpenses(
               sortDescByIso(snap.docs.map((d) => d.data() as ShipmentExpense), (x) => x.updated_at),
             );
           },
-          reportSnapshotError(OperationType.LIST, 'shipment_expenses'),
+          reportModuleSnapshotError(
+            'shipment_expenses',
+            'Shipment Expenses',
+            OperationType.LIST,
+            'shipment_expenses',
+          ),
         ),
       );
       addSub(
         onSnapshot(
           collection(db, 'sku_landed_cost_history'),
           (snap) => {
+            clearModuleError('sku_landed_cost_history');
             setSkuCostHistory(
               sortDescByIso(snap.docs.map((d) => d.data() as SkuLandedCostHistoryEntry), (x) => x.recorded_at),
             );
           },
-          reportSnapshotError(OperationType.LIST, 'sku_landed_cost_history'),
+          reportModuleSnapshotError(
+            'sku_landed_cost_history',
+            'SKU Landed Cost History',
+            OperationType.LIST,
+            'sku_landed_cost_history',
+          ),
         ),
       );
     } else {
+      setRfqPrivateTargets({});
       setLandedCostSheets([]);
       setShipmentExpenses([]);
       setSkuCostHistory([]);
@@ -759,18 +929,20 @@ export default function App() {
         onSnapshot(
           collection(db, 'profiles'),
           (snap) => {
+            clearModuleError('profiles');
             setProfiles(sortDescByIso(snap.docs.map((d) => d.data() as UserProfile), (x) => x.updated_at));
           },
-          reportSnapshotError(OperationType.LIST, 'profiles'),
+          reportModuleSnapshotError('profiles', 'Team Profiles', OperationType.LIST, 'profiles'),
         ),
       );
       addSub(
         onSnapshot(
           collection(db, 'access_requests'),
           (snap) => {
+            clearModuleError('access_requests');
             setAccessRequests(snap.docs.map((d) => d.data() as AccessRequest));
           },
-          reportSnapshotError(OperationType.LIST, 'access_requests'),
+          reportModuleSnapshotError('access_requests', 'Access Requests', OperationType.LIST, 'access_requests'),
         ),
       );
     } else {
@@ -781,7 +953,17 @@ export default function App() {
     return () => {
       for (const u of unsubs) u();
     };
-  }, [authReady, authUser, activeUid, activeRole, activeTeamRole, activeSupplierId, canViewPayments]);
+  }, [
+    authReady,
+    authUser,
+    profileLoaded,
+    activeUid,
+    activeRole,
+    activeTeamRole,
+    activeSupplierId,
+    canViewPayments,
+    subRetryNonce,
+  ]);
 
   // Strict route guards: never allow non-staff onto Landed Cost or non-admins onto Settings
   useEffect(() => {
@@ -854,11 +1036,31 @@ export default function App() {
     runAsync(() => createActivityInFirestore(entry));
   };
 
-  // Defense-in-depth client filtering (mirrors server-enforced Firestore rules)
-  const visibleRecords = useMemo(
-    () => (activeProfile ? records.filter((r) => canAccessRecord(activeProfile, r.supplier_id)) : []),
-    [records, activeProfile],
-  );
+  // Defense-in-depth client filtering + Importer-only private RFQ target price hydration
+  const visibleRecords = useMemo(() => {
+    if (!activeProfile) return [];
+    return records
+      .filter((r) => canAccessRecord(activeProfile, r.supplier_id))
+      .map((rec) => {
+        if (rec.kind !== 'RFQ' || !Array.isArray(rec.rfq_lines)) return rec;
+        if (!isStaff) {
+          // Defense-in-depth: never expose target prices to suppliers even on legacy RFQ docs
+          return {
+            ...rec,
+            rfq_lines: rec.rfq_lines.map(({ target: _t, ...safeLine }) => safeLine),
+          };
+        }
+        const privateTargets = rfqPrivateTargets[rec.id];
+        if (!privateTargets) return rec;
+        return {
+          ...rec,
+          rfq_lines: rec.rfq_lines.map((line) => ({
+            ...line,
+            target: privateTargets[line.id] !== undefined ? privateTargets[line.id] : line.target,
+          })),
+        };
+      });
+  }, [records, activeProfile, isStaff, rfqPrivateTargets]);
   const transferredRfqLineIds = useMemo(
     () => getTransferredRfqLineIds(visibleRecords),
     [visibleRecords],
@@ -1179,7 +1381,16 @@ export default function App() {
     if (!activeProfile || !isImporterAdmin) {
       throw new Error('Only Importer Administrators can batch archive or restore products.');
     }
-    const count = await archiveProductsBatchInFirestore(productIds, nextStatus, activeProfile.name);
+    const supplierIdsByProductId: Record<string, string[]> = {};
+    for (const p of products) {
+      supplierIdsByProductId[p.id] = getProductSupplierIds(p);
+    }
+    const count = await archiveProductsBatchInFirestore(
+      productIds,
+      nextStatus,
+      activeProfile.name,
+      supplierIdsByProductId,
+    );
     logActivity(
       'Settings',
       'CATALOGUE_RETENTION',
@@ -1400,7 +1611,12 @@ export default function App() {
   ) => {
     if (!activeProfile) return;
     try {
-      await archiveOrRestoreProductInFirestore(product.id, nextStatus, activeProfile.name);
+      await archiveOrRestoreProductInFirestore(
+        product.id,
+        nextStatus,
+        activeProfile.name,
+        getProductSupplierIds(product),
+      );
       logActivity(
         'Catalogue',
         product.id,
@@ -1499,6 +1715,13 @@ export default function App() {
 
       runAsync(async () => {
         await updateRecordInFirestore(data.id!, patch);
+        if (isStaff && activeProfile) {
+          await saveRfqPrivateTargetsInFirestore(
+            data.id!,
+            extractRfqTargetsByLineId(mergedLines),
+            activeProfile.name,
+          );
+        }
         if (!isStaff && activeProfile) {
           await createAlertInFirestore({
             id: `al-${Date.now()}`,
@@ -1544,6 +1767,13 @@ export default function App() {
       };
       runAsync(async () => {
         await createRecordInFirestore(newRec);
+        if (isStaff && activeProfile) {
+          await saveRfqPrivateTargetsInFirestore(
+            id,
+            extractRfqTargetsByLineId(data.lines),
+            activeProfile.name,
+          );
+        }
         logActivity(
           'RFQ',
           id,
@@ -4383,6 +4613,63 @@ export default function App() {
     );
   }
 
+  // Guard: Verified email required by Firestore rules
+  if (!authUser.emailVerified) {
+    return (
+      <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-xl border border-amber-200 bg-white p-7 space-y-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h1 className="text-lg font-bold text-[#0F172A]">Email Verification Required</h1>
+              <p className="text-xs text-slate-600">
+                Your Google account (<strong className="font-mono-tabular">{authUser.email}</strong>) must have a verified email address before SupplyFlow – Global Waves Limited can open secure database access.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // Guard: Approved supplier account must be linked to a valid Supplier Company ID
+  if (activeProfile.role === 'supplier' && !activeProfile.supplier_id) {
+    return (
+      <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
+        <div className="w-full max-w-lg rounded-xl border border-amber-200 bg-white p-7 space-y-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <div className="text-xs font-semibold text-[#1D5CF0]">Supplier Portal · Account Configuration</div>
+              <h1 className="text-lg font-bold text-[#0F172A]">Supplier Company Link Required</h1>
+              <p className="text-xs text-slate-600">
+                Your account (<strong className="font-mono-tabular">{authUser.email}</strong>) is approved as a Supplier user, but no Supplier Company ID is currently assigned to your profile. Please ask Global Waves Limited Importer Administration to link your profile to your supplier company in <strong>Team &amp; Roles</strong>.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={() => void handleLogout()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" /> Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   // =========================================================================
   // 4. APPROVED WORKSPACE (SUPPLYFLOW NAVY & ROYAL BLUE OPERATIONS SHELL)
   // =========================================================================
@@ -4887,6 +5174,35 @@ export default function App() {
         {/* Rounded Cool Ice-Blue Main Content Canvas */}
         <main className="flex-1 min-w-0 bg-[#EEF3FA] md:rounded-tl-2xl p-5 md:p-6 lg:p-7 overflow-y-auto">
           <div className="max-w-[1440px] mx-auto space-y-6">
+            {(() => {
+              const activeModuleErrs = Object.entries(moduleErrors).filter(
+                ([key]) => !(page === 'Products' && (key === 'products' || key === 'supplier_products')),
+              );
+              if (activeModuleErrs.length === 0) return null;
+              return (
+                <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-900 space-y-0.5">
+                      <div className="font-semibold">
+                        Some workspace data could not be loaded ({activeModuleErrs.map(([, v]) => v.label).join(', ')})
+                      </div>
+                      <div className="text-amber-800/90">{activeModuleErrs[0][1].message}</div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModuleErrors({});
+                      setSubRetryNonce((n) => n + 1);
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" /> Retry
+                  </button>
+                </div>
+              );
+            })()}
             {page === 'Dashboard' && (
               <DashboardView
                 isStaff={isStaff}
@@ -4927,6 +5243,14 @@ export default function App() {
               isStaff={isStaff}
               isAdmin={isImporterAdmin}
               canWrite={isStaff && (has('orders') || has('suppliers'))}
+              loadError={moduleErrors.products?.message || moduleErrors.supplier_products?.message || null}
+              isLoading={!productsLoaded && !moduleErrors.products && !moduleErrors.supplier_products}
+              onRetry={() => {
+                clearModuleError('products');
+                clearModuleError('supplier_products');
+                setProductsLoaded(false);
+                setSubRetryNonce((n) => n + 1);
+              }}
               onSaveProduct={handleSaveProduct}
               onBulkImportProducts={handleBulkImportProducts}
               onArchiveOrRestoreProduct={handleArchiveOrRestoreProduct}

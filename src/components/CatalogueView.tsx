@@ -14,6 +14,7 @@ import {
   Package,
   Pencil,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Upload,
@@ -53,6 +54,9 @@ interface CatalogueViewProps {
   isStaff: boolean;
   isAdmin?: boolean;
   canWrite: boolean;
+  loadError?: string | null;
+  isLoading?: boolean;
+  onRetry?: () => void;
   onSaveProduct: (product: CatalogueProduct, isUpdate: boolean) => void | Promise<void>;
   onBulkImportProducts: (products: CatalogueProduct[]) => void | Promise<void>;
   onArchiveOrRestoreProduct?: (product: CatalogueProduct, nextStatus: 'Active' | 'Archived') => void | Promise<void>;
@@ -92,6 +96,9 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   isStaff,
   isAdmin = false,
   canWrite,
+  loadError = null,
+  isLoading = false,
+  onRetry,
   onSaveProduct,
   onBulkImportProducts,
   onArchiveOrRestoreProduct,
@@ -553,6 +560,27 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
         </div>
       </div>
 
+      {loadError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+            <div className="space-y-0.5">
+              <div className="font-semibold text-red-900">Unable to load products</div>
+              <div>{loadError}</div>
+            </div>
+          </div>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 whitespace-nowrap cursor-pointer"
+            >
+              <RefreshCw className="h-3.5 w-3.5" /> Retry
+            </button>
+          )}
+        </div>
+      )}
+
       {importNotice && (
         <div className="flex items-center justify-between rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2.5 text-xs font-medium text-[#1D5CF0]">
           <span>{importNotice}</span>
@@ -896,17 +924,33 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={isStaff ? 13 : 12} className="px-6 py-12 text-center">
-                  <div className="mx-auto max-w-md space-y-2">
-                    <Package className="mx-auto h-8 w-8 text-slate-300" />
-                    <div className="text-sm font-semibold text-[#0F172A]">
-                      No {statusTab === 'ALL' ? '' : statusTab.toLowerCase()} products match your filters
+                  {isLoading ? (
+                    <div className="mx-auto max-w-md space-y-2">
+                      <RefreshCw className="mx-auto h-6 w-6 animate-spin text-[#1D5CF0]" />
+                      <div className="text-sm font-semibold text-[#0F172A]">
+                        Loading {isStaff ? 'Master Product Catalogue' : 'linked supplier products'}...
+                      </div>
+                      <p className="text-xs text-[#64748B]">
+                        Fetching authorized records from the SupplyFlow database.
+                      </p>
                     </div>
-                    <p className="text-xs text-[#64748B]">
-                      {isStaff
-                        ? 'Add products manually, import from CSV, or confirm a Purchase Order to automatically register new internal SKUs here.'
-                        : 'Products linked to your supplier account will appear here automatically once orders or RFQs are confirmed.'}
-                    </p>
-                  </div>
+                  ) : (
+                    <div className="mx-auto max-w-md space-y-2">
+                      <Package className="mx-auto h-8 w-8 text-slate-300" />
+                      <div className="text-sm font-semibold text-[#0F172A]">
+                        {catalogue.length === 0 && !isStaff
+                          ? 'No products assigned to your supplier company yet'
+                          : `No ${statusTab === 'ALL' ? '' : statusTab.toLowerCase()} products match your filters`}
+                      </div>
+                      <p className="text-xs text-[#64748B]">
+                        {isStaff
+                          ? 'Adjust your filters or add a new SKU to the Master Product Catalogue.'
+                          : catalogue.length === 0
+                          ? 'Products assigned to your supplier company or linked via confirmed purchase orders will appear here automatically.'
+                          : 'Switch between Active, Archived, and All tabs or clear your search filter to view your assigned products.'}
+                      </p>
+                    </div>
+                  )}
                 </td>
               </tr>
             )}
