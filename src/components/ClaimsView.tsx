@@ -18,6 +18,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
+import { formatFileSize, uploadFilesAsMediaAttachments } from '../lib/fileUpload';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
 import type {
   CatalogueProduct,
@@ -28,6 +29,7 @@ import type {
   SFRecord,
   Supplier,
 } from '../lib/types';
+import { AuthorizedDownloadButton, AuthorizedImage, AuthorizedVideo } from './AuthorizedMedia';
 
 interface ClaimsViewProps {
   claims: SFRecord[];
@@ -76,35 +78,6 @@ const CLAIM_CATEGORIES = [
   'Delay / Demurrage',
   'Other',
 ];
-
-async function filesToMediaAttachments(files: File[]): Promise<MediaAttachment[]> {
-  const readAsDataUrl = (file: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
-      reader.readAsDataURL(file);
-    });
-
-  const out: MediaAttachment[] = [];
-  for (const file of files) {
-    const url = await readAsDataUrl(file);
-    const kind: MediaAttachment['kind'] = file.type.startsWith('image/')
-      ? 'image'
-      : file.type.startsWith('video/')
-      ? 'video'
-      : 'file';
-    out.push({
-      id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: file.name,
-      mime_type: file.type || 'application/octet-stream',
-      kind,
-      size_bytes: file.size,
-      url,
-    });
-  }
-  return out;
-}
 
 export const ClaimsView: React.FC<ClaimsViewProps> = ({
   claims,
@@ -212,6 +185,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   const [amount, setAmount] = useState('0.00');
   const [details, setDetails] = useState('');
   const [ticketFiles, setTicketFiles] = useState<MediaAttachment[]>([]);
+  const [ticketUploadStatus, setTicketUploadStatus] = useState('');
+  const [ticketUploadError, setTicketUploadError] = useState('');
+  const [replyUploadStatus, setReplyUploadStatus] = useState('');
+  const [replyUploadError, setReplyUploadError] = useState('');
 
   // Searchable auto-select item state (SKU / Product Name)
   const [itemSearch, setItemSearch] = useState('');
@@ -404,14 +381,38 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
 
   const handleStageTicketFiles = async (fileList: FileList | null) => {
     if (!fileList?.length) return;
-    const media = await filesToMediaAttachments(Array.from(fileList));
-    setTicketFiles((prev) => [...prev, ...media]);
+    setTicketUploadError('');
+    setTicketUploadStatus('Starting upload...');
+    try {
+      const media = await uploadFilesAsMediaAttachments(
+        Array.from(fileList),
+        (label) => setTicketUploadStatus(`Uploading ${label}`),
+        'att',
+      );
+      setTicketFiles((prev) => [...prev, ...media]);
+    } catch (err) {
+      setTicketUploadError(err instanceof Error ? err.message : 'File upload failed.');
+    } finally {
+      setTicketUploadStatus('');
+    }
   };
 
   const handleStageReplyFiles = async (fileList: FileList | null) => {
     if (!fileList?.length) return;
-    const media = await filesToMediaAttachments(Array.from(fileList));
-    setReplyAttachments((prev) => [...prev, ...media]);
+    setReplyUploadError('');
+    setReplyUploadStatus('Starting upload...');
+    try {
+      const media = await uploadFilesAsMediaAttachments(
+        Array.from(fileList),
+        (label) => setReplyUploadStatus(`Uploading ${label}`),
+        'att',
+      );
+      setReplyAttachments((prev) => [...prev, ...media]);
+    } catch (err) {
+      setReplyUploadError(err instanceof Error ? err.message : 'File upload failed.');
+    } finally {
+      setReplyUploadStatus('');
+    }
   };
 
   const renderAttachmentBlock = (atts?: MediaAttachment[]) => {
@@ -424,35 +425,34 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setLightboxImage(att)}
-                className="block w-full overflow-hidden rounded border border-slate-100 bg-[#F8FAFC]"
+                className="block w-full overflow-hidden rounded border border-slate-100 bg-[#F8FAFC] cursor-pointer"
               >
-                <img src={att.url} alt={att.name} className="h-36 w-full object-cover" />
+                <AuthorizedImage url={att.url} alt={att.name} className="h-36 w-full object-cover" />
               </button>
             )}
             {att.kind === 'video' && (
-              <video
-                src={att.url}
-                controls
-                preload="metadata"
+              <AuthorizedVideo
+                url={att.url}
                 className="h-40 w-full rounded border border-slate-100 bg-black object-contain"
               />
             )}
             {att.kind === 'file' && (
-              <div className="flex h-20 items-center justify-center rounded bg-[#F8FAFC] text-xs text-[#64748B]">
-                {att.name}
+              <div className="flex h-20 flex-col items-center justify-center rounded bg-[#F8FAFC] px-2 text-center text-xs text-[#64748B]">
+                <span className="truncate max-w-full font-medium text-[#0F172A]">{att.name}</span>
+                <span className="font-mono-tabular text-[11px]">{formatFileSize(att.size_bytes)}</span>
               </div>
             )}
             <div className="flex items-center justify-between gap-2 text-[11px] text-[#475569]">
               <span className="truncate font-mono-tabular" title={att.name}>
-                {att.name}
+                {att.name} ({formatFileSize(att.size_bytes)})
               </span>
-              <a
-                href={att.url}
-                download={att.name}
-                className="inline-flex items-center gap-1 text-[#1D5CF0] hover:underline shrink-0"
+              <AuthorizedDownloadButton
+                url={att.url}
+                filename={att.name}
+                className="inline-flex items-center gap-1 text-[#1D5CF0] hover:underline shrink-0 cursor-pointer"
               >
                 <Download className="h-3 w-3" /> Save
-              </a>
+              </AuthorizedDownloadButton>
             </div>
           </div>
         ))}
@@ -1185,16 +1185,24 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   <span className="inline-flex items-center gap-1.5">
                     <FileImage className="h-4 w-4 text-[#1D5CF0]" />
                     <Film className="h-4 w-4 text-[#1D5CF0]" />
-                    Attach Image &amp; Video Evidence (JPG, PNG, WEBP, MP4, MOV, WEBM)
+                    Attach Images, Docs (up to 50 MB) &amp; Videos (up to 500 MB)
                   </span>
                   <input
                     type="file"
                     multiple
-                    accept="image/*,video/*"
-                    onChange={(e) => handleStageTicketFiles(e.target.files)}
+                    disabled={Boolean(ticketUploadStatus)}
+                    accept="image/*,video/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
+                    onChange={(e) => {
+                      void handleStageTicketFiles(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="text-xs"
                   />
                 </label>
+                {ticketUploadStatus && (
+                  <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{ticketUploadStatus}</p>
+                )}
+                {ticketUploadError && <p className="text-xs font-medium text-red-600">{ticketUploadError}</p>}
                 {renderAttachmentBlock(ticketFiles)}
               </div>
 
@@ -1208,9 +1216,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
+                  disabled={Boolean(ticketUploadStatus)}
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50"
                 >
-                  Submit Claim Ticket
+                  {ticketUploadStatus ? 'Uploading...' : 'Submit Claim Ticket'}
                 </button>
               </div>
             </form>
@@ -1614,24 +1623,33 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     placeholder="Write a reply on this claim ticket..."
                     className="w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm"
                   />
+                  {replyUploadStatus && (
+                    <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{replyUploadStatus}</p>
+                  )}
+                  {replyUploadError && <p className="text-xs font-medium text-red-600">{replyUploadError}</p>}
                   {renderAttachmentBlock(replyAttachments)}
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
                       <Paperclip className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                      Attach Image / Video
+                      Attach File / Image (50 MB) or Video (500 MB)
                       <input
                         type="file"
                         multiple
-                        accept="image/*,video/*"
-                        onChange={(e) => handleStageReplyFiles(e.target.files)}
+                        disabled={Boolean(replyUploadStatus)}
+                        accept="image/*,video/*,.pdf,.xlsx,.xls,.csv,.doc,.docx"
+                        onChange={(e) => {
+                          void handleStageReplyFiles(e.target.files);
+                          e.target.value = '';
+                        }}
                         className="hidden"
                       />
                     </label>
                     <button
                       type="submit"
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
+                      disabled={Boolean(replyUploadStatus)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50"
                     >
-                      <Send className="h-3.5 w-3.5" /> Post Reply
+                      <Send className="h-3.5 w-3.5" /> {replyUploadStatus ? 'Uploading...' : 'Post Reply'}
                     </button>
                   </div>
                 </form>
@@ -1648,9 +1666,20 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-6"
         >
           <div className="max-w-4xl space-y-2 text-center" onClick={(e) => e.stopPropagation()}>
-            <img src={lightboxImage.url} alt={lightboxImage.name} className="max-h-[80vh] rounded-lg object-contain mx-auto" />
+            <AuthorizedImage
+              url={lightboxImage.url}
+              alt={lightboxImage.name}
+              className="max-h-[80vh] rounded-lg object-contain mx-auto"
+            />
             <div className="flex items-center justify-center gap-3 text-xs text-white">
               <span>{lightboxImage.name}</span>
+              <AuthorizedDownloadButton
+                url={lightboxImage.url}
+                filename={lightboxImage.name}
+                className="underline cursor-pointer"
+              >
+                Download
+              </AuthorizedDownloadButton>
               <button
                 type="button"
                 onClick={() => setLightboxImage(null)}

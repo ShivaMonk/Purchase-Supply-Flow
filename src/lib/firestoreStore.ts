@@ -62,6 +62,7 @@ export function stripUndefined<T>(value: T): T {
 }
 
 const MAX_INLINE_DATA_URL_CHARS = 450_000;
+const MAX_UPLOAD_SIZE_BYTES = 524_288_000; // 500 MB
 
 export function sanitizeAttachmentForFirestore(att: MediaAttachment): MediaAttachment {
   const safeUrl =
@@ -73,7 +74,7 @@ export function sanitizeAttachmentForFirestore(att: MediaAttachment): MediaAttac
     name: String(att.name || 'attachment').slice(0, 180),
     mime_type: String(att.mime_type || 'application/octet-stream').slice(0, 100),
     kind: att.kind,
-    size_bytes: Number(att.size_bytes || 0),
+    size_bytes: Math.max(0, Math.min(MAX_UPLOAD_SIZE_BYTES, Number(att.size_bytes || 0))),
     url: safeUrl,
   });
 }
@@ -563,7 +564,7 @@ export async function createCustomDocInFirestore(entry: CustomDocument): Promise
         doc_title: entry.doc_title.slice(0, 200),
         filename: entry.filename.slice(0, 200),
         mime_type: entry.mime_type.slice(0, 120),
-        size_bytes: Math.max(0, Math.min(10_000_000, Number(entry.size_bytes || 0))),
+        size_bytes: Math.max(0, Math.min(MAX_UPLOAD_SIZE_BYTES, Number(entry.size_bytes || 0))),
         data_url: safeDataUrl,
         uploaded_by: entry.uploaded_by.slice(0, 120),
         uploaded_role: entry.uploaded_role.slice(0, 80),
@@ -618,7 +619,7 @@ export async function reuploadCustomDocInFirestore(
         doc_title: patch.doc_title.slice(0, 200),
         filename: patch.filename.slice(0, 200),
         mime_type: patch.mime_type.slice(0, 120),
-        size_bytes: patch.size_bytes,
+        size_bytes: Math.max(0, Math.min(MAX_UPLOAD_SIZE_BYTES, Number(patch.size_bytes || 0))),
         data_url: patch.data_url ? patch.data_url.slice(0, 600000) : '',
         uploaded_by: patch.uploaded_by.slice(0, 120),
         uploaded_role: patch.uploaded_role.slice(0, 80),

@@ -653,7 +653,7 @@ service cloud.firestore {
         isReqStr(data, 'doc_title', 1, 200) &&
         isReqStr(data, 'filename', 1, 200) &&
         isReqStr(data, 'mime_type', 1, 120) &&
-        data.size_bytes is number && data.size_bytes >= 0 && data.size_bytes <= 10000000 &&
+        data.size_bytes is number && data.size_bytes >= 0 && data.size_bytes <= 524288000 &&
         isOptStr(data, 'data_url', 600000) &&
         isReqStr(data, 'uploaded_by', 1, 120) &&
         isReqStr(data, 'uploaded_role', 1, 80) &&

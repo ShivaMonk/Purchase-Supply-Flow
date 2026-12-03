@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { BadgeDollarSign, CheckCircle2, CreditCard, Download, FileImage, Plus, Search, X } from 'lucide-react';
+import { uploadFilesAsMediaAttachments } from '../lib/fileUpload';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
 import type { CurrencyCode, MediaAttachment, PaymentInstallment, SFRecord, Supplier } from '../lib/types';
+import { AuthorizedDownloadButton, AuthorizedImage } from './AuthorizedMedia';
 
 interface PaymentsViewProps {
   payments: SFRecord[];
@@ -33,30 +35,6 @@ interface PaymentsViewProps {
   onOpenSupplierCredits?: () => void;
 }
 
-async function filesToAttachments(files: File[]): Promise<MediaAttachment[]> {
-  const readUrl = (file: File) =>
-    new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error(`Could not read ${file.name}`));
-      reader.readAsDataURL(file);
-    });
-
-  const out: MediaAttachment[] = [];
-  for (const f of files) {
-    const url = await readUrl(f);
-    out.push({
-      id: `payimg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      name: f.name,
-      mime_type: f.type || 'image/png',
-      kind: f.type.startsWith('image/') ? 'image' : 'file',
-      size_bytes: f.size,
-      url,
-    });
-  }
-  return out;
-}
-
 export const PaymentsView: React.FC<PaymentsViewProps> = ({
   payments,
   purchaseOrders,
@@ -75,6 +53,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const [activePaymentId, setActivePaymentId] = useState<string | null>(null);
   const [showRecordModal, setShowRecordModal] = useState(false);
   const [lightboxImg, setLightboxImg] = useState<MediaAttachment | null>(null);
+  const [slipUploadStatus, setSlipUploadStatus] = useState('');
+  const [slipUploadError, setSlipUploadError] = useState('');
 
   // Form state
   const [targetMode, setTargetMode] = useState<'existing' | 'new'>(payments.length ? 'existing' : 'new');
@@ -381,8 +361,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                     {inst.confirmation_images.map((img) => (
                       <div key={img.id} className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 space-y-1">
                         {img.kind === 'image' ? (
-                          <button type="button" onClick={() => setLightboxImg(img)} className="block w-full">
-                            <img src={img.url} alt={img.name} className="h-24 w-full rounded object-cover" />
+                          <button type="button" onClick={() => setLightboxImg(img)} className="block w-full cursor-pointer">
+                            <AuthorizedImage url={img.url} alt={img.name} className="h-24 w-full rounded object-cover" />
                           </button>
                         ) : (
                           <div className="flex h-24 items-center justify-center rounded bg-[#F1F5F9] text-xs text-[#475569] p-2 text-center">
@@ -391,9 +371,13 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                         )}
                         <div className="flex items-center justify-between text-[11px] text-[#475569] px-0.5">
                           <span className="truncate">{img.name}</span>
-                          <a href={img.url} download={img.name} className="text-[#1D5CF0] hover:underline shrink-0 ml-1">
+                          <AuthorizedDownloadButton
+                            url={img.url}
+                            filename={img.name}
+                            className="text-[#1D5CF0] hover:underline shrink-0 ml-1 cursor-pointer"
+                          >
                             <Download className="h-3 w-3" />
-                          </a>
+                          </AuthorizedDownloadButton>
                         </div>
                       </div>
                     ))}
@@ -625,26 +609,45 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                 <label className="flex flex-wrap items-center justify-between gap-2 text-xs font-medium text-[#334155]">
                   <span className="inline-flex items-center gap-1.5">
                     <FileImage className="h-4 w-4 text-[#1D5CF0]" />
-                    Attach Payment Confirmation Image / Bank Slip *
+                    Attach Payment Confirmation Image / Bank Slip * (up to 50 MB)
                   </span>
                   <input
                     type="file"
                     multiple
+                    disabled={Boolean(slipUploadStatus)}
                     accept="image/*,application/pdf"
                     onChange={async (e) => {
-                      if (!e.target.files?.length) return;
-                      const atts = await filesToAttachments(Array.from(e.target.files));
-                      setConfirmationImages((prev) => [...prev, ...atts]);
+                      const files = e.target.files ? Array.from(e.target.files) : [];
+                      e.target.value = '';
+                      if (!files.length) return;
+                      setSlipUploadError('');
+                      setSlipUploadStatus('Starting upload...');
+                      try {
+                        const atts = await uploadFilesAsMediaAttachments(
+                          files,
+                          (label) => setSlipUploadStatus(`Uploading ${label}`),
+                          'payimg',
+                        );
+                        setConfirmationImages((prev) => [...prev, ...atts]);
+                      } catch (err) {
+                        setSlipUploadError(err instanceof Error ? err.message : 'Upload failed.');
+                      } finally {
+                        setSlipUploadStatus('');
+                      }
                     }}
                     className="text-xs"
                   />
                 </label>
+                {slipUploadStatus && (
+                  <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{slipUploadStatus}</p>
+                )}
+                {slipUploadError && <p className="text-xs font-medium text-red-600">{slipUploadError}</p>}
                 {confirmationImages.length > 0 && (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                     {confirmationImages.map((img) => (
                       <div key={img.id} className="rounded border border-[#E2E8F0] bg-white p-1.5 text-xs">
                         {img.kind === 'image' ? (
-                          <img src={img.url} alt={img.name} className="h-20 w-full rounded object-cover" />
+                          <AuthorizedImage url={img.url} alt={img.name} className="h-20 w-full rounded object-cover" />
                         ) : (
                           <div className="flex h-20 items-center justify-center bg-[#F1F5F9] text-[11px]">{img.name}</div>
                         )}
@@ -709,10 +712,10 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           key={img.id}
                           type="button"
                           onClick={() => setLightboxImg(img)}
-                          className="rounded border border-[#E2E8F0] bg-white p-1"
+                          className="rounded border border-[#E2E8F0] bg-white p-1 cursor-pointer"
                         >
                           {img.kind === 'image' ? (
-                            <img src={img.url} alt={img.name} className="h-20 w-28 rounded object-cover" />
+                            <AuthorizedImage url={img.url} alt={img.name} className="h-20 w-28 rounded object-cover" />
                           ) : (
                             <span className="px-2 py-1 text-xs">{img.name}</span>
                           )}
@@ -737,12 +740,20 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
           className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-6"
         >
           <div className="max-w-4xl space-y-2 text-center" onClick={(e) => e.stopPropagation()}>
-            <img src={lightboxImg.url} alt={lightboxImg.name} className="max-h-[80vh] rounded-lg object-contain mx-auto" />
+            <AuthorizedImage
+              url={lightboxImg.url}
+              alt={lightboxImg.name}
+              className="max-h-[80vh] rounded-lg object-contain mx-auto"
+            />
             <div className="flex items-center justify-center gap-3 text-xs text-white">
               <span>{lightboxImg.name}</span>
-              <a href={lightboxImg.url} download={lightboxImg.name} className="underline">
+              <AuthorizedDownloadButton
+                url={lightboxImg.url}
+                filename={lightboxImg.name}
+                className="underline cursor-pointer"
+              >
                 Download
-              </a>
+              </AuthorizedDownloadButton>
               <button
                 type="button"
                 onClick={() => setLightboxImg(null)}

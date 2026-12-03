@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { buildCustomDocLinkIndex, getCustomDocsForRecord } from '../lib/customDocLinks';
 import { buildDraftBillOfLadingXlsx, triggerBytesDownload } from '../lib/excelBL';
+import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
 import type {
   CustomDocCategory,
@@ -25,6 +26,7 @@ import type {
   ShipmentAllocation,
   Supplier,
 } from '../lib/types';
+import { AuthorizedIframe, AuthorizedImage, AuthorizedVideo } from './AuthorizedMedia';
 
 const DOC_CATEGORIES: CustomDocCategory[] = [
   'Draft Bill of Lading',
@@ -38,8 +40,6 @@ const DOC_CATEGORIES: CustomDocCategory[] = [
   'Insurance Certificate',
   'Other',
 ];
-
-const MAX_DATA_URL_CHARS = 590_000;
 
 interface CustomDocsViewProps {
   documents: CustomDocument[];
@@ -122,6 +122,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   const [correctionNote, setCorrectionNote] = useState('');
   const [correctionError, setCorrectionError] = useState('');
   const [uploading, setUploading] = useState(false);
+  const [uploadProgressText, setUploadProgressText] = useState('');
   const [uploadError, setUploadError] = useState('');
 
   // Document View / Preview & Supplier Fix-and-Reupload Modal State
@@ -131,6 +132,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   const [fixFile, setFixFile] = useState<File | null>(null);
   const [fixNote, setFixNote] = useState('');
   const [fixBusy, setFixBusy] = useState(false);
+  const [fixProgressText, setFixProgressText] = useState('');
   const [fixError, setFixError] = useState('');
 
   const activeDoc = useMemo(
@@ -247,17 +249,10 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     return Array.from(groups.values());
   }, [filteredDocs, recordById, docLinkMeta]);
 
-  const readFileAsDataUrl = (file: File): Promise<string> =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result || ''));
-      reader.onerror = () => reject(new Error(`Failed to read ${file.name}`));
-      reader.readAsDataURL(file);
-    });
-
   const handleUploadSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setUploadError('');
+    setUploadProgressText('');
     const targetId = selectedRecordId || linkableRecords[0]?.id;
     const rec = recordById.get(targetId);
     if (!rec) {
@@ -271,24 +266,20 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
 
     setUploading(true);
     try {
-      for (const file of selectedFiles) {
-        const dataUrl = await readFileAsDataUrl(file);
-        if (dataUrl.length > MAX_DATA_URL_CHARS) {
-          setUploadError(
-            `${file.name} is too large for direct upload (keep files under ~430 KB, or compress PDF/image first).`,
-          );
-          setUploading(false);
-          return;
-        }
+      for (let i = 0; i < selectedFiles.length; i += 1) {
+        const file = selectedFiles[i];
+        const uploaded = await uploadFileChunked(file, (pct) => {
+          setUploadProgressText(`Uploading ${file.name} (${i + 1}/${selectedFiles.length}) — ${pct}%`);
+        });
         onUploadDoc({
           record_id: rec.id,
           supplier_id: rec.supplier_id,
           doc_category: docCategory,
           doc_title: docTitle.trim() || `${docCategory} — ${rec.reference}`,
-          filename: file.name,
-          mime_type: file.type || 'application/octet-stream',
-          size_bytes: file.size,
-          data_url: dataUrl,
+          filename: uploaded.filename,
+          mime_type: uploaded.mime_type,
+          size_bytes: uploaded.size_bytes,
+          data_url: uploaded.url,
         });
       }
       setDocTitle('');
@@ -297,6 +288,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       setUploadError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setUploading(false);
+      setUploadProgressText('');
     }
   };
 
@@ -304,26 +296,22 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     e.preventDefault();
     if (!activeDoc) return;
     setFixError('');
+    setFixProgressText('');
     if (!fixFile) {
       setFixError('Choose the corrected file to upload.');
       return;
     }
     setFixBusy(true);
     try {
-      const dataUrl = await readFileAsDataUrl(fixFile);
-      if (dataUrl.length > MAX_DATA_URL_CHARS) {
-        setFixError(
-          `${fixFile.name} is too large for direct upload (keep files under ~430 KB, or compress PDF/image first).`,
-        );
-        setFixBusy(false);
-        return;
-      }
+      const uploaded = await uploadFileChunked(fixFile, (pct) => {
+        setFixProgressText(`Uploading ${fixFile.name} — ${pct}%`);
+      });
       onReuploadDoc(activeDoc.id, {
         doc_title: fixTitle.trim() || activeDoc.doc_title,
-        filename: fixFile.name,
-        mime_type: fixFile.type || 'application/octet-stream',
-        size_bytes: fixFile.size,
-        data_url: dataUrl,
+        filename: uploaded.filename,
+        mime_type: uploaded.mime_type,
+        size_bytes: uploaded.size_bytes,
+        data_url: uploaded.url,
         fixNote: fixNote.trim() || undefined,
       });
       setFixFile(null);
@@ -334,17 +322,13 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       setFixError(err instanceof Error ? err.message : 'Failed to upload corrected document.');
     } finally {
       setFixBusy(false);
+      setFixProgressText('');
     }
   };
 
   const handleDownloadDoc = async (doc: CustomDocument) => {
     if (doc.data_url) {
-      const a = document.createElement('a');
-      a.href = doc.data_url;
-      a.download = doc.filename;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      await triggerAuthorizedDownload(doc.data_url, doc.filename);
       return;
     }
 
@@ -539,12 +523,15 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             </label>
 
             <label className="block text-xs font-medium text-[#334155]">
-              Select File(s) *
+              Select File(s) * (up to 50 MB / video 500 MB)
               <input
                 type="file"
                 multiple
-                accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
-                onChange={(e) => setSelectedFiles(Array.from(e.target.files || []))}
+                accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,video/*,application/pdf"
+                onChange={(e) => {
+                  setSelectedFiles(Array.from(e.target.files || []));
+                  setUploadError('');
+                }}
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-[#F1F5F9] file:px-2 file:py-1 file:text-xs file:font-medium"
               />
             </label>
@@ -554,12 +541,15 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             <div className="flex flex-wrap gap-2 text-xs text-[#334155]">
               {selectedFiles.map((f) => (
                 <span key={f.name} className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-mono-tabular">
-                  {f.name} ({Math.max(1, Math.round(f.size / 1024))} KB)
+                  {f.name} ({formatFileSize(f.size)})
                 </span>
               ))}
             </div>
           )}
 
+          {uploadProgressText && (
+            <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{uploadProgressText}</p>
+          )}
           {uploadError && <p className="text-xs font-medium text-red-600">{uploadError}</p>}
 
           <div className="flex justify-end">
@@ -569,7 +559,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
             >
               <Upload className="h-3.5 w-3.5" />
-              {uploading ? 'Uploading...' : 'Upload Custom Document(s)'}
+              {uploading ? uploadProgressText || 'Uploading...' : 'Upload Custom Document(s)'}
             </button>
           </div>
         </form>
@@ -838,7 +828,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                                 {doc.doc_title}
                               </div>
                               <div className="font-mono-tabular text-xs text-[#64748B]">
-                                {doc.filename} · {Math.max(1, Math.round(doc.size_bytes / 1024))} KB
+                                {doc.filename} · {formatFileSize(doc.size_bytes)}
                               </div>
                             </button>
                           </td>
@@ -971,7 +961,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                           {doc.doc_title}
                         </div>
                         <div className="font-mono-tabular text-xs text-[#64748B]">
-                          {doc.filename} · {Math.max(1, Math.round(doc.size_bytes / 1024))} KB
+                          {doc.filename} · {formatFileSize(doc.size_bytes)}
                         </div>
                       </button>
                     </td>
@@ -1117,6 +1107,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
         const rec = recordById.get(activeDoc.record_id);
         const meta = docLinkMeta.get(activeDoc.id);
         const isImage = Boolean(activeDoc.data_url && activeDoc.mime_type.startsWith('image/'));
+        const isVideo = Boolean(activeDoc.data_url && activeDoc.mime_type.startsWith('video/'));
         const isPdf = Boolean(activeDoc.data_url && activeDoc.mime_type === 'application/pdf');
         const needsFix = activeDoc.review_status === 'Corrections Requested';
 
@@ -1136,7 +1127,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                   </div>
                   <h2 className="mt-1 text-lg font-bold text-[#0F172A]">{activeDoc.doc_title}</h2>
                   <div className="mt-0.5 font-mono-tabular text-xs text-[#64748B]">
-                    {activeDoc.filename} · {Math.max(1, Math.round(activeDoc.size_bytes / 1024))} KB · Uploaded by{' '}
+                    {activeDoc.filename} · {formatFileSize(activeDoc.size_bytes)} · Uploaded by{' '}
                     {activeDoc.uploaded_by} on {formatDateTimeInTimezone(activeDoc.uploaded_at, viewerTimezone)}
                   </div>
                 </div>
@@ -1223,11 +1214,11 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                           />
                         </label>
                         <label className="block text-xs font-medium text-[#334155]">
-                          Select Corrected File *
+                          Select Corrected File * (up to 50 MB / video 500 MB)
                           <input
                             type="file"
                             required
-                            accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,application/pdf"
+                            accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,video/*,application/pdf"
                             onChange={(e) => {
                               setFixFile(e.target.files?.[0] || null);
                               setFixError('');
@@ -1247,6 +1238,9 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                         />
                       </label>
 
+                      {fixProgressText && (
+                        <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{fixProgressText}</p>
+                      )}
                       {fixError && <p className="text-xs font-medium text-red-600">{fixError}</p>}
 
                       <div className="flex flex-wrap items-center justify-end gap-2">
@@ -1263,7 +1257,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                           className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
                         >
                           <Upload className="h-3.5 w-3.5" />
-                          {fixBusy ? 'Uploading...' : 'Submit Corrected Document'}
+                          {fixBusy ? fixProgressText || 'Uploading...' : 'Submit Corrected Document'}
                         </button>
                       </div>
                     </form>
@@ -1274,14 +1268,19 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               {/* Inline Document Preview */}
               <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 {isImage && activeDoc.data_url ? (
-                  <img
-                    src={activeDoc.data_url}
+                  <AuthorizedImage
+                    url={activeDoc.data_url}
                     alt={activeDoc.filename}
                     className="max-h-[420px] w-full rounded-lg object-contain bg-white border border-[#E2E8F0]"
                   />
+                ) : isVideo && activeDoc.data_url ? (
+                  <AuthorizedVideo
+                    url={activeDoc.data_url}
+                    className="max-h-[420px] w-full rounded-lg bg-black border border-[#E2E8F0]"
+                  />
                 ) : isPdf && activeDoc.data_url ? (
-                  <iframe
-                    src={activeDoc.data_url}
+                  <AuthorizedIframe
+                    url={activeDoc.data_url}
                     title={activeDoc.filename}
                     className="h-[420px] w-full rounded-lg border border-[#E2E8F0] bg-white"
                   />

@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { Check, ImagePlus, Plus, Trash2, X } from 'lucide-react';
 import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
+import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
 import type { CatalogueProduct, CurrencyCode, MediaAttachment, PriceHistoryEntry, RFQLine, SFRecord, Supplier } from '../lib/types';
+import { AuthorizedImage } from './AuthorizedMedia';
 
 interface RFQModalProps {
   rfq: SFRecord | null;
@@ -104,32 +106,28 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
   const summary = useMemo(() => summarizeRFQLines(lines), [lines]);
 
-  const handleProductImageUpload = (index: number, file: File | undefined) => {
+  const [uploadingPhotoIdx, setUploadingPhotoIdx] = useState<number | null>(null);
+
+  const handleProductImageUpload = async (index: number, file: File | undefined) => {
     setImageError('');
     if (!file) return;
-    const ext = file.name.split('.').pop()?.toLowerCase() || '';
-    const isJpegOrPng =
-      file.type === 'image/jpeg' ||
-      file.type === 'image/png' ||
-      ['jpg', 'jpeg', 'png'].includes(ext);
-    if (!isJpegOrPng) {
-      setImageError(`"${file.name}" is not supported. Upload a JPEG (.jpg/.jpeg) or PNG (.png) image file.`);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
+    setUploadingPhotoIdx(index);
+    try {
+      const uploaded = await uploadFileChunked(file, undefined, { jpegPngOnly: true });
       const attachment: MediaAttachment = {
         id: `rfq-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        name: file.name,
-        mime_type: file.type || (ext === 'png' ? 'image/png' : 'image/jpeg'),
+        name: uploaded.filename,
+        mime_type: uploaded.mime_type,
         kind: 'image',
-        size_bytes: file.size,
-        url: String(reader.result || ''),
+        size_bytes: uploaded.size_bytes,
+        url: uploaded.url,
       };
       updateLine(index, { product_image: attachment });
-    };
-    reader.onerror = () => setImageError(`Could not read "${file.name}".`);
-    reader.readAsDataURL(file);
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : `Could not upload "${file.name}".`);
+    } finally {
+      setUploadingPhotoIdx(null);
+    }
   };
 
   const findPreviousPrice = (sku: string) => {
@@ -762,19 +760,22 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-slate-50/70 px-3 py-2">
                     <div className="flex items-center gap-3">
                       {line.product_image?.url ? (
-                        <a
-                          href={line.product_image.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden"
-                          title={`Open ${line.product_image.name}`}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (line.product_image?.url) {
+                              void triggerAuthorizedDownload(line.product_image.url, line.product_image.name);
+                            }
+                          }}
+                          className="shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden cursor-pointer"
+                          title={`Download ${line.product_image.name}`}
                         >
-                          <img
-                            src={line.product_image.url}
+                          <AuthorizedImage
+                            url={line.product_image.url}
                             alt={line.description || line.internal_sku || 'Product photo'}
                             className="h-14 w-14 object-cover"
                           />
-                        </a>
+                        </button>
                       ) : (
                         <div className="h-14 w-14 shrink-0 rounded-lg border border-dashed border-[#CBD5E1] bg-white flex items-center justify-center text-slate-400">
                           <ImagePlus className="h-5 w-5" />
@@ -782,11 +783,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       )}
                       <div className="text-xs">
                         <div className="font-medium text-[#0F172A]">
-                          New Product Photo (JPEG / PNG)
+                          New Product Photo (JPEG / PNG · up to 50 MB)
                         </div>
                         {line.product_image ? (
                           <div className="text-[#475569] font-mono-tabular mt-0.5">
-                            {line.product_image.name} · {Math.max(1, Math.round(line.product_image.size_bytes / 1024))} KB
+                            {line.product_image.name} · {formatFileSize(line.product_image.size_bytes)}
                           </div>
                         ) : (
                           <div className="text-[#64748B] mt-0.5">
@@ -802,13 +803,20 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       <div className="flex items-center gap-2">
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
                           <ImagePlus className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                          <span>{line.product_image ? 'Replace Photo' : 'Upload JPEG / PNG'}</span>
+                          <span>
+                            {uploadingPhotoIdx === idx
+                              ? 'Uploading...'
+                              : line.product_image
+                              ? 'Replace Photo'
+                              : 'Upload JPEG / PNG'}
+                          </span>
                           <input
                             type="file"
+                            disabled={uploadingPhotoIdx === idx}
                             accept=".jpg,.jpeg,.png,image/jpeg,image/png"
                             className="hidden"
                             onChange={(e) => {
-                              handleProductImageUpload(idx, e.target.files?.[0]);
+                              void handleProductImageUpload(idx, e.target.files?.[0]);
                               e.target.value = '';
                             }}
                           />
