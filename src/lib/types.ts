@@ -257,6 +257,35 @@ export interface PaymentInstallment {
   supplier_confirmed_at?: string;
 }
 
+export type FreightQuoteStatus = 'Quoted' | 'Negotiating' | 'Accepted' | 'Declined';
+
+export interface FreightQuote {
+  id: string;
+  quote_ref: string;
+  supplier_id: string;
+  freight_mode: FreightMode;
+  container_size?: string;
+  carrier_name: string;
+  pol: string;
+  pod: string;
+  currency: CurrencyCode;
+  quoted_price: string;
+  sailing_days?: number | null;
+  eta?: string;
+  valid_until?: string;
+  linked_po_id?: string | null;
+  notes?: string;
+  status: FreightQuoteStatus;
+  counter_offer_price?: string;
+  negotiation_note?: string;
+  quoted_by: string;
+  quoted_at: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  booked_shipment_id?: string | null;
+  updated_at: string;
+}
+
 export type ClaimOutcome = 'Credit Added' | 'Replacement Issued' | 'Declined';
 
 export interface SFRecord {

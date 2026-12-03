@@ -915,20 +915,26 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
+                const cleanRef = reference.trim();
+                const cleanSupId = (lockedSupplierId || supplierId || suppliers[0]?.id || '').trim();
+                if (!cleanRef || !cleanSupId) {
+                  setTicketUploadError('Enter a ticket reference and select a supplier before submitting.');
+                  return;
+                }
                 const autoTitle = selectedItem
                   ? `${selectedItem.internal_sku} · ${selectedItem.name}`
                   : itemSearch.trim()
                   ? `${category} — ${itemSearch.trim()}`
                   : category;
                 onRaiseClaimTicket({
-                  reference: reference.trim(),
+                  reference: cleanRef,
                   title: autoTitle.slice(0, 240),
-                  supplier_id: lockedSupplierId || supplierId,
+                  supplier_id: cleanSupId,
                   linked_record_id: linkedRecordId || undefined,
                   claim_category: category,
                   priority,
                   currency,
-                  amount: amount || '0.00',
+                  amount: amount && Number.isFinite(Number(amount)) ? amount : '0.00',
                   details: details.trim(),
                   attachments: ticketFiles,
                 });
@@ -1272,34 +1278,41 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                     <RotateCcw className="h-3.5 w-3.5" /> Reopen Claim
                   </button>
                 )}
-                <select
-                  value={activeClaim.status}
-                  onChange={(e) => {
-                    const next = e.target.value;
-                    if (isPastStatus(next) && !activeClaim.claim_outcome) {
-                      setCloseBlockedNotice(
-                        `Cannot close ${activeClaim.reference} yet. The supplier must submit the final outcome (Credit Added, Replacement Issued, or Declined) first.`,
-                      );
-                      return;
-                    }
-                    onUpdateClaimStatus(activeClaim.id, next);
-                    if (isPastStatus(next)) {
-                      setClaimTab('past');
-                    }
-                  }}
-                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
-                >
-                  {(isStaff
-                    ? ['Open', 'Reviewing', 'Supplier Responded', 'Resolved', 'Closed']
-                    : [activeClaim.status, 'Supplier Responded']
-                  )
-                    .filter((v, i, arr) => arr.indexOf(v) === i)
-                    .map((s) => (
-                      <option key={s} value={s}>
-                        {s}
-                      </option>
-                    ))}
-                </select>
+                {isStaff || (!isPastStatus(activeClaim.status) && canRecordOutcome) ? (
+                  <select
+                    value={activeClaim.status}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next === activeClaim.status) return;
+                      if (isPastStatus(next) && !activeClaim.claim_outcome) {
+                        setCloseBlockedNotice(
+                          `Cannot close ${activeClaim.reference} yet. The supplier must submit the final outcome (Credit Added, Replacement Issued, or Declined) first.`,
+                        );
+                        return;
+                      }
+                      onUpdateClaimStatus(activeClaim.id, next);
+                      if (isPastStatus(next)) {
+                        setClaimTab('past');
+                      }
+                    }}
+                    className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0F172A]"
+                  >
+                    {(isStaff
+                      ? ['Open', 'Reviewing', 'Supplier Responded', 'Resolved', 'Closed']
+                      : [activeClaim.status, 'Supplier Responded']
+                    )
+                      .filter((v, i, arr) => arr.indexOf(v) === i)
+                      .map((s) => (
+                        <option key={s} value={s}>
+                          {s}
+                        </option>
+                      ))}
+                  </select>
+                ) : (
+                  <span className="rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-semibold text-[#334155]">
+                    {activeClaim.status}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setActiveClaimId(null)}

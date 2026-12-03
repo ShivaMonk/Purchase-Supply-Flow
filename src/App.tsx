@@ -32,6 +32,7 @@ import {
   Lock,
   LogOut,
   MessageSquare,
+  Package,
   Plane,
   Plus,
   Search,
@@ -51,6 +52,7 @@ import { ConsolidatePOModal } from './components/ConsolidatePOModal';
 import { CustomDocsView } from './components/CustomDocsView';
 import { DashboardView } from './components/DashboardView';
 import { DeliverablesView } from './components/DeliverablesView';
+import { FreightQuotesView, type FreightQuoteSubmitPayload } from './components/FreightQuotesView';
 import { PaymentsView } from './components/PaymentsView';
 import { PODetailModal } from './components/PODetailModal';
 import { RFQModal } from './components/RFQModal';
@@ -83,6 +85,7 @@ import {
   createAlertInFirestore,
   createAllocationInFirestore,
   createCustomDocInFirestore,
+  createFreightQuoteInFirestore,
   createMessageInFirestore,
   createPaymentInstallmentInFirestore,
   createPriceHistoryBatch,
@@ -97,6 +100,7 @@ import {
   seedSampleTestDataToFirestore,
   submitAccessRequest,
   updateCustomDocReviewInFirestore,
+  updateFreightQuoteInFirestore,
   updateProfileInFirestore,
   updateRecordInFirestore,
 } from './lib/firestoreStore';
@@ -131,6 +135,7 @@ import type {
   CurrencyCode,
   CustomDocument,
   FreightMode,
+  FreightQuote,
   MediaAttachment,
   MessageItem,
   PaymentInstallment,
@@ -214,10 +219,12 @@ export default function App() {
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [freightQuotes, setFreightQuotes] = useState<FreightQuote[]>([]);
   const [seedingBusy, setSeedingBusy] = useState(false);
 
   // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
+  const [shipmentsTab, setShipmentsTab] = useState<'shipments' | 'quotes'>('shipments');
   const [searchQuery, setSearchQuery] = useState('');
   const [globalSearch, setGlobalSearch] = useState('');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -238,6 +245,7 @@ export default function App() {
   const [freightConsolidatorConfig, setFreightConsolidatorConfig] = useState<{
     initialPO: SFRecord | null;
     initialLineIds: string[];
+    prefillFromQuote?: FreightQuote | null;
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
   const [rfqStatusFilter, setRfqStatusFilter] = useState<'All' | 'Open' | 'Approved'>('All');
@@ -304,6 +312,7 @@ export default function App() {
         setAlerts([]);
         setMessages([]);
         setActivity([]);
+        setFreightQuotes([]);
         bootstrapAttemptedRef.current = null;
       } else {
         setReqName(user.displayName || user.email?.split('@')[0] || '');
@@ -526,6 +535,16 @@ export default function App() {
       ),
     );
 
+    unsubs.push(
+      onSnapshot(
+        scopedQuery('freight_quotes'),
+        (snap) => {
+          setFreightQuotes(sortDescByIso(snap.docs.map((d) => d.data() as FreightQuote), (x) => x.updated_at));
+        },
+        reportSnapshotError(OperationType.LIST, 'freight_quotes'),
+      ),
+    );
+
     // Importer Admin Team & Approval Queue Subscriptions
     if (isAdminMode) {
       unsubs.push(
@@ -655,6 +674,10 @@ export default function App() {
         a.actor_id === activeProfile.id,
     );
   }, [activity, isStaff, visibleRecordIds, activeProfile]);
+  const visibleFreightQuotes = useMemo(
+    () => (activeProfile ? freightQuotes.filter((q) => canAccessRecord(activeProfile, q.supplier_id)) : []),
+    [freightQuotes, activeProfile],
+  );
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
@@ -665,6 +688,16 @@ export default function App() {
       : visibleAlerts.filter((a) => a.record_id === recordId && !a.seen).map((a) => a.id);
     if (unseenIds.length) {
       runAsync(() => markAlertsSeenInFirestore(unseenIds));
+    }
+
+    const isFreightQuoteAlert = Boolean(
+      recordId.startsWith('fq-') ||
+        (alertItem && (alertItem.id.startsWith('al-fq-') || /freight quote|container quote/i.test(alertItem.body))),
+    );
+    if (isFreightQuoteAlert) {
+      setShipmentsTab('quotes');
+      setPage('Shipments');
+      return;
     }
 
     const isCustomDocAlert = Boolean(
@@ -1611,6 +1644,10 @@ export default function App() {
         : [];
 
       const firstPoId = payload.items[0]?.po_id || null;
+      const detailsText =
+        payload.items.length > 0
+          ? `Booked ${payload.freight_mode} with ${payload.items.length} PO line(s): ${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} cartons, ${cargoSummary.grossKgText} kg GW, ${cargoSummary.cbmText} CBM.`
+          : `New ${payload.freight_mode} booking created by ${activeProfile.name}. Ready for importer PO item consolidation.`;
       newShipmentRecord = {
         id: targetShipmentId,
         kind: 'Shipment',
@@ -1633,7 +1670,7 @@ export default function App() {
         notify_party: 'Global Waves Limited — Import Logistics',
         sf21_purchase_order: firstPoId,
         containers: newContainers,
-        details: `Consolidated ${payload.items.length} PO line(s) via ${payload.freight_mode}: ${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} cartons, ${cargoSummary.grossKgText} kg GW, ${cargoSummary.cbmText} CBM.`,
+        details: detailsText,
         created_at: now,
         updated_at: now,
       };
@@ -1662,22 +1699,224 @@ export default function App() {
 
     runAsync(async () => {
       await consolidateFreightBatchInFirestore(newShipmentRecord, createdAllocs);
+      if (payload.source_quote_id && newShipmentRecord) {
+        await updateFreightQuoteInFirestore(payload.source_quote_id, {
+          booked_shipment_id: targetShipmentId,
+          updated_at: now,
+        });
+      }
+      if (newShipmentRecord) {
+        await createAlertInFirestore({
+          id: `al-shp-book-${Date.now()}`,
+          record_id: targetShipmentId,
+          supplier_id: payload.supplier_id,
+          user_id: activeProfile.id,
+          body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name}${
+            payload.items.length === 0 ? ' — ready for importer item consolidation' : ''
+          }.`,
+          seen: false,
+          created_at: now,
+        });
+      }
       logActivity(
         'Shipment',
         targetShipmentId,
         targetRef,
-        isAir ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT' : 'PO_CONSOLIDATED_TO_CONTAINER',
-        `Moved ${payload.items.length} PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
-          isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
-        }).`,
+        newShipmentRecord && payload.items.length === 0
+          ? 'SHIPMENT_BOOKING_CREATED'
+          : isAir
+          ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT'
+          : 'PO_CONSOLIDATED_TO_CONTAINER',
+        payload.items.length > 0
+          ? `Moved ${payload.items.length} PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
+              isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
+            }).`
+          : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
         payload.supplier_id,
       );
       setFreightConsolidatorConfig(null);
       setActivePOId(null);
+      setShipmentsTab('shipments');
       setPage('Shipments');
       setActiveShipmentId(targetShipmentId);
       notify(
-        `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`,
+        payload.items.length > 0
+          ? `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`
+          : `Created new ${payload.freight_mode} booking ${targetRef}. The importer can now consolidate PO items into it.`,
+      );
+    });
+  };
+
+  const handleCreateFreightQuote = (payload: FreightQuoteSubmitPayload) => {
+    if (!activeProfile || isStaff || !activeProfile.supplier_id) return;
+    const now = new Date().toISOString();
+    const id = `fq-${Date.now()}`;
+    const newQuote: FreightQuote = {
+      id,
+      quote_ref: payload.quote_ref,
+      supplier_id: activeProfile.supplier_id,
+      freight_mode: payload.freight_mode,
+      container_size: payload.container_size,
+      carrier_name: payload.carrier_name,
+      pol: payload.pol,
+      pod: payload.pod,
+      currency: payload.currency,
+      quoted_price: payload.quoted_price,
+      sailing_days: payload.sailing_days,
+      eta: payload.eta || undefined,
+      valid_until: payload.valid_until || undefined,
+      linked_po_id: payload.linked_po_id,
+      notes: payload.notes || undefined,
+      status: 'Quoted',
+      quoted_by: activeProfile.name,
+      quoted_at: now,
+      updated_at: now,
+    };
+
+    runAsync(async () => {
+      await createFreightQuoteInFirestore(newQuote);
+      await createAlertInFirestore({
+        id: `al-fq-${Date.now()}`,
+        record_id: id,
+        supplier_id: newQuote.supplier_id,
+        user_id: activeProfile.id,
+        body: `New Freight Quote ${newQuote.quote_ref} (${
+          newQuote.freight_mode === 'Container' ? newQuote.container_size || 'Container' : 'Air Freight'
+        }): ${newQuote.currency} ${newQuote.quoted_price} · ${newQuote.pol} → ${newQuote.pod}`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Shipment',
+        id,
+        newQuote.quote_ref,
+        'FREIGHT_QUOTE_SUBMITTED',
+        `Submitted ${newQuote.freight_mode} booking quote ${newQuote.quote_ref} (${
+          newQuote.container_size || newQuote.freight_mode
+        }) at ${newQuote.currency} ${newQuote.quoted_price}${
+          newQuote.sailing_days !== null && newQuote.sailing_days !== undefined
+            ? ` · ${newQuote.sailing_days} days`
+            : ''
+        }${newQuote.eta ? ` · ETA ${newQuote.eta}` : ''}.`,
+        newQuote.supplier_id,
+      );
+      notify(`Submitted freight quote ${newQuote.quote_ref} to importer.`);
+    });
+  };
+
+  const handleReviseFreightQuote = (quoteId: string, payload: FreightQuoteSubmitPayload) => {
+    if (!activeProfile || isStaff) return;
+    const existingQuote = freightQuotes.find((q) => q.id === quoteId);
+    if (!existingQuote) return;
+    const now = new Date().toISOString();
+
+    runAsync(async () => {
+      await updateFreightQuoteInFirestore(quoteId, {
+        freight_mode: payload.freight_mode,
+        container_size: payload.container_size || null,
+        carrier_name: payload.carrier_name.slice(0, 140),
+        pol: payload.pol.slice(0, 120),
+        pod: payload.pod.slice(0, 120),
+        currency: payload.currency,
+        quoted_price: payload.quoted_price.slice(0, 32),
+        sailing_days: payload.sailing_days,
+        eta: payload.eta ? payload.eta.slice(0, 40) : '',
+        valid_until: payload.valid_until ? payload.valid_until.slice(0, 40) : '',
+        linked_po_id: payload.linked_po_id || null,
+        notes: payload.notes ? payload.notes.slice(0, 1500) : '',
+        status: 'Quoted',
+        quoted_by: activeProfile.name.slice(0, 120),
+        quoted_at: now,
+        updated_at: now,
+      });
+      await createAlertInFirestore({
+        id: `al-fq-rev-${Date.now()}`,
+        record_id: quoteId,
+        supplier_id: existingQuote.supplier_id,
+        user_id: activeProfile.id,
+        body: `Revised Freight Quote ${existingQuote.quote_ref}: ${payload.currency} ${payload.quoted_price} (${
+          payload.container_size || payload.freight_mode
+        })`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Shipment',
+        quoteId,
+        existingQuote.quote_ref,
+        'FREIGHT_QUOTE_REVISED',
+        `Supplier revised freight quote ${existingQuote.quote_ref} to ${payload.currency} ${payload.quoted_price}.`,
+        existingQuote.supplier_id,
+      );
+      notify(`Revised quote ${existingQuote.quote_ref} sent to importer.`);
+    });
+  };
+
+  const handleReviewFreightQuote = (
+    quoteId: string,
+    decision: 'Accepted' | 'Negotiating' | 'Declined',
+    options?: { counter_offer_price?: string; negotiation_note?: string },
+  ) => {
+    if (!activeProfile || !isStaff) return;
+    const existingQuote = freightQuotes.find((q) => q.id === quoteId);
+    if (!existingQuote) return;
+    const now = new Date().toISOString();
+
+    const patch: Record<string, unknown> = {
+      status: decision,
+      reviewed_by: activeProfile.name.slice(0, 120),
+      reviewed_at: now,
+      updated_at: now,
+    };
+    if (options?.counter_offer_price !== undefined) {
+      patch.counter_offer_price = options.counter_offer_price.slice(0, 32);
+    }
+    if (options?.negotiation_note !== undefined) {
+      patch.negotiation_note = options.negotiation_note.slice(0, 1000);
+    }
+
+    runAsync(async () => {
+      await updateFreightQuoteInFirestore(quoteId, patch);
+      await createAlertInFirestore({
+        id: `al-fq-revw-${Date.now()}`,
+        record_id: quoteId,
+        supplier_id: existingQuote.supplier_id,
+        user_id: activeProfile.id,
+        body:
+          decision === 'Accepted'
+            ? `Freight Quote ${existingQuote.quote_ref} ACCEPTED by ${activeProfile.name}. You may proceed with New Shipment Booking.`
+            : decision === 'Negotiating'
+            ? `Freight Quote ${existingQuote.quote_ref} Negotiation requested${
+                options?.counter_offer_price
+                  ? ` (Target: ${existingQuote.currency} ${options.counter_offer_price})`
+                  : ''
+              }: ${options?.negotiation_note || 'Please revise pricing/schedule.'}`
+            : `Freight Quote ${existingQuote.quote_ref} declined by ${activeProfile.name}.`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Shipment',
+        quoteId,
+        existingQuote.quote_ref,
+        `FREIGHT_QUOTE_${decision.toUpperCase()}`,
+        decision === 'Accepted'
+          ? `Importer accepted freight quote ${existingQuote.quote_ref} (${existingQuote.currency} ${existingQuote.quoted_price}).`
+          : decision === 'Negotiating'
+          ? `Importer requested negotiation on freight quote ${existingQuote.quote_ref}${
+              options?.counter_offer_price
+                ? ` — target ${existingQuote.currency} ${options.counter_offer_price}`
+                : ''
+            }.`
+          : `Importer declined freight quote ${existingQuote.quote_ref}.`,
+        existingQuote.supplier_id,
+      );
+      notify(
+        decision === 'Accepted'
+          ? `Accepted freight quote ${existingQuote.quote_ref}. Supplier has been notified to book the shipment.`
+          : decision === 'Negotiating'
+          ? `Sent negotiation request on ${existingQuote.quote_ref} to supplier.`
+          : `Declined freight quote ${existingQuote.quote_ref}.`,
       );
     });
   };
@@ -2034,6 +2273,24 @@ export default function App() {
   const handleUpdateClaimStatus = (claimId: string, status: string) => {
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
+    if (!rec || !activeProfile) return;
+    if (!isStaff) {
+      if (rec.status === 'Closed' || rec.status === 'Resolved') {
+        notify('This claim case is already closed and cannot be modified by the supplier.');
+        return;
+      }
+      if (status === 'Closed' || status === 'Resolved') {
+        notify('Only the importer can close or resolve a claim ticket.');
+        return;
+      }
+      if (!has('claims')) {
+        notify('Your account does not have permission to update claims.');
+        return;
+      }
+    } else if (!isImporterAdmin && !has('claims')) {
+      notify('Your account does not have permission to update claim statuses.');
+      return;
+    }
     if ((status === 'Closed' || status === 'Resolved') && !rec?.claim_outcome) {
       notify('Cannot close claim yet — waiting for the supplier to record the final outcome (Credit Added, Replacement Issued, or Declined).');
       return;
@@ -2624,6 +2881,10 @@ export default function App() {
       label: 'Shipments',
       icon: <Ship className="h-4 w-4" />,
       show: isStaff ? has('shipping') || activeProfile.team_role === 'admin' : true,
+      badge:
+        (isStaff
+          ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
+          : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length) || undefined,
     },
     {
       id: 'Custom Docs',
@@ -3302,21 +3563,109 @@ export default function App() {
             <div className="space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">Shipments</h1>
+                  <h1 className="text-2xl font-bold text-[#0F172A]">Shipments &amp; Freight Quotes</h1>
                   <p className="mt-1 text-sm text-slate-500">
-                    Track sea containers and air freight with live cargo totals and vessel/AWB links.
+                    {isStaff
+                      ? 'Consolidate PO items into supplier-booked containers and review Sea Container & Air Freight booking quotes.'
+                      : 'Submit Sea Container & Air Freight booking quotes, respond to importer negotiations, and create new shipment bookings.'}
                   </p>
                 </div>
-                {(has('shipping') || has('orders')) && (
-                  <button
-                    onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [] })}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> New Shipment / Consolidate
-                  </button>
-                )}
+                <div className="flex flex-wrap items-center gap-2">
+                  {isStaff && (has('shipping') || has('orders')) && (
+                    <button
+                      type="button"
+                      onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [], prefillFromQuote: null })}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
+                    >
+                      <Package className="h-3.5 w-3.5" /> Consolidate Items for Container
+                    </button>
+                  )}
+                  {!isStaff && (has('shipping') || activeProfile.team_role === 'sales' || activeProfile.team_role === 'logistics') && (
+                    <button
+                      type="button"
+                      onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [], prefillFromQuote: null })}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> New Shipment Booking
+                    </button>
+                  )}
+                </div>
               </div>
 
+              {/* Shipments Sub-Tabs: Active Shipments vs Container & Air Freight Booking Quotes */}
+              <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setShipmentsTab('shipments')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    shipmentsTab === 'shipments'
+                      ? 'bg-[#1D5CF0] text-white'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <Ship className="h-3.5 w-3.5" />
+                  Shipments &amp; Containers ({visibleRecords.filter((r) => r.kind === 'Shipment').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShipmentsTab('quotes')}
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    shipmentsTab === 'quotes'
+                      ? 'bg-[#1D5CF0] text-white'
+                      : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  <BadgeDollarSign className="h-3.5 w-3.5" />
+                  <span>
+                    {isStaff ? 'Freight Booking Quotes' : 'Quotes for Booking Container'} ({visibleFreightQuotes.length})
+                  </span>
+                  {(() => {
+                    const actionCount = isStaff
+                      ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
+                      : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length;
+                    return actionCount > 0 ? (
+                      <span
+                        className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular ${
+                          shipmentsTab === 'quotes' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        {actionCount}
+                      </span>
+                    ) : null;
+                  })()}
+                </button>
+              </div>
+
+              {shipmentsTab === 'quotes' ? (
+                <FreightQuotesView
+                  quotes={visibleFreightQuotes}
+                  purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+                  shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
+                  suppliers={visibleSuppliers}
+                  isStaff={isStaff}
+                  canSubmitQuote={!isStaff && (has('shipping') || has('quote') || activeProfile.team_role === 'sales' || activeProfile.team_role === 'logistics')}
+                  canReviewQuote={isStaff && (has('shipping') || has('orders') || has('approve') || isImporterAdmin)}
+                  viewerTimezone={viewerLocation.timezone}
+                  onCreateQuote={handleCreateFreightQuote}
+                  onReviseQuote={handleReviseFreightQuote}
+                  onReviewQuote={handleReviewFreightQuote}
+                  onBookShipmentFromQuote={
+                    !isStaff
+                      ? (q) =>
+                          setFreightConsolidatorConfig({
+                            initialPO: null,
+                            initialLineIds: [],
+                            prefillFromQuote: q,
+                          })
+                      : undefined
+                  }
+                  onOpenShipment={(shpId) => {
+                    setShipmentsTab('shipments');
+                    setActiveShipmentId(shpId);
+                  }}
+                />
+              ) : (
+                <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="relative flex-1 min-w-[260px] max-w-md">
                   <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
@@ -3521,6 +3870,8 @@ export default function App() {
                   </tbody>
                 </table>
               </div>
+                </>
+              )}
             </div>
           )}
 
@@ -3617,7 +3968,7 @@ export default function App() {
               suppliers={visibleSuppliers}
               messages={visibleMessages}
               isStaff={isStaff}
-              canRaiseClaim={has('claims') || isStaff || activeProfile.role === 'supplier'}
+              canRaiseClaim={isImporterAdmin || has('claims')}
               canRecordOutcome={!isStaff && has('claims')}
               canChat={has('chat')}
               viewerTimezone={viewerLocation.timezone}
@@ -3893,8 +4244,11 @@ export default function App() {
           shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
           suppliers={visibleSuppliers}
           allocations={allocations}
+          isStaff={isStaff}
+          lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
           initialPO={freightConsolidatorConfig.initialPO}
           initialLineIds={freightConsolidatorConfig.initialLineIds}
+          prefillFromQuote={freightConsolidatorConfig.prefillFromQuote || null}
           onClose={() => setFreightConsolidatorConfig(null)}
           onSubmitConsolidation={handleConsolidatePOItemsToFreight}
         />

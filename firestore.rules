@@ -135,7 +135,11 @@ service cloud.firestore {
       return profileIsImporterAdmin(p) ||
         (incoming().kind == 'RFQ' && profileStaffHasPerm(p, 'orders', ['admin', 'purchasing'])) ||
         (incoming().kind == 'PO' && profileStaffHasPerm(p, 'approve', ['admin', 'purchasing'])) ||
-        (incoming().kind == 'Shipment' && (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) || profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']))) ||
+        (incoming().kind == 'Shipment' && (
+          profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+          profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+          (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']))
+        )) ||
         (incoming().kind == 'Payment' && profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts'])) ||
         (incoming().kind == 'Claim' && (profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) || (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']))));
     }
@@ -202,7 +206,7 @@ service cloud.firestore {
         // Action: Own Supplier recording final outcome or responding on open Claim (cannot close case)
         (
           existing().kind == 'Claim' &&
-          existing().status != 'Closed' &&
+          !(existing().status in ['Closed', 'Resolved']) &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
           profileSupplierHasPerm(p, 'claims', ['sales', 'logistics']) &&
           !(incoming().status in ['Closed', 'Resolved']) &&
@@ -213,10 +217,9 @@ service cloud.firestore {
             'updated_at', 'updatedAt'
           ])
         ) ||
-        // Action: Staff updating open Claim status (cannot overwrite supplier claim_outcome; requires supplier outcome before closing)
+        // Action: Staff updating Claim status or reopening closed Claim (cannot overwrite supplier claim_outcome; requires supplier outcome before closing)
         (
           existing().kind == 'Claim' &&
-          existing().status != 'Closed' &&
           profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) &&
           (
             !(incoming().status in ['Closed', 'Resolved']) ||
@@ -229,7 +232,7 @@ service cloud.firestore {
     function canCreateAllocationWithProfile(p) {
       return profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
         profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['logistics']));
+        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']));
     }
 
     function canCreateCustomDocWithProfile(p) {
@@ -306,6 +309,54 @@ service cloud.firestore {
       return profileIsImporterAdmin(p) ||
         (profileIsStaff(p) && incoming().actor_id == request.auth.uid) ||
         (profileIsOwnSupplier(p, incoming().supplier_id) && incoming().actor_id == request.auth.uid);
+    }
+
+    function canCreateFreightQuoteWithProfile(p) {
+      return profileIsImporterAdmin(p) || (
+        profileIsOwnSupplier(p, incoming().supplier_id) &&
+        (profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) || profileSupplierHasPerm(p, 'quote', ['sales', 'logistics'])) &&
+        incoming().status == 'Quoted'
+      );
+    }
+
+    function canUpdateFreightQuoteWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        // Importer staff accepting, negotiating, or declining a supplier freight quote
+        (
+          (
+            profileStaffHasPerm(p, 'shipping', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+            profileStaffHasPerm(p, 'approve', ['admin', 'purchasing'])
+          ) &&
+          incoming().status in ['Accepted', 'Negotiating', 'Declined'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'counter_offer_price', 'negotiation_note',
+            'reviewed_by', 'reviewed_at', 'updated_at', 'updatedAt'
+          ])
+        ) ||
+        // Supplier revising a quoted or negotiating freight quote
+        (
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          (profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) || profileSupplierHasPerm(p, 'quote', ['sales', 'logistics'])) &&
+          existing().status in ['Quoted', 'Negotiating'] &&
+          incoming().status == 'Quoted' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'freight_mode', 'container_size', 'carrier_name', 'pol', 'pod',
+            'currency', 'quoted_price', 'sailing_days', 'eta', 'valid_until',
+            'linked_po_id', 'notes', 'status', 'quoted_by', 'quoted_at',
+            'updated_at', 'updatedAt'
+          ])
+        ) ||
+        // Supplier linking a newly booked shipment to an accepted quote
+        (
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) &&
+          existing().status == 'Accepted' &&
+          incoming().status == 'Accepted' &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'booked_shipment_id', 'updated_at', 'updatedAt'
+          ])
+        );
     }
 
     function isStr(val, minLen, maxLen) {
@@ -765,6 +816,48 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidFreightQuote(data, quoteId) {
+      return data.keys().hasAll([
+          'id', 'quote_ref', 'supplier_id', 'freight_mode', 'carrier_name',
+          'pol', 'pod', 'currency', 'quoted_price', 'status',
+          'quoted_by', 'quoted_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'quote_ref', 'supplier_id', 'freight_mode', 'container_size',
+          'carrier_name', 'pol', 'pod', 'currency', 'quoted_price',
+          'sailing_days', 'eta', 'valid_until', 'linked_po_id', 'notes',
+          'status', 'counter_offer_price', 'negotiation_note',
+          'quoted_by', 'quoted_at', 'reviewed_by', 'reviewed_at',
+          'booked_shipment_id', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == quoteId &&
+        isReqStr(data, 'quote_ref', 1, 80) &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        data.freight_mode in ['Container', 'Air Freight'] &&
+        isOptStr(data, 'container_size', 64) &&
+        isReqStr(data, 'carrier_name', 1, 140) &&
+        isReqStr(data, 'pol', 1, 120) &&
+        isReqStr(data, 'pod', 1, 120) &&
+        data.currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'quoted_price', 1, 32) &&
+        (!('sailing_days' in data) || data.sailing_days == null || (data.sailing_days is number && data.sailing_days >= 0 && data.sailing_days <= 365)) &&
+        isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'valid_until', 40) &&
+        isOptStr(data, 'linked_po_id', 128) &&
+        isOptStr(data, 'notes', 1500) &&
+        data.status in ['Quoted', 'Negotiating', 'Accepted', 'Declined'] &&
+        isOptStr(data, 'counter_offer_price', 32) &&
+        isOptStr(data, 'negotiation_note', 1000) &&
+        isReqStr(data, 'quoted_by', 1, 120) &&
+        isReqStr(data, 'quoted_at', 1, 64) &&
+        isOptStr(data, 'reviewed_by', 120) &&
+        isOptStr(data, 'reviewed_at', 64) &&
+        isOptStr(data, 'booked_shipment_id', 128) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // 1. PROFILES (STRICTLY ADMIN-MANAGED - ZERO SELF-ASSIGNED ROLE/SUPPLIER_ID)
     // =========================================================================
@@ -1161,6 +1254,40 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isEmailVerified() && isValidId(activityId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 13. FREIGHT & CONTAINER BOOKING QUOTES (SUPPLIER QUOTE -> IMPORTER REVIEW)
+    // =========================================================================
+
+    match /freight_quotes/{quoteId} {
+      allow get: if isEmailVerified() && isValidId(quoteId) && canReadSupplierScoped(existing().supplier_id);
+      allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
+
+      allow create: if isEmailVerified() &&
+        isValidId(quoteId) &&
+        isValidFreightQuote(incoming(), quoteId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreateFreightQuoteWithProfile(myProfile()))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(quoteId) &&
+        isValidFreightQuote(incoming(), quoteId) &&
+        incoming().id == existing().id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canUpdateFreightQuoteWithProfile(myProfile()))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(quoteId) && isImporterAdmin();
     }
   }
 }

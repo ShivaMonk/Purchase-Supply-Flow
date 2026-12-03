@@ -27,6 +27,7 @@ import type {
   BaseRole,
   CatalogueProduct,
   CustomDocument,
+  FreightQuote,
   MediaAttachment,
   MessageItem,
   PaymentInstallment,
@@ -775,6 +776,61 @@ export async function createActivityInFirestore(entry: ActivityEntry & { supplie
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function createFreightQuoteInFirestore(quote: FreightQuote): Promise<void> {
+  const path = `freight_quotes/${quote.id}`;
+  try {
+    await setDoc(
+      doc(db, 'freight_quotes', quote.id),
+      stripUndefined({
+        id: quote.id,
+        quote_ref: quote.quote_ref.slice(0, 80),
+        supplier_id: quote.supplier_id,
+        freight_mode: quote.freight_mode,
+        container_size: quote.container_size ? quote.container_size.slice(0, 64) : undefined,
+        carrier_name: quote.carrier_name.slice(0, 140),
+        pol: quote.pol.slice(0, 120),
+        pod: quote.pod.slice(0, 120),
+        currency: quote.currency,
+        quoted_price: String(quote.quoted_price).slice(0, 32),
+        sailing_days:
+          quote.sailing_days !== undefined && quote.sailing_days !== null && Number.isFinite(Number(quote.sailing_days))
+            ? Math.max(0, Math.min(365, Math.round(Number(quote.sailing_days))))
+            : null,
+        eta: quote.eta ? quote.eta.slice(0, 40) : undefined,
+        valid_until: quote.valid_until ? quote.valid_until.slice(0, 40) : undefined,
+        linked_po_id: quote.linked_po_id ? quote.linked_po_id.slice(0, 128) : null,
+        notes: quote.notes ? quote.notes.slice(0, 1500) : undefined,
+        status: quote.status,
+        quoted_by: quote.quoted_by.slice(0, 120),
+        quoted_at: quote.quoted_at.slice(0, 64),
+        updated_at: quote.updated_at.slice(0, 64),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updateFreightQuoteInFirestore(
+  quoteId: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  const path = `freight_quotes/${quoteId}`;
+  try {
+    await updateDoc(
+      doc(db, 'freight_quotes', quoteId),
+      stripUndefined({
+        ...patch,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

@@ -1,7 +1,14 @@
 import React, { useMemo, useState } from 'react';
-import { PackageCheck, Plane, Ship, X } from 'lucide-react';
+import { Info, PackageCheck, Plane, Ship, X } from 'lucide-react';
 import { calculateFreightConsolidationSummary, calculateLineMetrics } from '../lib/calculations';
-import type { FreightMode, POLine, SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
+import type {
+  FreightMode,
+  FreightQuote,
+  POLine,
+  SFRecord,
+  ShipmentAllocation,
+  Supplier,
+} from '../lib/types';
 
 export interface FreightConsolidationPayload {
   freight_mode: FreightMode;
@@ -9,6 +16,7 @@ export interface FreightConsolidationPayload {
   target_mode: 'existing' | 'new';
   existing_shipment_id?: string;
   existing_container_id?: string;
+  source_quote_id?: string;
   new_shipment?: {
     reference: string;
     title: string;
@@ -38,8 +46,11 @@ interface ConsolidateFreightModalProps {
   shipments: SFRecord[];
   suppliers: Supplier[];
   allocations: ShipmentAllocation[];
+  isStaff: boolean;
+  lockedSupplierId?: string | null;
   initialPO?: SFRecord | null;
   initialLineIds?: string[];
+  prefillFromQuote?: FreightQuote | null;
   onClose: () => void;
   onSubmitConsolidation: (payload: FreightConsolidationPayload) => void;
 }
@@ -49,15 +60,41 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   shipments,
   suppliers,
   allocations,
+  isStaff,
+  lockedSupplierId = null,
   initialPO = null,
   initialLineIds = [],
+  prefillFromQuote = null,
   onClose,
   onSubmitConsolidation,
 }) => {
-  const defaultSupplierId = initialPO?.supplier_id || purchaseOrders[0]?.supplier_id || suppliers[0]?.id || '';
+  // Importer side ONLY consolidates PO items into existing containers/shipments.
+  // Supplier side creates New Shipment Bookings (and may optionally allocate PO items).
+  const allowCreateNew = !isStaff;
+
+  const defaultSupplierId =
+    lockedSupplierId ||
+    prefillFromQuote?.supplier_id ||
+    initialPO?.supplier_id ||
+    purchaseOrders[0]?.supplier_id ||
+    suppliers[0]?.id ||
+    '';
+
+  const linkedQuotePO = useMemo(
+    () =>
+      prefillFromQuote?.linked_po_id
+        ? purchaseOrders.find((p) => p.id === prefillFromQuote.linked_po_id) || null
+        : null,
+    [prefillFromQuote, purchaseOrders],
+  );
+
+  const effectiveInitialPO = initialPO || linkedQuotePO;
+
   const [supplierId, setSupplierId] = useState(defaultSupplierId);
-  const [onlyInitialPO, setOnlyInitialPO] = useState(Boolean(initialPO));
-  const [freightMode, setFreightMode] = useState<FreightMode>('Container');
+  const [onlyInitialPO, setOnlyInitialPO] = useState(Boolean(effectiveInitialPO));
+  const [freightMode, setFreightMode] = useState<FreightMode>(
+    prefillFromQuote?.freight_mode || 'Container',
+  );
   const [errorMsg, setErrorMsg] = useState('');
 
   const allocatedByLine = useMemo(() => {
@@ -72,17 +109,19 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
     const out: Array<{ po: SFRecord; line: POLine; remaining: number }> = [];
     for (const po of purchaseOrders) {
       if (po.kind !== 'PO' || po.supplier_id !== supplierId) continue;
-      if (onlyInitialPO && initialPO && po.id !== initialPO.id) continue;
+      if (onlyInitialPO && effectiveInitialPO && po.id !== effectiveInitialPO.id) continue;
       for (const line of po.po_lines || []) {
         const rem = Math.max(0, Number(line.quantity) - (allocatedByLine.get(line.id) || 0));
         if (rem > 0) out.push({ po, line, remaining: rem });
       }
     }
     return out;
-  }, [purchaseOrders, supplierId, onlyInitialPO, initialPO, allocatedByLine]);
+  }, [purchaseOrders, supplierId, onlyInitialPO, effectiveInitialPO, allocatedByLine]);
 
   const [pickedIds, setPickedIds] = useState<Set<string>>(() => {
     if (initialLineIds.length > 0) return new Set(initialLineIds);
+    // For supplier creating a new shipment booking, start empty so booking container upfront is effortless
+    if (!isStaff && !initialPO) return new Set();
     return new Set(candidateRows.slice(0, 20).map((c) => c.line.id));
   });
 
@@ -106,31 +145,63 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
     [shipments, supplierId, freightMode],
   );
 
-  const [targetMode, setTargetMode] = useState<'existing' | 'new'>(() =>
-    matchingShipments.length > 0 ? 'existing' : 'new',
-  );
+  const [targetMode, setTargetMode] = useState<'existing' | 'new'>(() => {
+    if (!allowCreateNew) return 'existing';
+    if (prefillFromQuote) return 'new';
+    return 'new';
+  });
   const [existingShipmentId, setExistingShipmentId] = useState<string>(matchingShipments[0]?.id || '');
   const [existingContainerId, setExistingContainerId] = useState<string>(
     matchingShipments[0]?.containers?.[0]?.id || '',
   );
 
-  // New shipment fields
+  // New shipment booking fields (Supplier side)
+  const initialMode = prefillFromQuote?.freight_mode || 'Container';
   const [newRef, setNewRef] = useState(
-    `SHP-2026-${Math.floor(100 + Math.random() * 890)}${freightMode === 'Air Freight' ? '-AIR' : ''}`,
+    `SHP-2026-${Math.floor(100 + Math.random() * 890)}${initialMode === 'Air Freight' ? '-AIR' : ''}`,
   );
   const [newTitle, setNewTitle] = useState(
-    initialPO ? `Consolidated Freight — ${initialPO.reference}` : 'Consolidated PO Freight Dispatch',
+    prefillFromQuote
+      ? `${prefillFromQuote.freight_mode === 'Air Freight' ? 'Air Freight Booking' : `${prefillFromQuote.container_size || 'Container'} Booking`} — ${prefillFromQuote.quote_ref}`
+      : effectiveInitialPO
+      ? `Shipment Booking — ${effectiveInitialPO.reference}`
+      : 'New Container / Freight Booking',
   );
   const [newEta, setNewEta] = useState(
-    new Date(Date.now() + (freightMode === 'Air Freight' ? 7 : 28) * 86400000).toISOString().slice(0, 10),
+    prefillFromQuote?.eta ||
+      new Date(
+        Date.now() +
+          ((prefillFromQuote?.sailing_days && prefillFromQuote.sailing_days > 0
+            ? prefillFromQuote.sailing_days
+            : initialMode === 'Air Freight'
+            ? 7
+            : 28) *
+            86400000),
+      )
+        .toISOString()
+        .slice(0, 10),
   );
-  const [newPol, setNewPol] = useState(initialPO?.pol || 'Yantian, CN');
-  const [newPod, setNewPod] = useState(initialPO?.pod || 'Auckland, NZ');
-  const [newVessel, setNewVessel] = useState('Maersk Sealand V.415S');
-  const [newContainerNo, setNewContainerNo] = useState(`MSKU${Math.floor(1000000 + Math.random() * 8999999)}`);
-  const [newContainerSize, setNewContainerSize] = useState('40HC (High Cube)');
-  const [newCarrierName, setNewCarrierName] = useState('Air New Zealand Cargo');
-  const [newTrackingNo, setNewTrackingNo] = useState(`AWB-086-${Math.floor(10000000 + Math.random() * 89999999)}`);
+  const [newPol, setNewPol] = useState(prefillFromQuote?.pol || effectiveInitialPO?.pol || 'Yantian, CN');
+  const [newPod, setNewPod] = useState(prefillFromQuote?.pod || effectiveInitialPO?.pod || 'Auckland, NZ');
+  const [newVessel, setNewVessel] = useState(
+    prefillFromQuote?.freight_mode === 'Container' && prefillFromQuote.carrier_name
+      ? prefillFromQuote.carrier_name
+      : 'Maersk Sealand V.415S',
+  );
+  const [newContainerNo, setNewContainerNo] = useState(
+    `MSKU${Math.floor(1000000 + Math.random() * 8999999)}`,
+  );
+  const [newContainerSize, setNewContainerSize] = useState(
+    prefillFromQuote?.container_size || '40HC (High Cube)',
+  );
+  const [newCarrierName, setNewCarrierName] = useState(
+    prefillFromQuote?.freight_mode === 'Air Freight' && prefillFromQuote.carrier_name
+      ? prefillFromQuote.carrier_name
+      : 'Air New Zealand Cargo',
+  );
+  const [newTrackingNo, setNewTrackingNo] = useState(
+    `AWB-086-${Math.floor(10000000 + Math.random() * 89999999)}`,
+  );
   const [newFlightNo, setNewFlightNo] = useState('NZ1088');
 
   const handleModeSwitch = (mode: FreightMode) => {
@@ -143,14 +214,21 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
         (s.freight_mode || 'Container') === mode &&
         (mode === 'Air Freight' || (s.containers || []).length > 0),
     );
-    if (nextShips.length > 0) {
+    if (!allowCreateNew) {
       setTargetMode('existing');
-      setExistingShipmentId(nextShips[0].id);
-      setExistingContainerId(nextShips[0].containers?.[0]?.id || '');
+      setExistingShipmentId(nextShips[0]?.id || '');
+      setExistingContainerId(nextShips[0]?.containers?.[0]?.id || '');
     } else {
-      setTargetMode('new');
-      setExistingShipmentId('');
-      setExistingContainerId('');
+      if (targetMode === 'existing') {
+        if (nextShips.length > 0) {
+          setExistingShipmentId(nextShips[0].id);
+          setExistingContainerId(nextShips[0].containers?.[0]?.id || '');
+        } else {
+          setTargetMode('new');
+          setExistingShipmentId('');
+          setExistingContainerId('');
+        }
+      }
     }
     setNewRef((prev) =>
       mode === 'Air Freight'
@@ -162,6 +240,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   };
 
   const handleSupplierChange = (nextSupId: string) => {
+    if (lockedSupplierId) return;
     setSupplierId(nextSupId);
     setOnlyInitialPO(false);
     const nextRows: string[] = [];
@@ -185,8 +264,11 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
         (s.freight_mode || 'Container') === freightMode &&
         (freightMode === 'Air Freight' || (s.containers || []).length > 0),
     );
-    if (nextShips.length > 0) {
+    if (!allowCreateNew) {
       setTargetMode('existing');
+      setExistingShipmentId(nextShips[0]?.id || '');
+      setExistingContainerId(nextShips[0]?.containers?.[0]?.id || '');
+    } else if (nextShips.length > 0) {
       setExistingShipmentId(nextShips[0].id);
       setExistingContainerId(nextShips[0].containers?.[0]?.id || '');
     } else {
@@ -222,11 +304,17 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   const selectedExistingShipment = matchingShipments.find((s) => s.id === existingShipmentId);
   const existingContainers = selectedExistingShipment?.containers || [];
 
+  const effectiveTargetMode: 'existing' | 'new' = allowCreateNew ? targetMode : 'existing';
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg('');
-    if (selectedEntries.length === 0) {
-      setErrorMsg('Select at least one PO line item to move to Container or Air Freight.');
+
+    // Importer consolidating into existing container MUST pick at least 1 PO item.
+    // Supplier adding to an existing shipment MUST pick at least 1 PO item.
+    // Supplier creating a NEW shipment booking can create the container/air booking with 0 or more items.
+    if (effectiveTargetMode === 'existing' && selectedEntries.length === 0) {
+      setErrorMsg('Select at least one PO line item to consolidate into the container or shipment.');
       return;
     }
 
@@ -262,9 +350,13 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
       });
     }
 
-    if (targetMode === 'existing') {
+    if (effectiveTargetMode === 'existing') {
       if (!existingShipmentId) {
-        setErrorMsg('Select an existing shipment or switch to Create New Shipment.');
+        setErrorMsg(
+          allowCreateNew
+            ? 'Select an existing shipment or switch to New Shipment Booking.'
+            : 'No existing booked shipment is available for this supplier yet. Ask the supplier to create the New Shipment Booking first.',
+        );
         return;
       }
       if (freightMode === 'Container' && !existingContainerId) {
@@ -287,7 +379,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
       return;
     }
     if (freightMode === 'Container' && !newContainerNo.trim()) {
-      setErrorMsg('Enter a Container Number for Sea Container consolidation.');
+      setErrorMsg('Enter a Container Number for Sea Container booking.');
       return;
     }
     if (freightMode === 'Air Freight' && (!newCarrierName.trim() || !newTrackingNo.trim())) {
@@ -299,6 +391,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
       freight_mode: freightMode,
       supplier_id: supplierId,
       target_mode: 'new',
+      source_quote_id: prefillFromQuote?.id,
       new_shipment: {
         reference: newRef.trim().toUpperCase(),
         title: newTitle.trim(),
@@ -322,20 +415,42 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
           <div>
             <h2 className="text-xl font-bold text-[#0F172A]">
-              Consolidate PO Items to Container or Air Freight
+              {isStaff
+                ? 'Consolidate PO Items into Booked Container / Shipment'
+                : prefillFromQuote
+                ? `New Shipment Booking from Accepted Quote (${prefillFromQuote.quote_ref})`
+                : 'New Shipment Booking & Freight Allocation'}
             </h2>
             <p className="text-xs text-[#475569] mt-0.5">
-              Select items from one or multiple Purchase Orders and move them into a Sea Container or Air Freight shipment with automatic Units, Cartons, Weight, and CBM calculations.
+              {isStaff
+                ? 'Select PO line items and consolidate them into an existing Sea Container or Air Freight booking created by the supplier.'
+                : 'Book a new Sea Container or Air Freight shipment. You can attach PO items now or create the booking first for the importer to consolidate PO items into it.'}
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]"
+            className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
+
+        {prefillFromQuote && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-2.5 text-xs text-emerald-900">
+            <span>
+              Pre-filled from Accepted Freight Quote{' '}
+              <strong className="font-mono-tabular">{prefillFromQuote.quote_ref}</strong>:{' '}
+              {prefillFromQuote.freight_mode === 'Container'
+                ? `${prefillFromQuote.container_size || 'Container'} · `
+                : 'Air Freight · '}
+              <strong className="font-mono-tabular">
+                {prefillFromQuote.currency} {Number(prefillFromQuote.quoted_price).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+              </strong>{' '}
+              ({prefillFromQuote.pol} → {prefillFromQuote.pod})
+            </span>
+          </div>
+        )}
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Freight Mode & Supplier Row */}
@@ -346,7 +461,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('Container')}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     freightMode === 'Container'
                       ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
                       : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
@@ -357,7 +472,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                 <button
                   type="button"
                   onClick={() => handleModeSwitch('Air Freight')}
-                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     freightMode === 'Air Freight'
                       ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
                       : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
@@ -371,9 +486,10 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             <label className="block text-xs font-medium text-[#334155]">
               Supplier
               <select
+                disabled={Boolean(lockedSupplierId)}
                 value={supplierId}
                 onChange={(e) => handleSupplierChange(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs disabled:bg-[#F8FAFC]"
               >
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -383,239 +499,127 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
               </select>
             </label>
 
-            {initialPO && (
+            {effectiveInitialPO && (
               <label className="flex items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-medium text-[#334155]">
                 <input
                   type="checkbox"
                   checked={onlyInitialPO}
                   onChange={(e) => setOnlyInitialPO(e.target.checked)}
                 />
-                <span>Only show {initialPO.reference} (uncheck to consolidate across POs)</span>
+                <span>Only show {effectiveInitialPO.reference} (uncheck to consolidate across POs)</span>
               </label>
             )}
           </div>
 
-          {/* Automatic Cargo Totals Strip */}
-          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#BFDBFE] bg-blue-50/50 p-3.5 text-xs">
-            <div>
-              <div className="text-[#475569]">Selected Lines</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
-                {calcSummary.lineCount}
-              </div>
-            </div>
-            <div>
-              <div className="text-[#475569]">Total Units</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
-                {calcSummary.totalUnits.toLocaleString()}
-              </div>
-            </div>
-            <div>
-              <div className="text-[#475569]">Total Cartons</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
-                {calcSummary.totalCartons.toLocaleString()} ctns
-              </div>
-            </div>
-            <div>
-              <div className="text-[#475569]">Gross / Net Weight</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
-                {calcSummary.grossKgText} / {calcSummary.netKgText} kg
-              </div>
-            </div>
-            <div>
-              <div className="text-[#475569]">Total CBM</div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
-                {calcSummary.cbmText} CBM
-              </div>
-            </div>
-            <div>
-              <div className="text-[#475569]">
-                {freightMode === 'Air Freight' ? 'Air Chargeable Wt' : 'Mode Target'}
-              </div>
-              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1D5CF0]">
-                {freightMode === 'Air Freight' ? `${calcSummary.chargeableKgText} kg` : 'Sea Container'}
-              </div>
-            </div>
-          </div>
-
-          {/* PO Line Items Selection Table */}
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-[#0F172A]">
-                Select PO Items &amp; Quantities to Move ({candidateRows.length} available line(s))
-              </span>
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPickedIds(new Set(candidateRows.map((c) => c.line.id)))}
-                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC]"
-                >
-                  Select All
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPickedIds(new Set())}
-                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC]"
-                >
-                  Clear
-                </button>
-              </div>
-            </div>
-
-            <div className="max-h-60 overflow-y-auto rounded-xl border border-[#E2E8F0]">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead className="sticky top-0 bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
-                  <tr>
-                    <th className="px-3 py-2 w-8">Pick</th>
-                    <th className="px-3 py-2">PO Ref</th>
-                    <th className="px-3 py-2">SKU</th>
-                    <th className="px-3 py-2">Product</th>
-                    <th className="px-3 py-2 text-right">Remaining</th>
-                    <th className="px-3 py-2 text-right">Move Qty</th>
-                    <th className="px-3 py-2 text-right">Auto Ctns</th>
-                    <th className="px-3 py-2 text-right">Auto Weight (kg)</th>
-                    <th className="px-3 py-2 text-right">Auto CBM</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#F1F5F9]">
-                  {candidateRows.map(({ po, line, remaining }) => {
-                    const checked = pickedIds.has(line.id);
-                    const qVal = qtyMap[line.id] ?? String(remaining);
-                    const m = calculateLineMetrics({
-                      quantity: qVal,
-                      unit_price: line.unit_price,
-                      units_per_carton: line.units_per_carton || 1,
-                      carton_cbm: line.carton_cbm || '0',
-                      carton_gross_kg: line.carton_gross_kg || '0',
-                      carton_net_kg: line.carton_net_kg || '0',
-                    });
-                    return (
-                      <tr key={line.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-3 py-2">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) => {
-                              const next = new Set(pickedIds);
-                              if (e.target.checked) next.add(line.id);
-                              else next.delete(line.id);
-                              setPickedIds(next);
-                            }}
-                          />
-                        </td>
-                        <td className="px-3 py-2 font-mono-tabular font-semibold whitespace-nowrap">{po.reference}</td>
-                        <td className="px-3 py-2 font-mono-tabular">{line.internal_sku}</td>
-                        <td className="px-3 py-2">{line.name}</td>
-                        <td className="px-3 py-2 text-right font-mono-tabular text-[#475569]">
-                          {remaining} {line.unit}
-                        </td>
-                        <td className="px-3 py-2 text-right">
-                          <input
-                            type="number"
-                            min="0.0001"
-                            max={remaining}
-                            step="any"
-                            value={qVal}
-                            onChange={(e) => setQtyMap((prev) => ({ ...prev, [line.id]: e.target.value }))}
-                            className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
-                          />
-                        </td>
-                        <td className="px-3 py-2 text-right font-mono-tabular">{m.cartons}</td>
-                        <td className="px-3 py-2 text-right font-mono-tabular">{m.grossKgText}</td>
-                        <td className="px-3 py-2 text-right font-mono-tabular">{m.cbmText}</td>
-                      </tr>
-                    );
-                  })}
-                  {candidateRows.length === 0 && (
-                    <tr>
-                      <td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">
-                        All PO lines for this supplier are already fully allocated to shipments.
-                      </td>
-                    </tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Target Shipment Selection */}
+          {/* Target Shipment Booking / Selection Section (put first for Supplier booking, or below items for Importer) */}
           <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-semibold text-[#0F172A]">
-                {freightMode === 'Container' ? 'Destination Sea Container Shipment' : 'Destination Air Freight Shipment & Tracking'}
+                {effectiveTargetMode === 'new'
+                  ? freightMode === 'Container'
+                    ? 'New Sea Container Booking Details'
+                    : 'New Air Freight Booking & Tracking Details'
+                  : freightMode === 'Container'
+                  ? 'Destination Booked Sea Container'
+                  : 'Destination Booked Air Freight Shipment'}
               </h3>
-              <div className="flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-medium">
-                <button
-                  type="button"
-                  disabled={matchingShipments.length === 0}
-                  onClick={() => setTargetMode('existing')}
-                  className={`rounded-md px-3 py-1 disabled:opacity-40 ${
-                    targetMode === 'existing' ? 'bg-slate-900 text-white' : 'text-[#475569]'
-                  }`}
-                >
-                  Add to Existing ({matchingShipments.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setTargetMode('new')}
-                  className={`rounded-md px-3 py-1 ${
-                    targetMode === 'new' ? 'bg-slate-900 text-white' : 'text-[#475569]'
-                  }`}
-                >
-                  + Create New Shipment
-                </button>
-              </div>
+
+              {allowCreateNew ? (
+                <div className="flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-medium">
+                  <button
+                    type="button"
+                    onClick={() => setTargetMode('new')}
+                    className={`rounded-md px-3 py-1 cursor-pointer ${
+                      effectiveTargetMode === 'new' ? 'bg-[#1D5CF0] text-white' : 'text-[#475569]'
+                    }`}
+                  >
+                    + New Shipment Booking
+                  </button>
+                  <button
+                    type="button"
+                    disabled={matchingShipments.length === 0}
+                    onClick={() => {
+                      setTargetMode('existing');
+                      if (!existingShipmentId && matchingShipments[0]) {
+                        setExistingShipmentId(matchingShipments[0].id);
+                        setExistingContainerId(matchingShipments[0].containers?.[0]?.id || '');
+                      }
+                    }}
+                    className={`rounded-md px-3 py-1 disabled:opacity-40 cursor-pointer ${
+                      effectiveTargetMode === 'existing' ? 'bg-slate-900 text-white' : 'text-[#475569]'
+                    }`}
+                  >
+                    Add to Existing ({matchingShipments.length})
+                  </button>
+                </div>
+              ) : (
+                <span className="text-[11px] font-medium text-[#475569]">
+                  Consolidating into supplier-booked shipment ({matchingShipments.length} available)
+                </span>
+              )}
             </div>
 
-            {targetMode === 'existing' ? (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
-                <label className="block font-medium text-[#334155]">
-                  Existing {freightMode} Shipment *
-                  <select
-                    value={existingShipmentId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setExistingShipmentId(nextId);
-                      const ship = matchingShipments.find((s) => s.id === nextId);
-                      setExistingContainerId(ship?.containers?.[0]?.id || '');
-                    }}
-                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
-                  >
-                    {matchingShipments.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        {s.reference} — {s.title}
-                        {s.tracking_number ? ` (Tracking: ${s.tracking_number})` : ''}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-
-                {freightMode === 'Container' ? (
+            {effectiveTargetMode === 'existing' ? (
+              matchingShipments.length === 0 ? (
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50 px-3.5 py-3 text-xs text-amber-900">
+                  <Info className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+                  <div>
+                    <strong>No open {freightMode === 'Container' ? 'Sea Container' : 'Air Freight'} booking found for this supplier.</strong>{' '}
+                    New shipment bookings are created from the Supplier Portal (after you accept a freight booking quote under{' '}
+                    <strong>Shipments → Freight Booking Quotes</strong>).
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   <label className="block font-medium text-[#334155]">
-                    Target Container *
+                    Booked {freightMode} Shipment *
                     <select
-                      value={existingContainerId}
-                      onChange={(e) => setExistingContainerId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
+                      value={existingShipmentId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setExistingShipmentId(nextId);
+                        const ship = matchingShipments.find((s) => s.id === nextId);
+                        setExistingContainerId(ship?.containers?.[0]?.id || '');
+                      }}
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
                     >
-                      {existingContainers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.container_no} ({c.size})
+                      {matchingShipments.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.reference} — {s.title}
+                          {s.tracking_number ? ` (Tracking: ${s.tracking_number})` : ''}
                         </option>
                       ))}
                     </select>
                   </label>
-                ) : (
-                  <div className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
-                    <div className="font-semibold text-[#0F172A]">
-                      Carrier: {selectedExistingShipment?.carrier_name || 'TBD'}
+
+                  {freightMode === 'Container' ? (
+                    <label className="block font-medium text-[#334155]">
+                      Target Container *
+                      <select
+                        value={existingContainerId}
+                        onChange={(e) => setExistingContainerId(e.target.value)}
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
+                      >
+                        {existingContainers.map((c) => (
+                          <option key={c.id} value={c.id}>
+                            {c.container_no} ({c.size})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <div className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
+                      <div className="font-semibold text-[#0F172A]">
+                        Carrier: {selectedExistingShipment?.carrier_name || 'TBD'}
+                      </div>
+                      <div className="font-mono-tabular text-[#475569] mt-0.5">
+                        Tracking / AWB: {selectedExistingShipment?.tracking_number || 'TBD'}
+                        {selectedExistingShipment?.flight_number ? ` · Flight ${selectedExistingShipment.flight_number}` : ''}
+                      </div>
                     </div>
-                    <div className="font-mono-tabular text-[#475569] mt-0.5">
-                      Tracking / AWB: {selectedExistingShipment?.tracking_number || 'TBD'}
-                      {selectedExistingShipment?.flight_number ? ` · Flight ${selectedExistingShipment.flight_number}` : ''}
-                    </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                </div>
+              )
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
                 <label className="block font-medium text-[#334155]">
@@ -659,6 +663,8 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                         <option>40HC (High Cube)</option>
                         <option>40GP (Standard)</option>
                         <option>20GP (Standard)</option>
+                        <option>45HC (High Cube)</option>
+                        <option>LCL (Consolidated)</option>
                       </select>
                     </label>
                     <label className="block font-medium text-[#334155]">
@@ -734,23 +740,175 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             )}
           </div>
 
+          {/* Automatic Cargo Totals Strip */}
+          <div className="grid grid-cols-2 md:grid-cols-6 gap-3 rounded-xl border border-[#BFDBFE] bg-blue-50/50 p-3.5 text-xs">
+            <div>
+              <div className="text-[#475569]">Selected Lines</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
+                {calcSummary.lineCount}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569]">Total Units</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
+                {calcSummary.totalUnits.toLocaleString()}
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569]">Total Cartons</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
+                {calcSummary.totalCartons.toLocaleString()} ctns
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569]">Gross / Net Weight</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
+                {calcSummary.grossKgText} / {calcSummary.netKgText} kg
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569]">Total CBM</div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#0F172A]">
+                {calcSummary.cbmText} CBM
+              </div>
+            </div>
+            <div>
+              <div className="text-[#475569]">
+                {freightMode === 'Air Freight' ? 'Air Chargeable Wt' : 'Mode Target'}
+              </div>
+              <div className="mt-0.5 text-base font-bold font-mono-tabular text-[#1D5CF0]">
+                {freightMode === 'Air Freight' ? `${calcSummary.chargeableKgText} kg` : 'Sea Container'}
+              </div>
+            </div>
+          </div>
+
+          {/* PO Line Items Selection Table */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-[#0F172A]">
+                {effectiveTargetMode === 'new'
+                  ? `Optional: Attach PO Items to This Booking (${candidateRows.length} available — or leave blank for Importer consolidation)`
+                  : `Select PO Items & Quantities to Consolidate (${candidateRows.length} available line(s))`}
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPickedIds(new Set(candidateRows.map((c) => c.line.id)))}
+                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  Select All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPickedIds(new Set())}
+                  className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs hover:bg-[#F8FAFC] cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
+
+            <div className="max-h-56 overflow-y-auto rounded-xl border border-[#E2E8F0]">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="sticky top-0 bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+                  <tr>
+                    <th className="px-3 py-2 w-8">Pick</th>
+                    <th className="px-3 py-2">PO Ref</th>
+                    <th className="px-3 py-2">SKU</th>
+                    <th className="px-3 py-2">Product</th>
+                    <th className="px-3 py-2 text-right">Remaining</th>
+                    <th className="px-3 py-2 text-right">Move Qty</th>
+                    <th className="px-3 py-2 text-right">Auto Ctns</th>
+                    <th className="px-3 py-2 text-right">Auto Weight (kg)</th>
+                    <th className="px-3 py-2 text-right">Auto CBM</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {candidateRows.map(({ po, line, remaining }) => {
+                    const checked = pickedIds.has(line.id);
+                    const qVal = qtyMap[line.id] ?? String(remaining);
+                    const m = calculateLineMetrics({
+                      quantity: qVal,
+                      unit_price: line.unit_price,
+                      units_per_carton: line.units_per_carton || 1,
+                      carton_cbm: line.carton_cbm || '0',
+                      carton_gross_kg: line.carton_gross_kg || '0',
+                      carton_net_kg: line.carton_net_kg || '0',
+                    });
+                    return (
+                      <tr key={line.id} className="hover:bg-[#F8FAFC]">
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = new Set(pickedIds);
+                              if (e.target.checked) next.add(line.id);
+                              else next.delete(line.id);
+                              setPickedIds(next);
+                            }}
+                          />
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular font-semibold whitespace-nowrap">{po.reference}</td>
+                        <td className="px-3 py-2 font-mono-tabular">{line.internal_sku}</td>
+                        <td className="px-3 py-2">{line.name}</td>
+                        <td className="px-3 py-2 text-right font-mono-tabular text-[#475569]">
+                          {remaining} {line.unit}
+                        </td>
+                        <td className="px-3 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0.0001"
+                            max={remaining}
+                            step="any"
+                            value={qVal}
+                            onChange={(e) => setQtyMap((prev) => ({ ...prev, [line.id]: e.target.value }))}
+                            className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-tabular">{m.cartons}</td>
+                        <td className="px-3 py-2 text-right font-mono-tabular">{m.grossKgText}</td>
+                        <td className="px-3 py-2 text-right font-mono-tabular">{m.cbmText}</td>
+                      </tr>
+                    );
+                  })}
+                  {candidateRows.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="px-4 py-6 text-center text-[#64748B]">
+                        All PO lines for this supplier are already fully allocated to shipments.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
           {errorMsg && <p className="text-xs font-medium text-red-600">{errorMsg}</p>}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={selectedEntries.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45"
+              disabled={
+                effectiveTargetMode === 'existing'
+                  ? selectedEntries.length === 0 || !existingShipmentId
+                  : false
+              }
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
             >
               <PackageCheck className="h-4 w-4" />
-              Consolidate {selectedEntries.length} Item(s) to {freightMode}
+              {effectiveTargetMode === 'new'
+                ? selectedEntries.length > 0
+                  ? `Create ${freightMode} Booking + ${selectedEntries.length} Item(s)`
+                  : `Create New ${freightMode} Booking`
+                : `Consolidate ${selectedEntries.length} Item(s) to ${freightMode}`}
             </button>
           </div>
         </form>

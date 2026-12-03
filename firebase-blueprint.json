@@ -291,6 +291,40 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "happened_at", "actor_id", "actor_name", "actor_role", "supplier_id", "entity_type", "entity_id", "entity_ref", "action", "summary", "createdAt"]
+    },
+    "FreightQuote": {
+      "title": "FreightQuote",
+      "description": "Supplier-submitted sea container or air freight booking quote with pricing, container size, sailing days, ETA, and importer accept/negotiate workflow.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "quote_ref": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "supplier_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "freight_mode": { "type": "string", "enum": ["Container", "Air Freight"] },
+        "container_size": { "type": "string", "maxLength": 64 },
+        "carrier_name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "pol": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "pod": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "currency": { "type": "string", "enum": ["USD", "NZD", "CNY"] },
+        "quoted_price": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "sailing_days": { "type": "number" },
+        "eta": { "type": "string", "maxLength": 40 },
+        "valid_until": { "type": "string", "maxLength": 40 },
+        "linked_po_id": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1500 },
+        "status": { "type": "string", "enum": ["Quoted", "Negotiating", "Accepted", "Declined"] },
+        "counter_offer_price": { "type": "string", "maxLength": 32 },
+        "negotiation_note": { "type": "string", "maxLength": 1000 },
+        "quoted_by": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "quoted_at": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "reviewed_by": { "type": "string", "maxLength": 120 },
+        "reviewed_at": { "type": "string", "maxLength": 64 },
+        "booked_shipment_id": { "type": "string", "maxLength": 128 },
+        "updated_at": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "quote_ref", "supplier_id", "freight_mode", "carrier_name", "pol", "pod", "currency", "quoted_price", "status", "quoted_by", "quoted_at", "updated_at", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -341,6 +375,10 @@
     "/activity/{activityId}": {
       "schema": { "$ref": "#/entities/ActivityEntry" },
       "description": "Immutable country-stamped activity audit log scoped by supplier_id."
+    },
+    "/freight_quotes/{quoteId}": {
+      "schema": { "$ref": "#/entities/FreightQuote" },
+      "description": "Supplier-submitted container and air freight booking quotes with importer accept/negotiate review, strictly isolated per supplier_id."
     }
   }
 }
