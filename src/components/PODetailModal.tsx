@@ -1,5 +1,20 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Download, ExternalLink, Eye, FileText, FolderOpen, Plane, Plus, Search, Ship, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  Download,
+  ExternalLink,
+  Eye,
+  Factory,
+  FileText,
+  FolderOpen,
+  PackageCheck,
+  Plane,
+  Plus,
+  Search,
+  Ship,
+  Truck,
+  X,
+} from 'lucide-react';
 import {
   calculateFreightConsolidationSummary,
   calculateLineMetrics,
@@ -8,8 +23,27 @@ import {
   summarizePOLines,
 } from '../lib/calculations';
 import { exportCommercialInvoicePDF, exportPackingListPDF, exportPOLinesCSV } from '../lib/exports';
+import {
+  PO_LINE_STATUSES,
+  derivePOLineStatus,
+  getPOLineQuantityBreakdown,
+  parseNonNegativeQty,
+  parsePositiveQty,
+} from '../lib/procurementWorkflow';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
-import type { ActivityEntry, CatalogueProduct, CustomDocument, InvoiceMeta, MessageItem, POLine, SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
+import type {
+  ActivityEntry,
+  CatalogueProduct,
+  CustomDocument,
+  InvoiceMeta,
+  MessageItem,
+  POLine,
+  POLineStatus,
+  SFRecord,
+  ShipmentAllocation,
+  Supplier,
+} from '../lib/types';
+import { AuthorizedImage } from './AuthorizedMedia';
 
 interface PODetailModalProps {
   po: SFRecord;
@@ -30,6 +64,14 @@ interface PODetailModalProps {
   onClose: () => void;
   onUpdateLines: (poId: string, lines: POLine[], summaryText: string) => void;
   onConfirmLines: (poId: string, lineIds: string[], party: 'supplier' | 'importer', confirmed: boolean) => void;
+  onUpdateProduction?: (
+    poId: string,
+    lines: POLine[],
+    summaryText: string,
+    notifyCounterparty: boolean,
+    quantityChange?: string,
+  ) => void;
+  onMoveReadyToShipments?: (po: SFRecord, readyLineIds: string[]) => void;
   onOpenConsolidateFreight?: (po: SFRecord, preselectedLineIds: string[]) => void;
   onOpenCustomDoc?: (docId: string, recordId: string) => void;
   onViewAllCustomDocs?: (recordId: string) => void;
@@ -55,6 +97,8 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   onClose,
   onUpdateLines,
   onConfirmLines,
+  onUpdateProduction,
+  onMoveReadyToShipments,
   onOpenConsolidateFreight,
   onOpenCustomDoc,
   onViewAllCustomDocs,
@@ -64,10 +108,14 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   const PAGE_SIZE = 50;
   const lines = po.po_lines || [];
   const [filter, setFilter] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | POLineStatus>('ALL');
   const [page, setPage] = useState(0);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [msgText, setMsgText] = useState('');
   const [skuAdd, setSkuAdd] = useState('');
+  const [bulkEstDate, setBulkEstDate] = useState('');
+  const [bulkProgress, setBulkProgress] = useState('50');
+  const [prodNotice, setProdNotice] = useState('');
   const [invoiceMeta, setInvoiceMeta] = useState<InvoiceMeta>({
     invoice_no: `CI-${po.reference}`,
     invoice_date: new Date().toISOString().slice(0, 10),
@@ -78,17 +126,29 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
     consignee: 'Global Waves Limited, Auckland, New Zealand',
   });
 
+  const lineBreakdownById = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof getPOLineQuantityBreakdown>>();
+    for (const l of lines) {
+      map.set(l.id, getPOLineQuantityBreakdown(l, allocations));
+    }
+    return map;
+  }, [lines, allocations]);
+
   const filtered = useMemo(() => {
     const q = filter.toLowerCase().trim();
-    if (!q) return lines;
-    return lines.filter((l) =>
-      [l.internal_sku, l.supplier_sku, l.name, l.source_rfq_ref, l.remarks].some((v) =>
+    return lines.filter((l) => {
+      if (statusFilter !== 'ALL') {
+        const effStatus = derivePOLineStatus(l, allocations);
+        if (effStatus !== statusFilter) return false;
+      }
+      if (!q) return true;
+      return [l.internal_sku, l.supplier_sku, l.name, l.source_rfq_ref, l.remarks, l.supplier_notes].some((v) =>
         String(v || '')
           .toLowerCase()
           .includes(q),
-      ),
-    );
-  }, [lines, filter]);
+      );
+    });
+  }, [lines, filter, statusFilter, allocations]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, pageCount - 1);
@@ -106,6 +166,26 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
     }
     return map;
   }, [allocations]);
+
+  const pipelineTotals = useMemo(() => {
+    let totalReady = 0;
+    let totalAllocated = 0;
+    let totalRemainingReady = 0;
+    let totalInProduction = 0;
+    let totalReceived = 0;
+    let readyLineCount = 0;
+    for (const l of lines) {
+      const b = lineBreakdownById.get(l.id);
+      if (!b) continue;
+      totalReady += b.readyQty;
+      totalAllocated += b.allocatedQty;
+      totalRemainingReady += b.remainingReadyQty;
+      totalInProduction += b.remainingInProductionQty;
+      totalReceived += b.receivedQty;
+      if (b.remainingReadyQty > 0) readyLineCount += 1;
+    }
+    return { totalReady, totalAllocated, totalRemainingReady, totalInProduction, totalReceived, readyLineCount };
+  }, [lines, lineBreakdownById]);
 
   const selectedFreightSummary = useMemo(
     () =>
@@ -135,9 +215,163 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
     setSelectedIds(next);
   };
 
+  const applyProductionUpdate = (
+    updatedLines: POLine[],
+    summaryDesc: string,
+    notifyCounterparty: boolean,
+    quantityChange?: string,
+  ) => {
+    if (onUpdateProduction) {
+      onUpdateProduction(po.id, updatedLines, summaryDesc, notifyCounterparty, quantityChange);
+    } else {
+      onUpdateLines(po.id, updatedLines, summaryDesc);
+    }
+  };
+
   const handleFieldChange = (lineId: string, patch: Partial<POLine>, summaryDesc: string) => {
     const updated = lines.map((l) => (l.id === lineId ? { ...l, ...patch } : l));
     onUpdateLines(po.id, updated, summaryDesc);
+  };
+
+  const handleReadyQtyChange = (line: POLine, rawValue: string) => {
+    const ordered = parsePositiveQty(line.quantity);
+    const allocated = allocatedByLine.get(line.id) || 0;
+    const parsed = parseNonNegativeQty(rawValue);
+    const clamped = Math.max(allocated, Math.min(ordered, parsed));
+    const nextStatus: POLineStatus =
+      clamped >= ordered
+        ? allocated >= ordered
+          ? 'Fully Allocated'
+          : allocated > 0
+          ? 'Partially Allocated'
+          : 'Ready to Ship'
+        : clamped > 0
+        ? allocated > 0
+          ? 'Partially Allocated'
+          : 'Ready to Ship'
+        : line.production_status || 'In Production';
+    const updated = lines.map((l) =>
+      l.id === line.id
+        ? {
+            ...l,
+            ready_qty: String(clamped),
+            production_status: nextStatus,
+            ready_date: clamped > 0 ? l.ready_date || new Date().toISOString().slice(0, 10) : l.ready_date,
+          }
+        : l,
+    );
+    applyProductionUpdate(
+      updated,
+      `Updated ready qty on ${line.internal_sku} to ${clamped}/${ordered} ${line.unit}`,
+      clamped > 0,
+      `${line.internal_sku}: ready ${clamped}/${ordered}`,
+    );
+  };
+
+  const handleBulkProductionAction = (
+    action: 'po_confirmed' | 'in_production' | 'production_completed' | 'ready_to_ship' | 'move_to_shipments',
+  ) => {
+    setProdNotice('');
+    const targetIds = selectedIds.size > 0 ? selectedIds : new Set(lines.map((l) => l.id));
+    if (targetIds.size === 0) return;
+
+    const today = new Date().toISOString().slice(0, 10);
+
+    if (action === 'move_to_shipments') {
+      const eligibleIds: string[] = [];
+      const blockedSkus: string[] = [];
+      const updated = lines.map((l) => {
+        if (!targetIds.has(l.id)) return l;
+        const b = lineBreakdownById.get(l.id);
+        if (!b || b.remainingReadyQty <= 0) {
+          blockedSkus.push(l.internal_sku);
+          return l;
+        }
+        eligibleIds.push(l.id);
+        return {
+          ...l,
+          moved_to_shipments: true,
+          production_status: (b.allocatedQty > 0 ? 'Partially Allocated' : 'Ready to Ship') as POLineStatus,
+          ready_date: l.ready_date || today,
+        };
+      });
+      if (eligibleIds.length === 0) {
+        setProdNotice(
+          'None of the selected lines have Ready to Ship quantity available. Enter Ready Qty or mark lines Ready to Ship first (in-production lines remain on the PO).',
+        );
+        return;
+      }
+      applyProductionUpdate(
+        updated,
+        `Moved ${eligibleIds.length} ready SKU line(s) from ${po.reference} to Shipments (Awaiting Consolidation)`,
+        true,
+        `${eligibleIds.length} line(s) moved to Ready to Ship`,
+      );
+      if (blockedSkus.length > 0) {
+        setProdNotice(
+          `Moved ${eligibleIds.length} ready line(s) to Shipments. ${blockedSkus.length} line(s) still in production remained on ${po.reference}.`,
+        );
+      }
+      if (onMoveReadyToShipments) {
+        onMoveReadyToShipments({ ...po, po_lines: updated }, eligibleIds);
+      }
+      return;
+    }
+
+    const updated = lines.map((l) => {
+      if (!targetIds.has(l.id)) return l;
+      const ordered = parsePositiveQty(l.quantity);
+      const existingReady = parseNonNegativeQty(l.ready_qty);
+      if (action === 'po_confirmed') {
+        return {
+          ...l,
+          supplier_confirmed: !isStaff ? true : l.supplier_confirmed,
+          production_status: 'PO Confirmed' as POLineStatus,
+        };
+      }
+      if (action === 'in_production') {
+        return {
+          ...l,
+          supplier_confirmed: !isStaff ? true : l.supplier_confirmed,
+          production_status: 'In Production' as POLineStatus,
+          production_progress: Math.max(10, Math.min(95, Number(bulkProgress) || 50)),
+          est_completion_date: bulkEstDate || l.est_completion_date,
+        };
+      }
+      if (action === 'production_completed') {
+        return {
+          ...l,
+          production_status: 'Production Completed' as POLineStatus,
+          production_progress: 100,
+          est_completion_date: bulkEstDate || l.est_completion_date || today,
+        };
+      }
+      // ready_to_ship
+      const nextReady = existingReady > 0 ? Math.min(ordered, existingReady) : ordered;
+      return {
+        ...l,
+        supplier_confirmed: !isStaff ? true : l.supplier_confirmed,
+        production_status: 'Ready to Ship' as POLineStatus,
+        production_progress: 100,
+        ready_qty: String(nextReady),
+        ready_date: today,
+        moved_to_shipments: true,
+      };
+    });
+
+    const labelMap = {
+      po_confirmed: 'PO Confirmed',
+      in_production: 'In Production',
+      production_completed: 'Production Completed',
+      ready_to_ship: 'Ready to Ship',
+    };
+    applyProductionUpdate(
+      updated,
+      `Marked ${targetIds.size} SKU line(s) on ${po.reference} as ${labelMap[action]}`,
+      true,
+      `${targetIds.size} line(s) -> ${labelMap[action]}`,
+    );
+    setProdNotice(`Updated ${targetIds.size} SKU line(s) to "${labelMap[action]}".`);
   };
 
   const handleAddCatalogueLine = () => {
@@ -163,13 +397,38 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
       carton_net_kg: match.carton_net_kg,
       supplier_confirmed: false,
       importer_confirmed: false,
+      production_status: 'Awaiting Production',
+      ready_qty: '0',
       remarks: '',
     };
     onUpdateLines(po.id, [...lines, newLine], `Added SKU ${match.internal_sku} to ${po.reference}`);
     setSkuAdd('');
   };
 
-  const supplierLocked = !isStaff; // Supplier CANNOT edit PO unit prices or quantities
+  const supplierLocked = !isStaff; // Supplier CANNOT edit PO unit prices or ordered quantities
+  const canEditProduction = !isStaff || canWriteOrders;
+
+  const prodBadgeClass = (st: POLineStatus) => {
+    switch (st) {
+      case 'Ready to Ship':
+        return 'bg-emerald-50 text-emerald-800 border-emerald-200';
+      case 'Fully Allocated':
+      case 'Fully Shipped':
+      case 'Delivered':
+      case 'Completed':
+        return 'bg-blue-50 text-[#1D5CF0] border-[#BFDBFE]';
+      case 'Partially Allocated':
+      case 'Partially Shipped':
+      case 'Production Completed':
+        return 'bg-indigo-50 text-indigo-800 border-indigo-200';
+      case 'In Production':
+        return 'bg-amber-50 text-amber-800 border-amber-200';
+      case 'Cancelled':
+        return 'bg-red-50 text-red-700 border-red-200';
+      default:
+        return 'bg-slate-100 text-[#334155] border-[#CBD5E1]';
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
@@ -243,24 +502,31 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
             </button>
-            {isStaff && canConsolidateFreight && onOpenConsolidateFreight && (
+            {canConsolidateFreight && onOpenConsolidateFreight && (
               <button
                 type="button"
+                disabled={pipelineTotals.totalRemainingReady <= 0}
+                title={
+                  pipelineTotals.totalRemainingReady <= 0
+                    ? 'Mark SKU lines Ready to Ship before consolidating into a container'
+                    : 'Consolidate ready-to-ship SKU quantities into a new or draft container'
+                }
                 onClick={() => {
                   const preselect =
                     selectedLines.length > 0
-                      ? selectedLines.map((l) => l.id)
+                      ? selectedLines
+                          .filter((l) => (lineBreakdownById.get(l.id)?.remainingReadyQty || 0) > 0)
+                          .map((l) => l.id)
                       : lines
-                          .filter((l) => Math.max(0, Number(l.quantity) - (allocatedByLine.get(l.id) || 0)) > 0)
+                          .filter((l) => (lineBreakdownById.get(l.id)?.remainingReadyQty || 0) > 0)
                           .map((l) => l.id);
                   onOpenConsolidateFreight(po, preselect);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap cursor-pointer"
               >
                 <Ship className="h-3.5 w-3.5" />
                 <Plane className="h-3.5 w-3.5" />
-                Consolidate to Container / Air Freight
-                {selectedLines.length > 0 ? ` (${selectedLines.length})` : ''}
+                Consolidate Ready Items ({pipelineTotals.readyLineCount})
               </button>
             )}
             {onViewAllCustomDocs && (
@@ -302,27 +568,27 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
             </div>
           </div>
           <div>
-            <div className="text-[#64748B]">Total Quantity</div>
+            <div className="text-[#64748B]">Ordered / Ready</div>
             <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
-              {summary.totalQty.toLocaleString()} units
+              {summary.totalQty.toLocaleString()} / <span className="text-emerald-700">{pipelineTotals.totalReady.toLocaleString()}</span>
             </div>
           </div>
           <div>
-            <div className="text-[#64748B]">Total Cartons</div>
+            <div className="text-[#64748B]">Allocated / Awaiting</div>
             <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
-              {summary.totalCartons.toLocaleString()} ctns
+              <span className="text-[#1D5CF0]">{pipelineTotals.totalAllocated.toLocaleString()}</span> / {pipelineTotals.totalRemainingReady.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-[#64748B]">Total Volume</div>
+            <div className="text-[#64748B]">In Production / Received</div>
             <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
-              {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM
+              <span className="text-amber-700">{pipelineTotals.totalInProduction.toLocaleString()}</span> / {pipelineTotals.totalReceived.toLocaleString()}
             </div>
           </div>
           <div>
-            <div className="text-[#64748B]">Gross / Net Weight</div>
-            <div className="mt-1 text-base font-bold font-mono-tabular text-[#0F172A]">
-              {formatPlainScaled(summary.totalGrossKgScaled2, 2)} / {formatPlainScaled(summary.totalNetKgScaled2, 2)} kg
+            <div className="text-[#64748B]">Cartons · Volume · GW</div>
+            <div className="mt-1 text-xs font-bold font-mono-tabular text-[#0F172A]">
+              {summary.totalCartons.toLocaleString()} ctns · {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM · {formatPlainScaled(summary.totalGrossKgScaled2, 2)} kg
             </div>
           </div>
           <div>
@@ -332,6 +598,89 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Supplier & Production Workflow Control Strip */}
+        {canEditProduction && (
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#F8FAFC] p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-[#0F172A]">
+                <Factory className="h-4 w-4 text-[#1D5CF0]" />
+                <span>
+                  SKU Production &amp; Readiness Controls ({selectedIds.size > 0 ? `${selectedIds.size} selected` : `All ${lines.length} lines`})
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label className="inline-flex items-center gap-1.5 text-[#475569]">
+                  Est. Completion:
+                  <input
+                    type="date"
+                    value={bulkEstDate}
+                    onChange={(e) => setBulkEstDate(e.target.value)}
+                    className="rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs font-mono-tabular"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1.5 text-[#475569]">
+                  Progress %:
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={bulkProgress}
+                    onChange={(e) => setBulkProgress(e.target.value)}
+                    className="w-16 rounded border border-[#CBD5E1] bg-white px-2 py-1 text-xs font-mono-tabular"
+                  />
+                </label>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => handleBulkProductionAction('po_confirmed')}
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F1F5F9] cursor-pointer"
+              >
+                Confirm PO Receipt
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkProductionAction('in_production')}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 cursor-pointer"
+              >
+                <Factory className="h-3.5 w-3.5" /> Mark In Production
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkProductionAction('production_completed')}
+                className="rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-800 hover:bg-indigo-100 cursor-pointer"
+              >
+                Mark Production Completed
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkProductionAction('ready_to_ship')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+              >
+                <PackageCheck className="h-3.5 w-3.5" /> Confirm Ready Qty &amp; Mark Ready to Ship
+              </button>
+              <button
+                type="button"
+                onClick={() => handleBulkProductionAction('move_to_shipments')}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+              >
+                <Truck className="h-3.5 w-3.5" /> Move Ready Items to Shipments
+              </button>
+            </div>
+            {prodNotice && (
+              <div className="rounded-lg border border-[#BFDBFE] bg-blue-50 px-3 py-1.5 text-xs font-medium text-[#1D5CF0]">
+                {prodNotice}
+              </div>
+            )}
+            {supplierLocked && (
+              <p className="text-[11px] text-[#64748B]">
+                Approved unit prices and ordered quantities are locked. Update production progress, enter partial/full Ready Qty per SKU, and move ready units to Shipments while remaining units stay in production.
+              </p>
+            )}
+          </div>
+        )}
 
         {/* Invoice / Document Header Fields */}
         <div className="grid grid-cols-2 md:grid-cols-5 gap-3 rounded-xl border border-[#E2E8F0] p-3 text-xs">
@@ -388,10 +737,25 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                   setFilter(e.target.value);
                   setPage(0);
                 }}
-                placeholder="Filter SKUs or product name..."
-                className="w-64 rounded-lg border border-[#CBD5E1] pl-8 pr-3 py-1.5 text-xs"
+                placeholder="Filter SKUs, RFQ ref, or notes..."
+                className="w-56 rounded-lg border border-[#CBD5E1] pl-8 pr-3 py-1.5 text-xs"
               />
             </div>
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value as 'ALL' | POLineStatus);
+                setPage(0);
+              }}
+              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
+            >
+              <option value="ALL">All Statuses ({lines.length})</option>
+              {PO_LINE_STATUSES.map((st) => (
+                <option key={st} value={st}>
+                  {st}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
               onClick={() => {
@@ -479,45 +843,54 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                   />
                 </th>
                 <th className="px-2 py-2.5">#</th>
-                <th className="px-2.5 py-2.5">Internal SKU</th>
-                <th className="px-2.5 py-2.5">Supplier SKU</th>
-                <th className="px-2.5 py-2.5">Product</th>
-                <th className="px-2.5 py-2.5 text-right">Qty</th>
+                <th className="px-2.5 py-2.5">Internal / Supplier SKU</th>
+                <th className="px-2.5 py-2.5">Product &amp; RFQ Ref</th>
+                <th className="px-2.5 py-2.5 text-right">Ordered</th>
                 <th className="px-2.5 py-2.5 text-right">Unit ({po.currency})</th>
-                <th className="px-2.5 py-2.5 text-right">Line Total</th>
-                <th className="px-2.5 py-2.5 text-right">U/Ctn</th>
-                <th className="px-2.5 py-2.5 text-right">Cartons</th>
-                <th className="px-2.5 py-2.5 text-right">CBM</th>
-                <th className="px-2.5 py-2.5 text-right">GW (kg)</th>
-                <th className="px-2.5 py-2.5">Supplier</th>
-                <th className="px-2.5 py-2.5">Importer</th>
+                <th className="px-2.5 py-2.5 text-right">Value</th>
+                <th className="px-2.5 py-2.5 text-right">Pack / CBM / GW</th>
+                <th className="px-2.5 py-2.5">Production Status</th>
+                <th className="px-2.5 py-2.5">Est. Ready</th>
+                <th className="px-2.5 py-2.5 text-right">Ready Qty</th>
+                <th className="px-2.5 py-2.5 text-right">Alloc / Rem</th>
+                <th className="px-2.5 py-2.5">Supplier Notes</th>
+                <th className="px-2.5 py-2.5">Confirm</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#F1F5F9]">
               {pageLines.map((l) => {
                 const m = calculateLineMetrics(l);
+                const b = lineBreakdownById.get(l.id) || getPOLineQuantityBreakdown(l, allocations);
+                const effStatus = derivePOLineStatus(l, allocations);
                 return (
                   <tr key={l.id} className="hover:bg-slate-50/80">
                     <td className="px-2.5 py-2">
                       <input type="checkbox" checked={selectedIds.has(l.id)} onChange={() => toggleLine(l.id)} />
                     </td>
                     <td className="px-2 py-2 font-mono-tabular text-[#64748B]">{l.line_no}</td>
-                    <td className="px-2.5 py-2 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
-                      {l.internal_sku}
+                    <td className="px-2.5 py-2 whitespace-nowrap">
+                      <div className="font-mono-tabular font-semibold text-[#0F172A]">{l.internal_sku}</div>
+                      <div className="font-mono-tabular text-[11px] text-[#64748B]">{l.supplier_sku || '—'}</div>
                     </td>
-                    <td className="px-2.5 py-2 font-mono-tabular text-[#475569] whitespace-nowrap">
-                      {l.supplier_sku || '—'}
-                    </td>
-                    <td className="px-2.5 py-2 min-w-[200px]">
-                      <div className="font-medium text-[#0F172A]">{l.name}</div>
-                      {l.source_rfq_ref && <div className="text-[11px] text-[#64748B]">From {l.source_rfq_ref}</div>}
-                      {(allocatedByLine.get(l.id) || 0) > 0 && (
-                        <div className="text-[11px] font-mono-tabular text-[#1D5CF0]">
-                          Moved to Freight: {allocatedByLine.get(l.id)} / {l.quantity} {l.unit}
+                    <td className="px-2.5 py-2 min-w-[210px]">
+                      <div className="flex items-start gap-2">
+                        {l.product_image?.url && (
+                          <AuthorizedImage
+                            url={l.product_image.url}
+                            alt={l.name}
+                            className="h-9 w-9 shrink-0 rounded border border-[#E2E8F0] object-cover"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-medium text-[#0F172A]">{l.name}</div>
+                          <div className="text-[11px] text-[#64748B] font-mono-tabular">
+                            {po.reference}
+                            {l.source_rfq_ref ? ` · ${l.source_rfq_ref}` : ''}
+                          </div>
                         </div>
-                      )}
+                      </div>
                     </td>
-                    <td className="px-2.5 py-2 text-right">
+                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
                       {isStaff && canWriteOrders ? (
                         <input
                           type="number"
@@ -527,13 +900,15 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                           onChange={(e) =>
                             handleFieldChange(l.id, { quantity: e.target.value }, `Updated qty on ${l.internal_sku} to ${e.target.value}`)
                           }
-                          className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          className="w-16 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
                         />
                       ) : (
-                        <span className="font-mono-tabular">{l.quantity}</span>
+                        <span className="font-mono-tabular font-semibold text-[#0F172A]">
+                          {l.quantity} {l.unit}
+                        </span>
                       )}
                     </td>
-                    <td className="px-2.5 py-2 text-right">
+                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
                       {!supplierLocked && canWriteOrders ? (
                         <input
                           type="number"
@@ -543,10 +918,10 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                           onChange={(e) =>
                             handleFieldChange(l.id, { unit_price: e.target.value }, `Updated unit price on ${l.internal_sku} to ${e.target.value}`)
                           }
-                          className="w-20 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          className="w-16 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
                         />
                       ) : (
-                        <span className="font-mono-tabular text-[#334155]" title="Locked for supplier role">
+                        <span className="font-mono-tabular text-[#334155]" title="Approved unit price is locked for supplier">
                           {Number(l.unit_price).toFixed(2)}
                         </span>
                       )}
@@ -554,40 +929,129 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                     <td className="px-2.5 py-2 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                       {moneyText(m.lineTotalCents, po.currency)}
                     </td>
-                    <td className="px-2.5 py-2 text-right">
+                    <td className="px-2.5 py-2 text-right font-mono-tabular text-[11px] text-[#475569] whitespace-nowrap">
+                      <div>
+                        {m.cartons} ctns ({l.units_per_carton}/ctn)
+                      </div>
+                      <div>
+                        {m.cbmText} CBM · {m.grossKgText} kg
+                      </div>
+                    </td>
+                    <td className="px-2.5 py-2 whitespace-nowrap">
+                      {canEditProduction ? (
+                        <select
+                          value={effStatus}
+                          onChange={(e) => {
+                            const nextSt = e.target.value as POLineStatus;
+                            const ordered = parsePositiveQty(l.quantity);
+                            const nextReady =
+                              nextSt === 'Ready to Ship' && parseNonNegativeQty(l.ready_qty) <= 0
+                                ? String(ordered)
+                                : l.ready_qty;
+                            const updated = lines.map((item) =>
+                              item.id === l.id
+                                ? {
+                                    ...item,
+                                    production_status: nextSt,
+                                    ready_qty: nextReady,
+                                    moved_to_shipments: nextSt === 'Ready to Ship' ? true : item.moved_to_shipments,
+                                  }
+                                : item,
+                            );
+                            applyProductionUpdate(
+                              updated,
+                              `Changed ${l.internal_sku} production status to ${nextSt}`,
+                              true,
+                              `${l.internal_sku}: ${effStatus} -> ${nextSt}`,
+                            );
+                          }}
+                          className={`rounded border px-1.5 py-1 text-[11px] font-semibold ${prodBadgeClass(effStatus)}`}
+                        >
+                          {PO_LINE_STATUSES.map((st) => (
+                            <option key={st} value={st}>
+                              {st}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <span className={`inline-block rounded border px-2 py-0.5 text-[11px] font-semibold ${prodBadgeClass(effStatus)}`}>
+                          {effStatus}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2 whitespace-nowrap">
                       <input
-                        type="number"
-                        min="1"
-                        disabled={!canConfirm && !canWriteOrders}
-                        value={l.units_per_carton}
+                        type="date"
+                        disabled={!canEditProduction}
+                        value={l.est_completion_date || ''}
                         onChange={(e) =>
-                          handleFieldChange(l.id, { units_per_carton: Math.max(1, Number(e.target.value) || 1) }, `Updated units/carton on ${l.internal_sku}`)
+                          applyProductionUpdate(
+                            lines.map((item) =>
+                              item.id === l.id ? { ...item, est_completion_date: e.target.value } : item,
+                            ),
+                            `Updated est. completion date on ${l.internal_sku} to ${e.target.value || 'TBD'}`,
+                            false,
+                          )
                         }
-                        className="w-14 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular disabled:bg-[#F8FAFC]"
+                        className="w-28 rounded border border-[#CBD5E1] px-1.5 py-1 text-[11px] font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </td>
-                    <td className="px-2.5 py-2 text-right font-mono-tabular">{m.cartons}</td>
-                    <td className="px-2.5 py-2 text-right font-mono-tabular">{m.cbmText}</td>
-                    <td className="px-2.5 py-2 text-right font-mono-tabular">{m.grossKgText}</td>
-                    <td className="px-2.5 py-2 whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={isStaff || !canConfirm}
-                        onClick={() => onConfirmLines(po.id, [l.id], 'supplier', !l.supplier_confirmed)}
-                        className={`text-xs font-semibold ${l.supplier_confirmed ? 'text-emerald-700' : 'text-amber-700'} disabled:opacity-80`}
-                      >
-                        {l.supplier_confirmed ? 'Confirmed' : 'Pending'}
-                      </button>
+                    <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                      <input
+                        type="number"
+                        min={b.allocatedQty}
+                        max={b.orderedQty}
+                        step="any"
+                        disabled={!canEditProduction}
+                        value={l.ready_qty !== undefined ? l.ready_qty : String(b.readyQty)}
+                        onChange={(e) => handleReadyQtyChange(l, e.target.value)}
+                        title={`Ready to ship quantity (min ${b.allocatedQty} already allocated, max ${b.orderedQty} ordered)`}
+                        className="w-16 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
                     </td>
-                    <td className="px-2.5 py-2 whitespace-nowrap">
-                      <button
-                        type="button"
-                        disabled={!isStaff || !canConfirm}
-                        onClick={() => onConfirmLines(po.id, [l.id], 'importer', !l.importer_confirmed)}
-                        className={`text-xs font-semibold ${l.importer_confirmed ? 'text-emerald-700' : 'text-amber-700'} disabled:opacity-80`}
-                      >
-                        {l.importer_confirmed ? 'Confirmed' : 'Pending'}
-                      </button>
+                    <td className="px-2.5 py-2 text-right font-mono-tabular text-[11px] whitespace-nowrap">
+                      <div className="text-[#1D5CF0] font-semibold">Alloc: {b.allocatedQty}</div>
+                      <div className="text-emerald-700">Ready: {b.remainingReadyQty}</div>
+                      {b.remainingInProductionQty > 0 && (
+                        <div className="text-amber-700">Prod: {b.remainingInProductionQty}</div>
+                      )}
+                    </td>
+                    <td className="px-2.5 py-2 min-w-[140px]">
+                      <input
+                        disabled={!canEditProduction}
+                        value={l.supplier_notes || ''}
+                        onChange={(e) =>
+                          applyProductionUpdate(
+                            lines.map((item) =>
+                              item.id === l.id ? { ...item, supplier_notes: e.target.value } : item,
+                            ),
+                            `Updated supplier notes on ${l.internal_sku}`,
+                            false,
+                          )
+                        }
+                        placeholder="Production / packing note..."
+                        className="w-full rounded border border-[#CBD5E1] px-1.5 py-1 text-[11px] disabled:bg-[#F8FAFC]"
+                      />
+                    </td>
+                    <td className="px-2.5 py-2 whitespace-nowrap text-[11px]">
+                      <div className="flex flex-col gap-0.5">
+                        <button
+                          type="button"
+                          disabled={isStaff || !canConfirm}
+                          onClick={() => onConfirmLines(po.id, [l.id], 'supplier', !l.supplier_confirmed)}
+                          className={`text-left font-semibold ${l.supplier_confirmed ? 'text-emerald-700' : 'text-amber-700'} disabled:opacity-80`}
+                        >
+                          Sup: {l.supplier_confirmed ? 'OK' : 'Pending'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!isStaff || !canConfirm}
+                          onClick={() => onConfirmLines(po.id, [l.id], 'importer', !l.importer_confirmed)}
+                          className={`text-left font-semibold ${l.importer_confirmed ? 'text-emerald-700' : 'text-amber-700'} disabled:opacity-80`}
+                        >
+                          Imp: {l.importer_confirmed ? 'OK' : 'Pending'}
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 );

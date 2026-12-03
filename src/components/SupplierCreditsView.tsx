@@ -11,11 +11,20 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { buildEffectiveSupplierCredits } from '../lib/claimOutcome';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
-import type { CurrencyCode, MediaAttachment, PaymentInstallment, SFRecord, Supplier } from '../lib/types';
+import type {
+  CurrencyCode,
+  MediaAttachment,
+  PaymentInstallment,
+  SFRecord,
+  Supplier,
+  SupplierCreditRecord,
+} from '../lib/types';
 
 interface SupplierCreditsViewProps {
   claims: SFRecord[];
+  supplierCredits?: SupplierCreditRecord[];
   payments: SFRecord[];
   purchaseOrders: SFRecord[];
   suppliers: Supplier[];
@@ -67,6 +76,8 @@ interface CreditLedgerEntry {
   amount: number;
   reference: string;
   secondaryRef?: string;
+  sku?: string;
+  poRef?: string;
   title: string;
   notes?: string;
   recordedBy: string;
@@ -86,6 +97,7 @@ function formatMoney(currency: CurrencyCode, value: number): string {
 
 export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   claims,
+  supplierCredits = [],
   payments,
   purchaseOrders,
   suppliers,
@@ -128,9 +140,9 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
     return map;
   }, [installments]);
 
-  const creditClaims = useMemo(
-    () => claims.filter((c) => c.claim_outcome === 'Credit Added'),
-    [claims],
+  const effectiveCredits = useMemo(
+    () => buildEffectiveSupplierCredits(supplierCredits, claims, purchaseOrders),
+    [supplierCredits, claims, purchaseOrders],
   );
 
   const creditOffsets = useMemo(
@@ -164,13 +176,12 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
       return created;
     };
 
-    for (const c of creditClaims) {
-      const amt = Number(c.claim_outcome_amount || c.amount || 0);
-      if (!Number.isFinite(amt) || amt <= 0) continue;
+    for (const c of effectiveCredits) {
+      if (!Number.isFinite(c.amount) || c.amount <= 0) continue;
       const bucket = ensureBucket(c.supplier_id, c.currency);
       bucket.creditClaimCount += 1;
-      bucket.creditAdded = round2(bucket.creditAdded + amt);
-      const ts = c.claim_outcome_at || c.updated_at || c.created_at || '';
+      bucket.creditAdded = round2(bucket.creditAdded + c.amount);
+      const ts = c.submitted_at || '';
       if (ts > bucket.lastActivityAt) bucket.lastActivityAt = ts;
     }
 
@@ -201,7 +212,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
       if (b.availableBalance !== a.availableBalance) return b.availableBalance - a.availableBalance;
       return (b.lastActivityAt || '').localeCompare(a.lastActivityAt || '');
     });
-  }, [creditClaims, creditOffsets, supplierById, suppliers, showZeroSuppliers]);
+  }, [effectiveCredits, creditOffsets, supplierById, suppliers, showZeroSuppliers]);
 
   // Multi-currency aggregate summary
   const currencyTotals = useMemo(() => {
@@ -234,23 +245,24 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   const ledgerEntries = useMemo<CreditLedgerEntry[]>(() => {
     const entries: CreditLedgerEntry[] = [];
 
-    for (const c of creditClaims) {
-      const amt = Number(c.claim_outcome_amount || c.amount || 0);
-      if (!Number.isFinite(amt) || amt <= 0) continue;
+    for (const c of effectiveCredits) {
+      if (!Number.isFinite(c.amount) || c.amount <= 0) continue;
       const sup = supplierById.get(c.supplier_id);
       entries.push({
         id: `cr-${c.id}`,
         direction: 'credit',
-        dateIso: c.claim_outcome_at || c.updated_at || c.created_at,
+        dateIso: c.submitted_at,
         supplier_id: c.supplier_id,
         supplier_name: sup?.name || 'Unknown Supplier',
         currency: c.currency,
-        amount: round2(amt),
-        reference: c.reference,
-        secondaryRef: c.claim_outcome_ref || undefined,
-        title: c.title,
-        notes: c.claim_outcome_notes || c.claim_category || 'Claim credit approved by supplier',
-        recordedBy: c.claim_outcome_by || 'Supplier',
+        amount: round2(c.amount),
+        reference: c.claim_ref,
+        secondaryRef: c.credit_ref || undefined,
+        sku: c.internal_sku || undefined,
+        poRef: c.po_ref || undefined,
+        title: c.product_name || `Credit from ${c.claim_ref}`,
+        notes: c.notes || 'Claim credit approved by supplier',
+        recordedBy: c.submitted_by || 'Supplier',
         status: c.status,
       });
     }
@@ -271,6 +283,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
         amount: round2(amt),
         reference: inst.payment_ref,
         secondaryRef: parentPay?.reference || linkedPo?.reference || undefined,
+        poRef: linkedPo?.reference || undefined,
         title: parentPay?.title || (linkedPo ? `Credit applied to ${linkedPo.reference}` : 'Credit Offset Applied to Payment'),
         notes: inst.notes || 'Deducted from supplier credit balance',
         recordedBy: inst.recorded_by,
@@ -279,7 +292,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
     }
 
     return entries.sort((a, b) => (b.dateIso || '').localeCompare(a.dateIso || ''));
-  }, [creditClaims, creditOffsets, supplierById, paymentById, poById]);
+  }, [effectiveCredits, creditOffsets, supplierById, paymentById, poById]);
 
   const filteredBalances = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -298,9 +311,17 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
       if (selectedSupplierFilter !== 'ALL' && e.supplier_id !== selectedSupplierFilter) return false;
       if (entryTypeFilter !== 'ALL' && e.direction !== entryTypeFilter) return false;
       if (!q) return true;
-      return [e.reference, e.secondaryRef, e.title, e.notes, e.supplier_name, e.recordedBy, e.currency].some((v) =>
-        String(v || '').toLowerCase().includes(q),
-      );
+      return [
+        e.reference,
+        e.secondaryRef,
+        e.sku,
+        e.poRef,
+        e.title,
+        e.notes,
+        e.supplier_name,
+        e.recordedBy,
+        e.currency,
+      ].some((v) => String(v || '').toLowerCase().includes(q));
     });
   }, [ledgerEntries, selectedSupplierFilter, entryTypeFilter, search]);
 
@@ -445,7 +466,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
             )}
           </div>
           <div className="mt-1 text-[11px] text-[#64748B]">
-            From {creditClaims.length} approved credit claim{creditClaims.length === 1 ? '' : 's'}
+            From {effectiveCredits.length} approved credit claim{effectiveCredits.length === 1 ? '' : 's'}
           </div>
         </div>
 
@@ -703,12 +724,22 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
                     {entry.secondaryRef && (
                       <div className="text-[11px] text-[#64748B]">Ref: {entry.secondaryRef}</div>
                     )}
+                    {entry.poRef && (
+                      <div className="text-[11px] text-[#1D5CF0]">PO: {entry.poRef}</div>
+                    )}
                   </td>
                   <td className="px-4 py-3 text-[#475569]">{entry.supplier_name}</td>
                   <td className="px-4 py-3 max-w-xs">
-                    <div className="font-medium text-[#0F172A]">{entry.title}</div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {entry.sku && (
+                        <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#1D5CF0]">
+                          {entry.sku}
+                        </span>
+                      )}
+                      <span className="font-medium text-[#0F172A]">{entry.title}</span>
+                    </div>
                     {entry.notes && (
-                      <div className="text-xs text-[#64748B] line-clamp-2">{entry.notes}</div>
+                      <div className="text-xs text-[#64748B] line-clamp-2 mt-0.5">{entry.notes}</div>
                     )}
                   </td>
                   <td className="px-4 py-3 text-xs text-[#475569] whitespace-nowrap">{entry.recordedBy}</td>

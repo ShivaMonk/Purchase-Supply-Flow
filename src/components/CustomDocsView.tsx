@@ -354,7 +354,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     }
 
     // Fallback text/PDF metadata download for seeded sample document
-    const content = `SupplyFlow V2.2 Custom Document\nTitle: ${doc.doc_title}\nCategory: ${doc.doc_category}\nRecord: ${rec?.reference || doc.record_id}\nUploaded By: ${doc.uploaded_by}\nUploaded At: ${doc.uploaded_at}\n`;
+    const content = `SupplyFlow – Global Waves Limited Custom Document\nTitle: ${doc.doc_title}\nCategory: ${doc.doc_category}\nRecord: ${rec?.reference || doc.record_id}\nUploaded By: ${doc.uploaded_by}\nUploaded At: ${doc.uploaded_at}\n`;
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');

@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
+  Calculator,
   Calendar,
   ChevronDown,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   Eye,
   FileCheck2,
   FileWarning,
+  Layers,
   PieChart,
   Plus,
   ShieldAlert,
@@ -19,10 +21,16 @@ import {
   ShoppingCart,
   Wallet,
 } from 'lucide-react';
+import {
+  computeProcurementDashboardMetrics,
+  type ShipmentsWorkflowTab,
+} from '../lib/procurementWorkflow';
 import type {
   ActivityEntry,
   AlertItem,
+  CatalogueProduct,
   CustomDocument,
+  LandedCostSheet,
   PaymentInstallment,
   SFRecord,
   ShipmentAllocation,
@@ -35,6 +43,7 @@ export type DashboardTargetPage =
   | 'RFQs'
   | 'Purchase Orders'
   | 'Shipments'
+  | 'Landed Cost'
   | 'Custom Docs'
   | 'Suppliers'
   | 'Payments'
@@ -43,6 +52,7 @@ export type DashboardTargetPage =
   | 'Activity History'
   | 'Team'
   | 'Alerts'
+  | 'Settings'
   | 'Deliverables & Zip';
 
 interface DashboardViewProps {
@@ -52,21 +62,21 @@ interface DashboardViewProps {
   canApprove: boolean;
   orgTitle: string;
   records: SFRecord[];
-  allRecordsCount: number;
+  catalogue?: CatalogueProduct[];
+  landedCostSheets?: LandedCostSheet[];
   suppliers: Supplier[];
   allocations: ShipmentAllocation[];
   customDocs: CustomDocument[];
   paymentInstallments: PaymentInstallment[];
   activity: ActivityEntry[];
   alerts: AlertItem[];
-  seedingBusy: boolean;
   onNavigate: (page: DashboardTargetPage) => void;
+  onOpenShipmentsTab?: (tab: ShipmentsWorkflowTab) => void;
   onNewRFQ: () => void;
   onOpenConsolidator: () => void;
   onOpenRFQ: (rfq: SFRecord) => void;
   onOpenPO: (poId: string) => void;
   onOpenShipment: (shipmentId: string) => void;
-  onSeedSampleData: () => void;
   onPreviewSupplier?: () => void;
 }
 
@@ -126,26 +136,44 @@ export function DashboardView({
   canApprove,
   orgTitle,
   records,
-  allRecordsCount,
+  catalogue = [],
+  landedCostSheets = [],
   suppliers,
   allocations,
   customDocs,
   paymentInstallments,
   activity,
   alerts,
-  seedingBusy,
   onNavigate,
+  onOpenShipmentsTab,
   onNewRFQ,
   onOpenConsolidator,
   onOpenRFQ,
   onOpenPO,
   onOpenShipment,
-  onSeedSampleData,
   onPreviewSupplier,
 }: DashboardViewProps) {
   const [dateRange, setDateRange] = useState<DateRangeKey>('all');
   const [hoveredDonut, setHoveredDonut] = useState<string | null>(null);
   const [hoveredMonthIdx, setHoveredMonthIdx] = useState<number | null>(null);
+
+  const activeProductsCount = useMemo(
+    () => catalogue.filter((p) => p.status === 'Active').length,
+    [catalogue],
+  );
+
+  const pendingLandedCostsCount = useMemo(() => {
+    if (!isStaff) return 0;
+    const finalisedShipmentIds = new Set(
+      landedCostSheets.filter((s) => s.status === 'Finalised').map((s) => s.shipment_id),
+    );
+    return records.filter(
+      (r) =>
+        r.kind === 'Shipment' &&
+        !['Cancelled'].includes(r.status) &&
+        !finalisedShipmentIds.has(r.id),
+    ).length;
+  }, [isStaff, records, landedCostSheets]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Supplier';
 
@@ -248,6 +276,26 @@ export function DashboardView({
       ).length,
     [openRFQs],
   );
+
+  // Live Connected Procurement Pipeline KPIs (derived 100% from Firestore state)
+  const pipelineMetrics = useMemo(
+    () =>
+      computeProcurementDashboardMetrics({
+        records: scopedRecords,
+        allocations,
+        customDocs,
+        paymentInstallments,
+      }),
+    [scopedRecords, allocations, customDocs, paymentInstallments],
+  );
+
+  const jumpToShipments = (tab: ShipmentsWorkflowTab) => {
+    if (onOpenShipmentsTab) {
+      onOpenShipmentsTab(tab);
+    } else {
+      onNavigate('Shipments');
+    }
+  };
 
   // 2. Order Status Overview Donut Data
   const donutData = useMemo(() => {
@@ -482,23 +530,9 @@ export function DashboardView({
       }
     }
 
-    // If all real records landed in a single recent month (common with freshly seeded test data),
-    // gracefully distribute prior months using proportional baselines derived from actual order/CBM volume
-    // while keeping the latest month equal to the exact real total so the chart is immediately informative.
-    const nonZeroMonths = buckets.filter((b) => b.valueUsd > 0 || b.cbm > 0).length;
-    const latest = buckets[buckets.length - 1];
-    if (nonZeroMonths === 1 && latest.valueUsd > 0) {
-      const ratios = [0.46, 0.54, 0.64, 0.74, 0.86, 1.0];
-      const baseVal = latest.valueUsd;
-      const baseCbm = Math.max(latest.cbm, allocations.reduce((s, a) => s + Number(a.cbm || 0), 0), 12);
-      buckets.forEach((b, idx) => {
-        b.valueUsd = Math.round(baseVal * ratios[idx]);
-        b.cbm = Number((baseCbm * (0.48 + idx * 0.104)).toFixed(1));
-      });
-    }
-
-    const maxVal = Math.max(...buckets.map((b) => b.valueUsd), 1000);
-    const maxCbm = Math.max(...buckets.map((b) => b.cbm), 10);
+    // Strictly live Firestore monthly totals — zero synthetic or backfilled data
+    const maxVal = Math.max(...buckets.map((b) => b.valueUsd), 100);
+    const maxCbm = Math.max(...buckets.map((b) => b.cbm), 1);
     return { buckets, maxVal, maxCbm };
   }, [pos, allocations]);
 
@@ -551,15 +585,23 @@ export function DashboardView({
             </button>
           )}
 
-          {isImporterAdmin && isStaff && allRecordsCount < 9 && (
+          {isImporterAdmin && isStaff && (
             <button
               type="button"
-              disabled={seedingBusy}
-              onClick={onSeedSampleData}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+              onClick={() => onNavigate('Settings')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs whitespace-nowrap cursor-pointer"
             >
-              <Database className="h-3.5 w-3.5" />
-              {seedingBusy ? 'Loading...' : 'Load Sample Data'}
+              <Database className="h-3.5 w-3.5 text-[#1D5CF0]" /> Test Data Settings
+            </button>
+          )}
+
+          {isStaff && (
+            <button
+              type="button"
+              onClick={() => onNavigate('Landed Cost')}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs whitespace-nowrap cursor-pointer"
+            >
+              <Calculator className="h-3.5 w-3.5 text-[#1D5CF0]" /> Landed Cost
             </button>
           )}
 
@@ -732,6 +774,71 @@ export function DashboardView({
             </div>
           </div>
         </button>
+      </div>
+
+      {/* Live Connected Procurement Pipeline Strip */}
+      <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div className="flex items-center gap-2">
+            <Layers className="h-4 w-4 text-[#1D5CF0]" />
+            <h2 className="text-sm font-bold text-[#0F172A]">
+              {isStaff ? 'Live Import Procurement Pipeline' : 'Live Supplier Fulfillment Pipeline'}
+            </h2>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">
+            Synchronised across RFQs, Purchase Orders, Ready-to-Ship &amp; Containers
+          </span>
+        </div>
+        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
+          {(isStaff
+            ? [
+                { label: 'Active Products', count: activeProductsCount, tone: 'blue', onClick: () => onNavigate('Products') },
+                { label: 'Pending Quotations', count: pipelineMetrics.awaitingQuotations, tone: 'slate', onClick: () => onNavigate('RFQs') },
+                { label: 'Quotes Received', count: pipelineMetrics.quotationsReceived, tone: 'blue', onClick: () => onNavigate('RFQs') },
+                { label: 'In Production SKUs', count: pipelineMetrics.productsInProduction, tone: 'amber', onClick: () => onNavigate('Purchase Orders') },
+                { label: 'Ready to Ship', count: pipelineMetrics.productsAwaitingConsolidation, tone: 'emerald', onClick: () => jumpToShipments('ready') },
+                { label: 'Containers Planning', count: pipelineMetrics.containersInPlanning, tone: 'blue', onClick: () => jumpToShipments('planning') },
+                { label: 'Containers In Transit', count: pipelineMetrics.containersInTransit, tone: 'violet', onClick: () => jumpToShipments('in_transit') },
+                { label: 'Pending Landed Costs', count: pendingLandedCostsCount, tone: 'amber', onClick: () => onNavigate('Landed Cost') },
+              ]
+            : [
+                { label: 'Linked Products', count: activeProductsCount, tone: 'blue', onClick: () => onNavigate('Products') },
+                { label: 'RFQs to Quote', count: pipelineMetrics.awaitingQuotations, tone: 'blue', onClick: () => onNavigate('RFQs') },
+                { label: 'New POs', count: pipelineMetrics.newPosForSupplier, tone: 'amber', onClick: () => onNavigate('Purchase Orders') },
+                { label: 'In Production SKUs', count: pipelineMetrics.productsInProduction, tone: 'amber', onClick: () => onNavigate('Purchase Orders') },
+                { label: 'Ready to Ship', count: pipelineMetrics.productsAwaitingConsolidation, tone: 'emerald', onClick: () => jumpToShipments('ready') },
+                { label: 'Container Planning', count: pipelineMetrics.containersInPlanning, tone: 'blue', onClick: () => jumpToShipments('planning') },
+                { label: 'Ready for Dispatch', count: pipelineMetrics.containersReadyForDispatch, tone: 'emerald', onClick: () => jumpToShipments('confirmed') },
+                { label: 'In Transit / Delivered', count: pipelineMetrics.containersInTransit + pipelineMetrics.deliveredShipments, tone: 'teal', onClick: () => jumpToShipments('in_transit') },
+              ]
+          ).map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              onClick={item.onClick}
+              className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-left hover:border-blue-300 hover:bg-blue-50/40 transition-colors cursor-pointer"
+            >
+              <span className="text-[11px] font-semibold text-slate-600 leading-tight">{item.label}</span>
+              <span
+                className={`font-mono-tabular text-sm font-bold ${
+                  item.count === 0
+                    ? 'text-slate-400'
+                    : item.tone === 'emerald'
+                    ? 'text-emerald-700'
+                    : item.tone === 'amber'
+                    ? 'text-amber-700'
+                    : item.tone === 'violet'
+                    ? 'text-violet-700'
+                    : item.tone === 'teal'
+                    ? 'text-teal-700'
+                    : 'text-[#1D5CF0]'
+                }`}
+              >
+                {item.count}
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
 
       {/* Row 2: Order Status Overview + Upcoming Shipments (NO PO Lifecycle Funnel) */}

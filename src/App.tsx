@@ -20,6 +20,7 @@ import {
   Bell,
   Boxes,
   Building2,
+  Calculator,
   CheckCircle2,
   ChevronsLeft,
   ChevronsRight,
@@ -37,6 +38,7 @@ import {
   Plus,
   Search,
   Send,
+  Settings,
   ShieldCheck,
   Ship,
   ShoppingCart,
@@ -53,12 +55,21 @@ import { CustomDocsView } from './components/CustomDocsView';
 import { DashboardView } from './components/DashboardView';
 import { DeliverablesView } from './components/DeliverablesView';
 import { FreightQuotesView, type FreightQuoteSubmitPayload } from './components/FreightQuotesView';
+import { LandedCostView } from './components/LandedCostView';
 import { PaymentsView } from './components/PaymentsView';
 import { PODetailModal } from './components/PODetailModal';
+import { ReadyToShipPanel } from './components/ReadyToShipPanel';
 import { RFQModal } from './components/RFQModal';
-import { ShipmentModal } from './components/ShipmentModal';
+import { SettingsTestDataView } from './components/SettingsTestDataView';
+import { ShipmentModal, type ReceivingLineDraft } from './components/ShipmentModal';
 import { SupplierCreditsView } from './components/SupplierCreditsView';
 import { TeamManagementView } from './components/TeamManagementView';
+import {
+  getProductSupplierIds,
+  isConfirmedPurchaseOrder,
+  normalizeSku,
+  type CleanupCandidate,
+} from './lib/catalogueEngine';
 import {
   calculateFreightConsolidationSummary,
   formatPlainScaled,
@@ -88,7 +99,10 @@ import {
   OperationType,
 } from './lib/firebase';
 import {
+  allocateReadyItemsTransactionInFirestore,
   approveAccessRequestInFirestore,
+  archiveOrRestoreProductInFirestore,
+  archiveProductsBatchInFirestore,
   bootstrapAdminProfile,
   confirmPaymentInstallmentInFirestore,
   consolidateFreightBatchInFirestore,
@@ -106,16 +120,52 @@ import {
   deleteAllocationInFirestore,
   deleteCustomDocInFirestore,
   deleteProfileInFirestore,
+  deleteShipmentExpenseInFirestore,
+  executeAdminTestDataCleanupInFirestore,
+  finaliseLandedCostBatchInFirestore,
   markAlertsSeenInFirestore,
+  recordShipmentReceivingBatchInFirestore,
   reuploadCustomDocInFirestore,
+  saveLandedCostSheetInFirestore,
   saveProductInFirestore,
-  seedSampleTestDataToFirestore,
+  saveShipmentExpenseInFirestore,
   submitAccessRequest,
+  submitClaimOutcomeBatchInFirestore,
+  syncConfirmedPoToCatalogueTransactionInFirestore,
+  transferAllocationInFirestore,
+  updateClaimWorkflowBatchInFirestore,
   updateCustomDocReviewInFirestore,
   updateFreightQuoteInFirestore,
   updateProfileInFirestore,
   updateRecordInFirestore,
 } from './lib/firestoreStore';
+import {
+  CONTAINER_CAPACITY_SPECS,
+  calculateContainerUtilisation,
+  derivePOHeaderStatus,
+  getPOLineQuantityBreakdown,
+  getReadyToShipItems,
+  getShipmentWorkflowTab,
+  isPoOpenForRfqConsolidation,
+  isRfqLineQuoted,
+  isShipmentInDraftPlanning,
+  isShipmentLockedForEdits,
+  parsePositiveQty,
+  type ShipmentsWorkflowTab,
+} from './lib/procurementWorkflow';
+import {
+  buildEffectiveSupplierCredits,
+  computeClaimProgress,
+  deterministicCreditId,
+  deterministicReplacementId,
+  extractClaimItemInfo,
+  formatClaimActionError,
+  isClosedClaimStatus,
+  isShipmentInTransitStatus,
+  PENDING_SHIPMENT_LABEL,
+  resolveNextStatusAfterSupplierOutcome,
+  validateClaimOutcomeInput,
+} from './lib/claimOutcome';
 import {
   getAirFreightTrackingUrl,
   getMarineTrafficContainerUrl,
@@ -143,11 +193,13 @@ import type {
   BaseRole,
   CatalogueProduct,
   ClaimOutcome,
+  ClaimReplacementRecord,
   ContainerRecord,
   CurrencyCode,
   CustomDocument,
   FreightMode,
   FreightQuote,
+  LandedCostSheet,
   MediaAttachment,
   MessageItem,
   PaymentInstallment,
@@ -157,7 +209,10 @@ import type {
   RFQLine,
   SFRecord,
   ShipmentAllocation,
+  ShipmentExpense,
+  SkuLandedCostHistoryEntry,
   Supplier,
+  SupplierCreditRecord,
   TeamRole,
   UserProfile,
 } from './lib/types';
@@ -168,6 +223,7 @@ type NavPage =
   | 'RFQs'
   | 'Purchase Orders'
   | 'Shipments'
+  | 'Landed Cost'
   | 'Custom Docs'
   | 'Suppliers'
   | 'Payments'
@@ -176,6 +232,7 @@ type NavPage =
   | 'Activity History'
   | 'Team'
   | 'Alerts'
+  | 'Settings'
   | 'Deliverables & Zip';
 
 function sortDescByIso<T>(items: T[], getKey: (item: T) => string | undefined): T[] {
@@ -212,6 +269,7 @@ export default function App() {
   const bootstrapAttemptedRef = useRef<string | null>(null);
   const autoConfirmedPoIdsRef = useRef<Set<string>>(new Set());
   const inFlightRfqLineIdsRef = useRef<Set<string>>(new Set());
+  const inFlightClaimIdsRef = useRef<Set<string>>(new Set());
 
   // Pending Access Request Form State (self-submitted — never sets role or supplier_id)
   const [reqName, setReqName] = useState('');
@@ -234,11 +292,16 @@ export default function App() {
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
   const [freightQuotes, setFreightQuotes] = useState<FreightQuote[]>([]);
-  const [seedingBusy, setSeedingBusy] = useState(false);
+  const [supplierCredits, setSupplierCredits] = useState<SupplierCreditRecord[]>([]);
+  const [claimReplacements, setClaimReplacements] = useState<ClaimReplacementRecord[]>([]);
+  // Importer-only confidential Landed Cost collections (NEVER subscribed for suppliers)
+  const [landedCostSheets, setLandedCostSheets] = useState<LandedCostSheet[]>([]);
+  const [shipmentExpenses, setShipmentExpenses] = useState<ShipmentExpense[]>([]);
+  const [skuCostHistory, setSkuCostHistory] = useState<SkuLandedCostHistoryEntry[]>([]);
 
   // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
-  const [shipmentsTab, setShipmentsTab] = useState<'shipments' | 'quotes'>('shipments');
+  const [shipmentsTab, setShipmentsTab] = useState<ShipmentsWorkflowTab>('planning');
   const [searchQuery, setSearchQuery] = useState('');
   const [globalSearch, setGlobalSearch] = useState('');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
@@ -259,7 +322,9 @@ export default function App() {
   const [freightConsolidatorConfig, setFreightConsolidatorConfig] = useState<{
     initialPO: SFRecord | null;
     initialLineIds: string[];
+    initialQtyByLineId?: Record<string, string>;
     initialShipment?: SFRecord | null;
+    initialTargetMode?: 'existing' | 'new';
     prefillFromQuote?: FreightQuote | null;
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
@@ -268,12 +333,27 @@ export default function App() {
   const [showSupplierForm, setShowSupplierForm] = useState<Supplier | null | 'new'>(null);
   const [supForm, setSupForm] = useState({ name: '', country: '', email: '' });
 
+  const activeUnsubsRef = useRef<Set<Unsubscribe>>(new Set());
+  const signingOutRef = useRef(false);
+  const inFlightCatalogueSyncPoIdsRef = useRef<Set<string>>(new Set());
+
+  const trackUnsub = (unsub: Unsubscribe): Unsubscribe => {
+    activeUnsubsRef.current.add(unsub);
+    return () => {
+      activeUnsubsRef.current.delete(unsub);
+      unsub();
+    };
+  };
+
   // Surface captured Firestore errors cleanly to React ErrorBoundary
   if (fatalError) {
     throw fatalError;
   }
 
   const reportSnapshotError = (op: OperationType, path: string) => (error: unknown) => {
+    if (signingOutRef.current || !auth.currentUser) {
+      return;
+    }
     try {
       handleFirestoreError(error, op, path);
     } catch (wrapped) {
@@ -328,6 +408,11 @@ export default function App() {
         setMessages([]);
         setActivity([]);
         setFreightQuotes([]);
+        setSupplierCredits([]);
+        setClaimReplacements([]);
+        setLandedCostSheets([]);
+        setShipmentExpenses([]);
+        setSkuCostHistory([]);
         bootstrapAttemptedRef.current = null;
       } else {
         setReqName(user.displayName || user.email?.split('@')[0] || '');
@@ -342,35 +427,39 @@ export default function App() {
     setProfileLoaded(false);
 
     const profilePath = `profiles/${authUser.uid}`;
-    const unsubProfile = onSnapshot(
-      doc(db, 'profiles', authUser.uid),
-      (snap) => {
-        if (snap.exists()) {
-          setOwnProfile(snap.data() as UserProfile);
-        } else {
-          setOwnProfile(null);
-        }
-        setProfileLoaded(true);
-      },
-      reportSnapshotError(OperationType.GET, profilePath),
+    const unsubProfile = trackUnsub(
+      onSnapshot(
+        doc(db, 'profiles', authUser.uid),
+        (snap) => {
+          if (snap.exists()) {
+            setOwnProfile(snap.data() as UserProfile);
+          } else {
+            setOwnProfile(null);
+          }
+          setProfileLoaded(true);
+        },
+        reportSnapshotError(OperationType.GET, profilePath),
+      ),
     );
 
     const requestPath = `access_requests/${authUser.uid}`;
-    const unsubRequest = onSnapshot(
-      doc(db, 'access_requests', authUser.uid),
-      (snap) => {
-        if (snap.exists()) {
-          const data = snap.data() as AccessRequest;
-          setOwnRequest(data);
-          setReqName(data.name || authUser.displayName || '');
-          setReqSide(data.requested_side || 'importer');
-          setReqCompanyNote(data.company_note || '');
-          setReqCountry(data.country || (data.requested_side === 'supplier' ? 'China (Yiwu)' : 'New Zealand'));
-        } else {
-          setOwnRequest(null);
-        }
-      },
-      reportSnapshotError(OperationType.GET, requestPath),
+    const unsubRequest = trackUnsub(
+      onSnapshot(
+        doc(db, 'access_requests', authUser.uid),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as AccessRequest;
+            setOwnRequest(data);
+            setReqName(data.name || authUser.displayName || '');
+            setReqSide(data.requested_side || 'importer');
+            setReqCompanyNote(data.company_note || '');
+            setReqCountry(data.country || (data.requested_side === 'supplier' ? 'China (Yiwu)' : 'New Zealand'));
+          } else {
+            setOwnRequest(null);
+          }
+        },
+        reportSnapshotError(OperationType.GET, requestPath),
+      ),
     );
 
     return () => {
@@ -426,10 +515,13 @@ export default function App() {
     if (!isStaffMode && !activeSupplierId) return;
 
     const unsubs: Unsubscribe[] = [];
+    const addSub = (u: Unsubscribe) => {
+      unsubs.push(trackUnsub(u));
+    };
 
     // Suppliers
     if (isStaffMode) {
-      unsubs.push(
+      addSub(
         onSnapshot(
           collection(db, 'suppliers'),
           (snap) => {
@@ -440,7 +532,7 @@ export default function App() {
         ),
       );
     } else {
-      unsubs.push(
+      addSub(
         onSnapshot(
           doc(db, 'suppliers', activeSupplierId),
           (snap) => {
@@ -456,17 +548,50 @@ export default function App() {
         ? collection(db, colName)
         : query(collection(db, colName), where('supplier_id', '==', activeSupplierId));
 
-    unsubs.push(
-      onSnapshot(
-        scopedQuery('products'),
-        (snap) => {
-          setProducts(sortDescByIso(snap.docs.map((d) => d.data() as CatalogueProduct), (x) => x.updated_at));
-        },
-        reportSnapshotError(OperationType.LIST, 'products'),
-      ),
-    );
+    if (isStaffMode) {
+      addSub(
+        onSnapshot(
+          collection(db, 'products'),
+          (snap) => {
+            setProducts(sortDescByIso(snap.docs.map((d) => d.data() as CatalogueProduct), (x) => x.updated_at));
+          },
+          reportSnapshotError(OperationType.LIST, 'products'),
+        ),
+      );
+    } else {
+      const primaryProductMap = new Map<string, CatalogueProduct>();
+      const multiSupplierProductMap = new Map<string, CatalogueProduct>();
+      const publishMergedSupplierProducts = () => {
+        const merged = new Map<string, CatalogueProduct>();
+        primaryProductMap.forEach((v, k) => merged.set(k, v));
+        multiSupplierProductMap.forEach((v, k) => merged.set(k, v));
+        setProducts(sortDescByIso(Array.from(merged.values()), (x) => x.updated_at));
+      };
+      addSub(
+        onSnapshot(
+          query(collection(db, 'products'), where('supplier_id', '==', activeSupplierId)),
+          (snap) => {
+            primaryProductMap.clear();
+            snap.docs.forEach((d) => primaryProductMap.set(d.id, d.data() as CatalogueProduct));
+            publishMergedSupplierProducts();
+          },
+          reportSnapshotError(OperationType.LIST, 'products'),
+        ),
+      );
+      addSub(
+        onSnapshot(
+          query(collection(db, 'products'), where('supplier_ids', 'array-contains', activeSupplierId)),
+          (snap) => {
+            multiSupplierProductMap.clear();
+            snap.docs.forEach((d) => multiSupplierProductMap.set(d.id, d.data() as CatalogueProduct));
+            publishMergedSupplierProducts();
+          },
+          reportSnapshotError(OperationType.LIST, 'products'),
+        ),
+      );
+    }
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('price_history'),
         (snap) => {
@@ -476,7 +601,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('records'),
         (snap) => {
@@ -486,7 +611,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('allocations'),
         (snap) => {
@@ -496,7 +621,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('custom_docs'),
         (snap) => {
@@ -507,7 +632,7 @@ export default function App() {
     );
 
     if (!isStaffMode || canViewPayments) {
-      unsubs.push(
+      addSub(
         onSnapshot(
           scopedQuery('payment_installments'),
           (snap) => {
@@ -522,7 +647,7 @@ export default function App() {
       setPaymentInstallments([]);
     }
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('alerts'),
         (snap) => {
@@ -532,7 +657,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('messages'),
         (snap) => {
@@ -543,7 +668,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('activity'),
         (snap) => {
@@ -553,7 +678,7 @@ export default function App() {
       ),
     );
 
-    unsubs.push(
+    addSub(
       onSnapshot(
         scopedQuery('freight_quotes'),
         (snap) => {
@@ -563,9 +688,74 @@ export default function App() {
       ),
     );
 
+    addSub(
+      onSnapshot(
+        scopedQuery('supplier_credits'),
+        (snap) => {
+          setSupplierCredits(
+            sortDescByIso(snap.docs.map((d) => d.data() as SupplierCreditRecord), (x) => x.submitted_at),
+          );
+        },
+        reportSnapshotError(OperationType.LIST, 'supplier_credits'),
+      ),
+    );
+
+    addSub(
+      onSnapshot(
+        scopedQuery('claim_replacements'),
+        (snap) => {
+          setClaimReplacements(
+            sortDescByIso(snap.docs.map((d) => d.data() as ClaimReplacementRecord), (x) => x.submitted_at),
+          );
+        },
+        reportSnapshotError(OperationType.LIST, 'claim_replacements'),
+      ),
+    );
+
+    // Importer-Only Confidential Landed Cost Subscriptions (NEVER attached for suppliers)
+    if (isStaffMode) {
+      addSub(
+        onSnapshot(
+          collection(db, 'landed_cost_sheets'),
+          (snap) => {
+            setLandedCostSheets(
+              sortDescByIso(snap.docs.map((d) => d.data() as LandedCostSheet), (x) => x.updated_at),
+            );
+          },
+          reportSnapshotError(OperationType.LIST, 'landed_cost_sheets'),
+        ),
+      );
+      addSub(
+        onSnapshot(
+          collection(db, 'shipment_expenses'),
+          (snap) => {
+            setShipmentExpenses(
+              sortDescByIso(snap.docs.map((d) => d.data() as ShipmentExpense), (x) => x.updated_at),
+            );
+          },
+          reportSnapshotError(OperationType.LIST, 'shipment_expenses'),
+        ),
+      );
+      addSub(
+        onSnapshot(
+          collection(db, 'sku_landed_cost_history'),
+          (snap) => {
+            setSkuCostHistory(
+              sortDescByIso(snap.docs.map((d) => d.data() as SkuLandedCostHistoryEntry), (x) => x.recorded_at),
+            );
+          },
+          reportSnapshotError(OperationType.LIST, 'sku_landed_cost_history'),
+        ),
+      );
+    } else {
+      setLandedCostSheets([]);
+      setShipmentExpenses([]);
+      setSkuCostHistory([]);
+    }
+
     // Importer Admin Team & Approval Queue Subscriptions
     if (isAdminMode) {
-      unsubs.push(
+      addSub(
         onSnapshot(
           collection(db, 'profiles'),
           (snap) => {
@@ -574,7 +764,7 @@ export default function App() {
           reportSnapshotError(OperationType.LIST, 'profiles'),
         ),
       );
-      unsubs.push(
+      addSub(
         onSnapshot(
           collection(db, 'access_requests'),
           (snap) => {
@@ -592,6 +782,16 @@ export default function App() {
       for (const u of unsubs) u();
     };
   }, [authReady, authUser, activeUid, activeRole, activeTeamRole, activeSupplierId, canViewPayments]);
+
+  // Strict route guards: never allow non-staff onto Landed Cost or non-admins onto Settings
+  useEffect(() => {
+    if (activeProfile && !isStaff && page === 'Landed Cost') {
+      setPage('Dashboard');
+    }
+    if (activeProfile && !isImporterAdmin && page === 'Settings') {
+      setPage('Dashboard');
+    }
+  }, [activeProfile, isStaff, isImporterAdmin, page]);
 
   const viewerLocation = useMemo(
     () => resolveUserLocation(activeProfile, suppliers),
@@ -617,6 +817,7 @@ export default function App() {
     action: string,
     summary: string,
     explicitSupplierId?: string | null,
+    meta?: { previous_status?: string; new_status?: string; quantity_change?: string },
   ) => {
     if (!activeProfile) return;
     const nowIso = new Date().toISOString();
@@ -636,6 +837,7 @@ export default function App() {
       actor_id: activeProfile.id,
       actor_name: activeProfile.name,
       actor_role: ROLE_NAMES[activeProfile.team_role],
+      actor_company: isStaff ? 'Global Waves Limited' : suppliers.find((s) => s.id === activeProfile.supplier_id)?.name,
       actor_country: actorLoc.country,
       actor_timezone: actorLoc.timezone,
       actor_local_datetime: localDt,
@@ -644,6 +846,9 @@ export default function App() {
       entity_id: entityId,
       entity_ref: entityRef,
       action,
+      previous_status: meta?.previous_status,
+      new_status: meta?.new_status,
+      quantity_change: meta?.quantity_change,
       summary,
     };
     runAsync(() => createActivityInFirestore(entry));
@@ -667,7 +872,14 @@ export default function App() {
     [visibleRecords, transferredRfqLineIds],
   );
   const visibleProducts = useMemo(
-    () => (activeProfile ? products.filter((p) => canAccessRecord(activeProfile, p.supplier_id)) : []),
+    () =>
+      activeProfile
+        ? products.filter(
+            (p) =>
+              canAccessRecord(activeProfile, p.supplier_id) ||
+              Boolean(activeProfile.supplier_id && getProductSupplierIds(p).includes(activeProfile.supplier_id)),
+          )
+        : [],
     [products, activeProfile],
   );
   const visibleSuppliers = useMemo(() => {
@@ -708,6 +920,14 @@ export default function App() {
     () => (activeProfile ? freightQuotes.filter((q) => canAccessRecord(activeProfile, q.supplier_id)) : []),
     [freightQuotes, activeProfile],
   );
+  const visibleSupplierCredits = useMemo(
+    () => (activeProfile ? supplierCredits.filter((c) => canAccessRecord(activeProfile, c.supplier_id)) : []),
+    [supplierCredits, activeProfile],
+  );
+  const visibleClaimReplacements = useMemo(
+    () => (activeProfile ? claimReplacements.filter((r) => canAccessRecord(activeProfile, r.supplier_id)) : []),
+    [claimReplacements, activeProfile],
+  );
 
   // Backfill existing Draft POs (e.g. PO-2026-287) whose lines are already confirmed by both importer and supplier.
   // Later statuses (In Production, In Transit, Completed, etc.) are never overwritten.
@@ -742,6 +962,67 @@ export default function App() {
       }
     })();
   }, [activeProfile, canAutoConfirmDraftPO, visibleRecords]);
+
+  // Atomic Confirmed-PO -> Master Product Catalogue Sync (Importer staff only; never runs on unapproved quotations/Draft POs)
+  const syncConfirmedPoToCatalogue = async (po: SFRecord) => {
+    if (!activeProfile || !isStaff || !(has('orders') || has('confirm'))) return;
+    if (!isConfirmedPurchaseOrder(po) || po.catalogue_synced_at) return;
+    if (inFlightCatalogueSyncPoIdsRef.current.has(po.id)) return;
+
+    inFlightCatalogueSyncPoIdsRef.current.add(po.id);
+    try {
+      const supName = suppliers.find((s) => s.id === po.supplier_id)?.name || po.supplier_id || 'Supplier';
+      const result = await syncConfirmedPoToCatalogueTransactionInFirestore({
+        po,
+        supplierName: supName,
+        actorName: activeProfile.name,
+        existingCatalogue: products,
+      });
+
+      const summaryParts: string[] = [];
+      if (result.createdSkus.length > 0) {
+        summaryParts.push(`auto-registered ${result.createdSkus.length} new SKU(s): ${result.createdSkus.join(', ')}`);
+      }
+      if (result.updatedSkus.length > 0) {
+        summaryParts.push(`updated purchase history & supplier SKU mapping for ${result.updatedSkus.length} SKU(s)`);
+      }
+      if (result.flaggedSpecMismatchSkus.length > 0) {
+        summaryParts.push(`flagged specification review on: ${result.flaggedSpecMismatchSkus.join(', ')}`);
+      }
+
+      if (summaryParts.length > 0) {
+        logActivity(
+          'Catalogue',
+          po.id,
+          po.reference,
+          'CONFIRMED_PO_CATALOGUE_SYNC',
+          `Confirmed ${po.reference} synced with Master Product Catalogue: ${summaryParts.join('; ')}.`,
+          po.supplier_id,
+        );
+      }
+    } catch (err) {
+      console.warn(`Could not sync Confirmed PO ${po.reference} to Master Catalogue:`, err);
+      inFlightCatalogueSyncPoIdsRef.current.delete(po.id);
+    }
+  };
+
+  useEffect(() => {
+    if (!activeProfile || !isStaff || !(has('orders') || has('confirm'))) return;
+    const unsyncedConfirmedPos = records.filter(
+      (r) =>
+        isConfirmedPurchaseOrder(r) &&
+        !r.catalogue_synced_at &&
+        (r.po_lines || []).length > 0 &&
+        !inFlightCatalogueSyncPoIdsRef.current.has(r.id),
+    );
+    if (unsyncedConfirmedPos.length === 0) return;
+
+    void (async () => {
+      for (const po of unsyncedConfirmedPos) {
+        await syncConfirmedPoToCatalogue(po);
+      }
+    })();
+  }, [activeProfile, isStaff, records, products, suppliers]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
@@ -814,7 +1095,20 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    await signOut(auth).catch(() => {});
+    signingOutRef.current = true;
+    for (const unsub of Array.from(activeUnsubsRef.current)) {
+      try {
+        unsub();
+      } catch {
+        // ignore listener cleanup errors
+      }
+    }
+    activeUnsubsRef.current.clear();
+    try {
+      await signOut(auth).catch(() => {});
+    } finally {
+      signingOutRef.current = false;
+    }
     setActiveRFQ(null);
     setActivePOId(null);
     setActiveShipmentId(null);
@@ -852,77 +1146,51 @@ export default function App() {
     }
   };
 
-  const handleSeedTestData = async () => {
-    if (!isImporterAdmin || seedingBusy) return;
-    setSeedingBusy(true);
-    try {
-      const inserted = await seedSampleTestDataToFirestore({
-        suppliers: new Set(suppliers.map((s) => s.id)),
-        products: new Set(products.map((p) => p.id)),
-        priceHistory: new Set(priceHistory.map((p) => p.id)),
-        records: new Set(records.map((r) => r.id)),
-        allocations: new Set(allocations.map((a) => a.id)),
-        customDocs: new Set(customDocs.map((d) => d.id)),
-        paymentInstallments: new Set(paymentInstallments.map((p) => p.id)),
-        alerts: new Set(alerts.map((a) => a.id)),
-        messages: new Set(messages.map((m) => m.id)),
-        activity: new Set(activity.map((a) => a.id)),
-      });
-      try {
-        window.localStorage.setItem('sf22_sample_seeded_v2', '1');
-      } catch {
-        // Ignore storage restrictions inside sandboxed iframes
-      }
-      if (inserted > 0) {
-        notify(`Saved ${inserted} SupplyFlow V2.2 test records to Firestore.`);
-      } else {
-        notify('All sample test records are already present in Firestore.');
-      }
-    } catch (err) {
-      setFatalError(err instanceof Error ? err : new Error(String(err)));
-    } finally {
-      setSeedingBusy(false);
+  // =========================================================================
+  // ADMIN-ONLY TEST DATA CLEANUP & CATALOGUE RETENTION (V2.3 — AUTO-SEED DISABLED)
+  // =========================================================================
+
+  const handleExecuteAdminCleanup = async (
+    candidates: CleanupCandidate[],
+  ): Promise<{ deletedCount: number; deletedByCollection: Record<string, number> }> => {
+    if (!activeProfile || !isImporterAdmin) {
+      throw new Error('Only Importer Administrators can execute permanent test data cleanup.');
     }
+    const res = await executeAdminTestDataCleanupInFirestore(candidates);
+    const breakdown = Object.entries(res.deletedByCollection)
+      .map(([col, count]) => `${col}: ${count}`)
+      .join(', ');
+    logActivity(
+      'Settings',
+      'ADMIN_CLEANUP',
+      'WORKSPACE',
+      'ADMIN_TEST_DATA_CLEANUP',
+      `Administrator ${activeProfile.name} permanently removed ${res.deletedCount} confirmed test/demonstration record(s) (${breakdown || 'none'}). Genuine accounts, supplier companies, products, and security audit logs preserved.`,
+      '',
+    );
+    notify(`Removed ${res.deletedCount} confirmed test/demonstration record(s).`);
+    return res;
   };
 
-  useEffect(() => {
-    if (!authReady || !authUser || !isImporterAdmin || seedingBusy) return;
-    let alreadySeeded = false;
-    try {
-      alreadySeeded = window.localStorage.getItem('sf22_sample_seeded_v2') === '1';
-    } catch {
-      alreadySeeded = false;
+  const handleArchiveProductsBatch = async (
+    productIds: string[],
+    nextStatus: 'Active' | 'Archived',
+  ): Promise<number> => {
+    if (!activeProfile || !isImporterAdmin) {
+      throw new Error('Only Importer Administrators can batch archive or restore products.');
     }
-    if (alreadySeeded) return;
-    let cancelled = false;
-    const runAutoSeed = async () => {
-      setSeedingBusy(true);
-      try {
-        const inserted = await seedSampleTestDataToFirestore();
-        if (cancelled) return;
-        try {
-          window.localStorage.setItem('sf22_sample_seeded_v2', '1');
-        } catch {
-          // Ignore storage restrictions
-        }
-        if (inserted > 0) {
-          notify(`Loaded ${inserted} SupplyFlow V2.2 sample records into Firestore for review.`);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setFatalError(err instanceof Error ? err : new Error(String(err)));
-        }
-      } finally {
-        if (!cancelled) {
-          setSeedingBusy(false);
-        }
-      }
-    };
-    void runAutoSeed();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, authUser, isImporterAdmin]);
+    const count = await archiveProductsBatchInFirestore(productIds, nextStatus, activeProfile.name);
+    logActivity(
+      'Settings',
+      'CATALOGUE_RETENTION',
+      'CATALOGUE',
+      nextStatus === 'Archived' ? 'PRODUCTS_BATCH_ARCHIVED' : 'PRODUCTS_BATCH_RESTORED',
+      `${activeProfile.name} set ${count} catalogue product(s) to ${nextStatus} for operational testing readiness.`,
+      '',
+    );
+    notify(`${nextStatus === 'Archived' ? 'Archived' : 'Restored'} ${count} catalogue product(s).`);
+    return count;
+  };
 
   // =========================================================================
   // TEAM & ACCESS REQUEST ADMINISTRATION (FIRESTORE)
@@ -1025,32 +1293,41 @@ export default function App() {
   // PURCHASING WORKFLOW HANDLERS (PERSISTED TO FIRESTORE)
   // =========================================================================
 
-  const handleBulkImportProducts = (items: Omit<CatalogueProduct, 'id' | 'created_at' | 'updated_at'>[]) => {
+  const handleBulkImportProducts = async (items: CatalogueProduct[]) => {
     const now = new Date().toISOString();
-    const existingBySku = new Map(products.map((p) => [p.internal_sku.toLowerCase(), p]));
+    const existingByNorm = new Map(
+      products.map((p) => [normalizeSku(p.normalized_sku || p.internal_sku), p]),
+    );
     const newHist: PriceHistoryEntry[] = [];
 
-    runAsync(async () => {
+    try {
       for (const item of items) {
-        const key = item.internal_sku.toLowerCase();
-        const existing = existingBySku.get(key);
-        const id = existing?.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const norm = normalizeSku(item.internal_sku);
+        if (!norm) continue;
+        const existing = existingByNorm.get(norm);
+        const id = existing?.id || item.id || `prod-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
         const fullProd: CatalogueProduct = {
+          ...(existing || {}),
           ...item,
           id,
-          created_at: existing?.created_at || now,
+          internal_sku: existing ? existing.internal_sku : norm,
+          normalized_sku: norm,
+          status: item.status || existing?.status || 'Active',
+          creation_source: existing?.creation_source || item.creation_source || 'CSV Import',
+          created_at: existing?.created_at || item.created_at || now,
           updated_at: now,
         };
         await saveProductInFirestore(fullProd, Boolean(existing));
+        existingByNorm.set(norm, fullProd);
         if (Number(item.last_unit_price) > 0) {
           newHist.push({
             id: `ph-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
             product_id: id,
-            internal_sku: item.internal_sku,
-            supplier_sku: item.supplier_sku,
-            supplier_id: item.supplier_id,
-            currency: item.default_currency,
-            unit_price: item.last_unit_price,
+            internal_sku: fullProd.internal_sku,
+            supplier_sku: fullProd.supplier_sku,
+            supplier_id: fullProd.supplier_id,
+            currency: fullProd.default_currency,
+            unit_price: fullProd.last_unit_price,
             source_type: 'Catalogue',
             source_ref: 'CSV Import',
             recorded_at: now,
@@ -1060,28 +1337,38 @@ export default function App() {
       if (newHist.length) {
         await createPriceHistoryBatch(newHist);
       }
-      logActivity('Catalogue', 'MASTER', 'CATALOGUE', 'BULK_CSV_IMPORT', `Imported/updated ${items.length} products via CSV.`, '');
-      notify(`Saved ${items.length} catalogue products to Firestore.`);
-    });
+      logActivity('Catalogue', 'MASTER', 'CATALOGUE', 'BULK_CSV_IMPORT', `Imported/updated ${items.length} product(s) via CSV.`, '');
+      notify(`Saved ${items.length} catalogue product(s) to Firestore.`);
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
   };
 
-  const handleAddSingleProduct = (item: Omit<CatalogueProduct, 'id' | 'created_at' | 'updated_at'>) => {
+  const handleSaveProduct = async (product: CatalogueProduct, isUpdate: boolean) => {
     const now = new Date().toISOString();
-    const id = `prod-${Date.now()}`;
-    const fullProd: CatalogueProduct = { ...item, id, created_at: now, updated_at: now };
+    const norm = normalizeSku(product.internal_sku);
+    const fullProd: CatalogueProduct = {
+      ...product,
+      internal_sku: norm,
+      normalized_sku: norm,
+      status: product.status || 'Active',
+      creation_source: product.creation_source || 'Manual',
+      created_at: product.created_at || now,
+      updated_at: now,
+    };
 
-    runAsync(async () => {
-      await saveProductInFirestore(fullProd, false);
-      if (Number(item.last_unit_price) > 0) {
+    try {
+      await saveProductInFirestore(fullProd, isUpdate);
+      if (!isUpdate && Number(fullProd.last_unit_price) > 0) {
         await createPriceHistoryBatch([
           {
             id: `ph-${Date.now()}`,
-            product_id: id,
-            internal_sku: item.internal_sku,
-            supplier_sku: item.supplier_sku,
-            supplier_id: item.supplier_id,
-            currency: item.default_currency,
-            unit_price: item.last_unit_price,
+            product_id: fullProd.id,
+            internal_sku: fullProd.internal_sku,
+            supplier_sku: fullProd.supplier_sku,
+            supplier_id: fullProd.supplier_id,
+            currency: fullProd.default_currency,
+            unit_price: fullProd.last_unit_price,
             source_type: 'Catalogue',
             source_ref: 'Manual Entry',
             recorded_at: now,
@@ -1090,14 +1377,42 @@ export default function App() {
       }
       logActivity(
         'Catalogue',
-        id,
-        item.internal_sku,
-        'PRODUCT_CREATED',
-        `Added ${item.internal_sku} (${item.name}) to Master Catalogue.`,
-        item.supplier_id || '',
+        fullProd.id,
+        fullProd.internal_sku,
+        isUpdate ? 'PRODUCT_UPDATED' : 'PRODUCT_CREATED',
+        `${isUpdate ? 'Updated' : 'Added'} ${fullProd.internal_sku} (${fullProd.name}) in Master Product Catalogue.`,
+        fullProd.supplier_id || '',
       );
-      notify(`Saved ${item.internal_sku} to Master Catalogue.`);
-    });
+      notify(`${isUpdate ? 'Updated' : 'Saved'} ${fullProd.internal_sku} in Master Product Catalogue.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/already exists/i.test(msg)) {
+        notify(msg);
+        throw err;
+      }
+      setFatalError(err instanceof Error ? err : new Error(msg));
+    }
+  };
+
+  const handleArchiveOrRestoreProduct = async (
+    product: CatalogueProduct,
+    nextStatus: 'Active' | 'Archived',
+  ) => {
+    if (!activeProfile) return;
+    try {
+      await archiveOrRestoreProductInFirestore(product.id, nextStatus, activeProfile.name);
+      logActivity(
+        'Catalogue',
+        product.id,
+        product.internal_sku,
+        nextStatus === 'Archived' ? 'PRODUCT_ARCHIVED' : 'PRODUCT_RESTORED',
+        `${nextStatus === 'Archived' ? 'Archived' : 'Restored'} ${product.internal_sku} (${product.name}).`,
+        product.supplier_id || '',
+      );
+      notify(`${nextStatus === 'Archived' ? 'Archived' : 'Restored'} ${product.internal_sku}.`);
+    } catch (err) {
+      setFatalError(err instanceof Error ? err : new Error(String(err)));
+    }
   };
 
   const handleSaveRFQ = (data: {
@@ -1124,11 +1439,27 @@ export default function App() {
         ? data.lines.map((l) => {
             const orig = existingRfq?.rfq_lines?.find((o) => o.id === l.id);
             if (!orig) return l;
-            // Supplier owns supplier_sku and quoted price; Importer owns internal_sku, specs, and private target
+            // Supplier owns supplier_sku, quoted price, MOQ, lead time, packaging specs & quote notes;
+            // Importer owns internal_sku, description, target price, and private specs.
             return {
               ...orig,
               supplier_sku: (l.supplier_sku || '').trim(),
               price: l.price,
+              moq: l.moq !== undefined ? l.moq : orig.moq,
+              lead_time: l.lead_time !== undefined ? l.lead_time : orig.lead_time,
+              est_completion_date:
+                l.est_completion_date !== undefined ? l.est_completion_date : orig.est_completion_date,
+              carton_dimensions:
+                l.carton_dimensions !== undefined ? l.carton_dimensions : orig.carton_dimensions,
+              carton_cbm: l.carton_cbm !== undefined ? l.carton_cbm : orig.carton_cbm,
+              carton_gross_kg: l.carton_gross_kg !== undefined ? l.carton_gross_kg : orig.carton_gross_kg,
+              carton_net_kg: l.carton_net_kg !== undefined ? l.carton_net_kg : orig.carton_net_kg,
+              units_per_carton: l.units_per_carton || orig.units_per_carton,
+              quotation_notes: l.quotation_notes !== undefined ? l.quotation_notes : orig.quotation_notes,
+              hs_code: l.hs_code !== undefined ? l.hs_code : orig.hs_code,
+              country_of_origin:
+                l.country_of_origin !== undefined ? l.country_of_origin : orig.country_of_origin,
+              supporting_docs: l.supporting_docs !== undefined ? l.supporting_docs : orig.supporting_docs,
               approval_status: orig.consolidated_po_id ? orig.approval_status : l.approval_status,
             };
           })
@@ -1188,20 +1519,22 @@ export default function App() {
             ? `Updated ${data.reference} (${data.lines.length} lines).`
             : `Supplier submitted quotation on ${data.reference}.`,
           data.supplier_id,
+          { previous_status: existingRfq?.status, new_status: data.status },
         );
         notify(`Saved ${data.reference}.`);
       });
     } else {
       const id = `rec-rfq-${Date.now()}`;
+      const newStatus = data.status || 'Open';
       const newRec: SFRecord = {
         id,
         kind: 'RFQ',
         reference: data.reference,
         title: data.title,
         supplier_id: data.supplier_id,
-        status: 'Open',
+        status: newStatus,
         currency: data.currency,
-        progress: 25,
+        progress: newStatus === 'Draft' ? 10 : 25,
         amount: amountStr,
         due: data.due,
         details: data.details,
@@ -1216,8 +1549,9 @@ export default function App() {
           id,
           data.reference,
           'RFQ_CREATED',
-          `Created ${data.reference} with ${data.lines.length} product line(s).`,
+          `Created ${data.reference} with ${data.lines.length} product line(s) (${newStatus}).`,
           data.supplier_id,
+          { new_status: newStatus },
         );
         notify(`Created ${data.reference}.`);
       });
@@ -1244,12 +1578,17 @@ export default function App() {
         (l) =>
           requestedSet.has(l.id) &&
           !isRfqLineTransferred(l, alreadyTransferredIds) &&
-          !inFlightRfqLineIdsRef.current.has(l.id),
+          !inFlightRfqLineIdsRef.current.has(l.id) &&
+          (decision !== 'Approved' || isRfqLineQuoted(l)),
       )
       .map((l) => l.id);
 
     if (eligibleIds.length === 0) {
-      notify('Selected line(s) have already been transferred to a Purchase Order.');
+      if (decision === 'Approved') {
+        notify('Only supplier-quoted lines with a valid unit price can be approved and converted to a Purchase Order.');
+      } else {
+        notify('Selected line(s) have already been transferred to a Purchase Order.');
+      }
       return;
     }
 
@@ -1313,10 +1652,7 @@ export default function App() {
             // Reuse an existing Draft PO already started from this RFQ (same supplier & currency), or create a new PO straight away
             const existingDraftPo = records.find(
               (r) =>
-                r.kind === 'PO' &&
-                r.status === 'Draft' &&
-                r.supplier_id === targetRfq.supplier_id &&
-                r.currency === targetRfq.currency &&
+                isPoOpenForRfqConsolidation(r, targetRfq.supplier_id, targetRfq.currency) &&
                 (r.po_lines || []).some((pl) => pl.source_rfq_id === targetRfq.id),
             );
 
@@ -1338,13 +1674,23 @@ export default function App() {
               internal_sku: l.internal_sku,
               supplier_sku: l.supplier_sku,
               name: l.description,
+              specifications: l.specifications,
+              moq: l.moq,
+              lead_time: l.lead_time,
               quantity: l.approved_qty || l.quantity,
               unit: l.unit,
               unit_price: l.price || l.target || '0.00',
               units_per_carton: l.units_per_carton || 1,
+              carton_dimensions: l.carton_dimensions,
               carton_cbm: l.carton_cbm || '0.0000',
               carton_gross_kg: l.carton_gross_kg || '0.00',
               carton_net_kg: l.carton_net_kg || '0.00',
+              product_image: l.product_image || null,
+              hs_code: l.hs_code,
+              country_of_origin: l.country_of_origin,
+              production_status: 'PO Confirmed',
+              ready_qty: '0',
+              moved_to_shipments: false,
               supplier_confirmed: false,
               importer_confirmed: true,
               importer_confirmed_by: activeProfile.name,
@@ -1385,20 +1731,6 @@ export default function App() {
             finalLines = updatedLines.map((l) =>
               movedIds.has(l.id) ? { ...l, consolidated_po_id: targetPoId } : l,
             );
-
-            const newPrices: PriceHistoryEntry[] = newPoLines.map((l, i) => ({
-              id: `ph-po-${Date.now()}-${i}`,
-              product_id: l.product_id,
-              internal_sku: l.internal_sku,
-              supplier_sku: l.supplier_sku,
-              supplier_id: targetRfq.supplier_id,
-              currency: targetRfq.currency,
-              unit_price: l.unit_price,
-              source_type: 'PO',
-              source_ref: targetPoRef,
-              recorded_at: now,
-            }));
-            await createPriceHistoryBatch(newPrices);
 
             await createAlertInFirestore({
               id: `al-po-${Date.now()}`,
@@ -1551,19 +1883,6 @@ export default function App() {
     const updatedTransferredIds = new Set(getTransferredRfqLineIds(records));
     usedRfqLineIds.forEach((id) => updatedTransferredIds.add(id));
 
-    const newPrices: PriceHistoryEntry[] = poLines.map((l, i) => ({
-      id: `ph-po-${Date.now()}-${i}`,
-      product_id: l.product_id,
-      internal_sku: l.internal_sku,
-      supplier_sku: l.supplier_sku,
-      supplier_id: payload.supplier_id,
-      currency: payload.currency,
-      unit_price: l.unit_price,
-      source_type: 'PO',
-      source_ref: payload.reference,
-      recorded_at: now,
-    }));
-
     usedRfqLineIds.forEach((id) => inFlightRfqLineIdsRef.current.add(id));
     runAsync(async () => {
       try {
@@ -1581,7 +1900,6 @@ export default function App() {
             updated_at: now,
           });
         }
-        await createPriceHistoryBatch(newPrices);
         if (activeProfile) {
           await createAlertInFirestore({
             id: `al-po-${Date.now()}`,
@@ -1633,6 +1951,13 @@ export default function App() {
         patch.status = 'Confirmed';
       }
       await updateRecordInFirestore(poId, patch);
+      if (promotedToConfirmed && po && isStaff && (has('orders') || has('confirm'))) {
+        await syncConfirmedPoToCatalogue({
+          ...po,
+          status: 'Confirmed',
+          po_lines: updatedLines,
+        });
+      }
       logActivity(
         'PO',
         poId,
@@ -1681,6 +2006,13 @@ export default function App() {
       }
       await updateRecordInFirestore(poId, patch);
       if (promotedToConfirmed) {
+        if (isStaff && (has('orders') || has('confirm'))) {
+          await syncConfirmedPoToCatalogue({
+            ...po,
+            status: 'Confirmed',
+            po_lines: nextLines,
+          });
+        }
         await createAlertInFirestore({
           id: `al-po-conf-${Date.now()}`,
           record_id: poId,
@@ -1706,6 +2038,117 @@ export default function App() {
           ? `${po.reference} is now Confirmed (both importer and supplier confirmed all lines).`
           : `${confirmed ? 'Confirmed' : 'Updated'} ${lineIds.length} line(s).`,
       );
+    });
+  };
+
+  const handleUpdatePOProduction = (
+    poId: string,
+    updatedLines: POLine[],
+    summaryText: string,
+    notifyCounterparty: boolean,
+    quantityChange?: string,
+  ) => {
+    if (!activeProfile) return;
+    const now = new Date().toISOString();
+    const po = records.find((r) => r.id === poId);
+    if (!po) return;
+    const shipmentMap = new Map(records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]));
+    const derived = derivePOHeaderStatus({ ...po, po_lines: updatedLines }, allocations, shipmentMap);
+
+    runAsync(async () => {
+      await updateRecordInFirestore(poId, {
+        po_lines: updatedLines,
+        status: derived.status,
+        progress: derived.progress,
+        updated_at: now,
+      });
+      if (notifyCounterparty) {
+        await createAlertInFirestore({
+          id: `al-po-prod-${Date.now()}`,
+          record_id: poId,
+          supplier_id: po.supplier_id,
+          user_id: activeProfile.id,
+          body: `${activeProfile.name} updated production on ${po.reference}: ${summaryText}`,
+          seen: false,
+          created_at: now,
+        });
+      }
+      logActivity(
+        'PO',
+        poId,
+        po.reference,
+        'PO_PRODUCTION_UPDATED',
+        summaryText,
+        po.supplier_id,
+        { previous_status: po.status, new_status: derived.status, quantity_change: quantityChange },
+      );
+      notify(`Saved production status on ${po.reference} (${derived.status}).`);
+    });
+  };
+
+  const handleMoveReadyItemsToShipments = (po: SFRecord, readyLineIds: string[]) => {
+    if (!activeProfile || readyLineIds.length === 0) return;
+    const now = new Date().toISOString();
+    const idSet = new Set(readyLineIds);
+    const shipmentMap = new Map(records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]));
+
+    let movedCount = 0;
+    const nextLines = (po.po_lines || []).map((l) => {
+      if (!idSet.has(l.id)) return l;
+      const bd = getPOLineQuantityBreakdown(l, allocations, shipmentMap);
+      const readyQty = Math.max(bd.ready, parsePositiveQty(l.ready_qty));
+      if (readyQty <= 0) return l;
+      movedCount += 1;
+      return {
+        ...l,
+        ready_qty: String(readyQty),
+        production_status:
+          bd.allocated > 0
+            ? bd.allocated >= bd.ordered
+              ? ('Fully Allocated' as const)
+              : ('Partially Allocated' as const)
+            : ('Ready to Ship' as const),
+        moved_to_shipments: true,
+        moved_to_shipments_at: now,
+      };
+    });
+
+    if (movedCount === 0) {
+      notify('Enter a ready quantity greater than 0 before moving items to Shipments.');
+      return;
+    }
+
+    const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, allocations, shipmentMap);
+
+    runAsync(async () => {
+      await updateRecordInFirestore(po.id, {
+        po_lines: nextLines,
+        status: derived.status,
+        progress: derived.progress,
+        updated_at: now,
+      });
+      await createAlertInFirestore({
+        id: `al-po-ready-${Date.now()}`,
+        record_id: po.id,
+        supplier_id: po.supplier_id,
+        user_id: activeProfile.id,
+        body: `${activeProfile.name} moved ${movedCount} ready-to-ship SKU line(s) from ${po.reference} into Shipments → Ready to Ship.`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'PO',
+        po.id,
+        po.reference,
+        'ITEMS_MOVED_TO_READY_TO_SHIP',
+        `Moved ${movedCount} ready-to-ship SKU line(s) from ${po.reference} to Shipments → Ready to Ship.`,
+        po.supplier_id,
+        { previous_status: po.status, new_status: derived.status },
+      );
+      setActivePOId(null);
+      setShipmentsTab('ready');
+      setPage('Shipments');
+      notify(`Moved ${movedCount} ready item(s) from ${po.reference} to Shipments → Ready to Ship.`);
     });
   };
 
@@ -1741,22 +2184,118 @@ export default function App() {
   };
 
   const handleDeleteAllocation = (allocationId: string) => {
-    if (!activeProfile || !isImporterAdmin) return;
+    if (!activeProfile) return;
     const alloc = allocations.find((a) => a.id === allocationId);
     if (!alloc) return;
     const shp = records.find((r) => r.id === alloc.shipment_id);
     const po = records.find((r) => r.id === alloc.po_id);
+    const canRemoveDraft =
+      isImporterAdmin ||
+      (shp && !isShipmentLockedForEdits(shp) && (isStaff ? has('shipping') || has('orders') : canSupplierShip));
+    if (!canRemoveDraft) {
+      notify('Confirmed or dispatched container items can only be modified by an Importer Admin.');
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const remainingAllocs = allocations.filter((a) => a.id !== allocationId);
+    const shipmentMap = new Map(records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]));
+
     runAsync(async () => {
       await deleteAllocationInFirestore(allocationId);
+      if (po && po.po_lines) {
+        const nextLines = po.po_lines.map((l) => {
+          if (l.id !== alloc.po_line_id) return l;
+          const bd = getPOLineQuantityBreakdown(l, remainingAllocs, shipmentMap);
+          return { ...l, production_status: bd.effectiveStatus };
+        });
+        const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, remainingAllocs, shipmentMap);
+        await updateRecordInFirestore(po.id, {
+          po_lines: nextLines,
+          status: derived.status,
+          progress: derived.progress,
+          updated_at: now,
+        });
+      }
       logActivity(
         'Shipment',
         alloc.shipment_id,
         shp?.reference || alloc.shipment_id,
         'ALLOCATION_REMOVED',
-        `Removed freight allocation of ${alloc.allocated_qty} unit(s) from ${shp?.reference || alloc.shipment_id} (released back to ${po?.reference || alloc.po_id}).`,
+        `Removed freight allocation of ${alloc.allocated_qty} unit(s) from ${shp?.reference || alloc.shipment_id} (released back to Ready to Ship on ${po?.reference || alloc.po_id}).`,
         alloc.supplier_id || shp?.supplier_id || po?.supplier_id,
+        { quantity_change: `-${alloc.allocated_qty}` },
       );
-      notify(`Removed allocation from ${shp?.reference || 'shipment'} — items are now available to consolidate again.`);
+      notify(`Removed allocation from ${shp?.reference || 'shipment'} — items returned to Ready to Ship.`);
+    });
+  };
+
+  const handleTransferAllocation = async (allocationId: string, targetShipmentId: string) => {
+    if (!activeProfile) return;
+    const alloc = allocations.find((a) => a.id === allocationId);
+    if (!alloc) return;
+    const srcShp = records.find((r) => r.id === alloc.shipment_id);
+    const dstShp = records.find((r) => r.id === targetShipmentId);
+    if (!srcShp || !dstShp) return;
+    if (isShipmentLockedForEdits(srcShp) || isShipmentLockedForEdits(dstShp)) {
+      notify('Items can only be transferred between draft/planning containers.');
+      return;
+    }
+
+    const poById = new Map(records.filter((r) => r.kind === 'PO').map((p) => [p.id, p]));
+    const lineById = new Map<string, POLine>();
+    poById.forEach((p) => (p.po_lines || []).forEach((l) => lineById.set(l.id, l)));
+    const util = calculateContainerUtilisation(
+      dstShp,
+      allocations.filter((a) => a.shipment_id === dstShp.id),
+      poById,
+      lineById,
+      [
+        {
+          po_id: alloc.po_id,
+          po_line_id: alloc.po_line_id,
+          quantity: parsePositiveQty(alloc.allocated_qty),
+          cartons: alloc.cartons,
+          cbm: Number(alloc.cbm || 0),
+          grossKg: Number(alloc.gross_kg || 0),
+          netKg: Number(alloc.net_kg || 0),
+        },
+      ],
+    );
+    if (util.isOverloaded) {
+      notify(
+        `Cannot transfer item: ${dstShp.reference} would exceed capacity (${util.cbmUtilizationPct}% CBM / ${util.weightUtilizationPct}% weight).`,
+      );
+      return;
+    }
+
+    const targetMultiSupIds = Array.from(
+      new Set([
+        dstShp.supplier_id,
+        ...(dstShp.multi_supplier_ids || []),
+        alloc.supplier_id || srcShp.supplier_id,
+      ].filter(Boolean)),
+    );
+
+    runAsync(async () => {
+      await transferAllocationInFirestore({
+        allocationId,
+        targetShipmentId: dstShp.id,
+        targetContainerId: dstShp.freight_mode === 'Air Freight' ? null : dstShp.containers?.[0]?.id || null,
+        targetFreightMode: dstShp.freight_mode || 'Container',
+        resetSourceShipmentId: srcShp.importer_confirmed || srcShp.supplier_confirmed ? srcShp.id : null,
+        resetTargetShipmentId: dstShp.importer_confirmed || dstShp.supplier_confirmed ? dstShp.id : null,
+        targetMultiSupplierIds: targetMultiSupIds,
+      });
+      logActivity(
+        'Shipment',
+        dstShp.id,
+        dstShp.reference,
+        'ALLOCATION_TRANSFERRED',
+        `Transferred ${alloc.allocated_qty} unit(s) from ${srcShp.reference} to ${dstShp.reference}.`,
+        dstShp.supplier_id,
+      );
+      notify(`Moved item from ${srcShp.reference} to ${dstShp.reference}.`);
     });
   };
 
@@ -1779,34 +2318,109 @@ export default function App() {
     patch: {
       freight_mode: FreightMode;
       vessel: string;
+      voyage?: string;
       vessel_imo?: string;
       vessel_mmsi?: string;
+      shipping_line?: string;
+      booking_ref?: string;
+      bill_of_lading?: string;
+      seal_no?: string;
+      tracking_link?: string;
       carrier_name: string;
       tracking_number: string;
       flight_number: string;
       pol: string;
       pod: string;
+      final_destination?: string;
+      etd?: string;
       eta: string;
+      atd?: string;
       status: string;
     },
   ) => {
     const now = new Date().toISOString();
     const shp = records.find((r) => r.id === shipmentId);
+    const statusChanged = Boolean(shp && shp.status !== patch.status);
+    const etaChanged = Boolean(shp && (shp.eta || '') !== (patch.eta || ''));
+    const nextProgress =
+      patch.status === 'Completed' || patch.status === 'Delivered'
+        ? 100
+        : patch.status === 'Customs Clearance' || patch.status === 'Arrived'
+        ? 85
+        : patch.status === 'In Transit'
+        ? 70
+        : patch.status === 'Ready for Dispatch' || patch.status === 'Loaded'
+        ? 55
+        : patch.status === 'Confirmed' || patch.status === 'Booking Confirmed'
+        ? 45
+        : shp?.progress || 25;
+
     runAsync(async () => {
       await updateRecordInFirestore(shipmentId, {
         freight_mode: patch.freight_mode,
         vessel: patch.vessel,
+        voyage: patch.voyage || '',
         vessel_imo: patch.vessel_imo || '',
         vessel_mmsi: patch.vessel_mmsi || '',
+        shipping_line: patch.shipping_line || '',
+        booking_ref: patch.booking_ref || '',
+        bill_of_lading: patch.bill_of_lading || '',
+        seal_no: patch.seal_no || '',
+        tracking_link: patch.tracking_link || '',
         carrier_name: patch.carrier_name,
         tracking_number: patch.tracking_number,
         flight_number: patch.flight_number,
         pol: patch.pol,
         pod: patch.pod,
+        final_destination: patch.final_destination || '',
+        etd: patch.etd || '',
         eta: patch.eta,
+        atd: patch.atd || '',
         status: patch.status,
+        progress: nextProgress,
         updated_at: now,
       });
+
+      // Keep linked PO header statuses synchronized when shipment enters In Transit / Customs / Delivered
+      if (statusChanged && shp) {
+        const affectedPoIds = Array.from(
+          new Set(allocations.filter((a) => a.shipment_id === shipmentId).map((a) => a.po_id)),
+        );
+        const updatedShipmentMap = new Map(
+          records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]),
+        );
+        updatedShipmentMap.set(shipmentId, { ...shp, status: patch.status });
+        for (const poId of affectedPoIds) {
+          const po = records.find((r) => r.id === poId);
+          if (!po || !po.po_lines) continue;
+          const nextLines = po.po_lines.map((l) => {
+            const bd = getPOLineQuantityBreakdown(l, allocations, updatedShipmentMap);
+            return { ...l, production_status: bd.effectiveStatus };
+          });
+          const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, allocations, updatedShipmentMap);
+          await updateRecordInFirestore(po.id, {
+            po_lines: nextLines,
+            status: derived.status,
+            progress: derived.progress,
+            updated_at: now,
+          });
+        }
+      }
+
+      if ((statusChanged || etaChanged) && activeProfile && shp) {
+        await createAlertInFirestore({
+          id: `al-shp-meta-${Date.now()}`,
+          record_id: shipmentId,
+          supplier_id: shp.supplier_id,
+          user_id: activeProfile.id,
+          body: `${shp.reference} updated to ${patch.status}${patch.vessel ? ` · Vessel ${patch.vessel}` : ''}${
+            patch.eta ? ` · ETA ${patch.eta}` : ''
+          }.`,
+          seen: false,
+          created_at: now,
+        });
+      }
+
       logActivity(
         'Shipment',
         shipmentId,
@@ -1816,15 +2430,16 @@ export default function App() {
           ? `Updated Air Freight ${shp?.reference}: Carrier ${patch.carrier_name || 'TBD'}, Tracking/AWB ${
               patch.tracking_number || 'TBD'
             }, Flight ${patch.flight_number || '—'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`
-          : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${
-              patch.status
-            }.`,
+          : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}${
+              patch.voyage ? ` / Voy ${patch.voyage}` : ''
+            }, B/L ${patch.bill_of_lading || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`,
         shp?.supplier_id,
+        { previous_status: shp?.status, new_status: patch.status },
       );
       notify(
         patch.freight_mode === 'Air Freight'
           ? 'Updated Air Freight carrier & tracking details.'
-          : 'Updated Sea Container vessel, IMO/MMSI & ETA.',
+          : 'Updated Sea Container shipping, vessel & ETA details.',
       );
     });
   };
@@ -1840,12 +2455,10 @@ export default function App() {
     const now = new Date().toISOString();
     const isAir = payload.freight_mode === 'Air Freight';
 
+    const poById = new Map(records.filter((r) => r.kind === 'PO').map((p) => [p.id, p]));
     const allPOLinesMap = new Map<string, POLine>();
-    for (const r of records) {
-      if (r.kind === 'PO') {
-        for (const l of r.po_lines || []) allPOLinesMap.set(l.id, l);
-      }
-    }
+    poById.forEach((p) => (p.po_lines || []).forEach((l) => allPOLinesMap.set(l.id, l)));
+
     const cargoSummary = calculateFreightConsolidationSummary(
       payload.items
         .map((it) => {
@@ -1859,6 +2472,9 @@ export default function App() {
     let targetContainerId: string | null = payload.existing_container_id || null;
     let targetRef = '';
     let newShipmentRecord: SFRecord | null = null;
+    const multiSupIds = Array.from(
+      new Set([effectiveSupplierId, ...(payload.multi_supplier_ids || []), ...payload.items.map((i) => i.supplier_id)].filter(Boolean)),
+    );
 
     if (payload.target_mode === 'new' && payload.new_shipment) {
       targetShipmentId = `rec-shp-${Date.now()}`;
@@ -1868,6 +2484,10 @@ export default function App() {
       const cleanTitle =
         (payload.new_shipment.title || '').trim() ||
         `New ${payload.freight_mode} Booking — ${targetRef}`;
+      const containerType = payload.new_shipment.container_type || (isAir ? 'Air Freight' : '40ft HQ');
+      const spec = CONTAINER_CAPACITY_SPECS[containerType] || CONTAINER_CAPACITY_SPECS['40ft HQ'];
+      const maxCbm = payload.new_shipment.max_cbm || spec.defaultMaxCbm;
+      const maxKg = payload.new_shipment.max_kg || spec.defaultMaxKg;
       const newContainerId = !isAir ? `cnt-${Date.now()}` : null;
       targetContainerId = newContainerId;
 
@@ -1877,9 +2497,11 @@ export default function App() {
               id: newContainerId!,
               shipment_id: targetShipmentId,
               container_no: (payload.new_shipment.container_no || '').trim() || 'TBD-CNT-001',
-              size: payload.new_shipment.container_size || '40HQ',
-              max_cbm: 67.5,
-              max_kg: 26500,
+              size: payload.new_shipment.container_size || containerType,
+              container_type: containerType,
+              seal_no: payload.new_shipment.seal_no || '',
+              max_cbm: maxCbm,
+              max_kg: maxKg,
             },
           ]
         : [];
@@ -1887,31 +2509,45 @@ export default function App() {
       const firstPoId = payload.items[0]?.po_id || null;
       const detailsText =
         payload.items.length > 0
-          ? `Booked ${payload.freight_mode} with ${payload.items.length} PO line(s): ${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} cartons, ${cargoSummary.grossKgText} kg GW, ${cargoSummary.cbmText} CBM.`
-          : `New ${payload.freight_mode} booking created by ${activeProfile.name}. Ready for importer PO item consolidation.`;
+          ? `Planned ${containerType} with ${payload.items.length} PO line(s): ${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} cartons, ${cargoSummary.grossKgText} kg GW, ${cargoSummary.cbmText} CBM.`
+          : `New ${containerType} booking created by ${activeProfile.name}. Ready for PO item consolidation.`;
       newShipmentRecord = {
         id: targetShipmentId,
         kind: 'Shipment',
         reference: targetRef,
         title: cleanTitle,
         supplier_id: effectiveSupplierId,
-        status: 'Booked',
-        currency: 'USD',
-        progress: 25,
-        amount: '0.00',
+        multi_supplier_ids: multiSupIds,
+        status: 'Draft',
+        currency: payload.new_shipment.currency || 'USD',
+        progress: 20,
+        amount: payload.new_shipment.freight_cost || '0.00',
         eta: payload.new_shipment.eta || undefined,
+        etd: payload.new_shipment.etd || undefined,
+        atd: payload.new_shipment.atd || undefined,
         freight_mode: payload.freight_mode,
+        container_type: containerType,
+        shipping_method: payload.new_shipment.shipping_method,
+        freight_forwarder: payload.new_shipment.freight_forwarder || undefined,
+        shipping_line: payload.new_shipment.shipping_line || undefined,
+        booking_ref: payload.new_shipment.booking_ref || undefined,
+        seal_no: payload.new_shipment.seal_no || undefined,
+        voyage: payload.new_shipment.voyage || undefined,
+        freight_quote_ref: payload.new_shipment.freight_quote_ref || undefined,
+        max_cbm: maxCbm,
+        max_kg: maxKg,
         vessel: !isAir ? payload.new_shipment.vessel || 'Vessel TBD' : undefined,
         carrier_name: isAir ? payload.new_shipment.carrier_name || 'Air Cargo Carrier' : undefined,
         tracking_number: isAir ? payload.new_shipment.tracking_number || '' : undefined,
         flight_number: isAir ? payload.new_shipment.flight_number || '' : undefined,
         pol: payload.new_shipment.pol,
         pod: payload.new_shipment.pod,
+        final_destination: payload.new_shipment.final_destination || undefined,
         consignee: 'Global Waves Limited',
         notify_party: 'Global Waves Limited — Import Logistics',
         sf21_purchase_order: firstPoId,
         containers: newContainers,
-        details: detailsText,
+        details: payload.new_shipment.notes || detailsText,
         created_at: now,
         updated_at: now,
       };
@@ -1921,10 +2557,36 @@ export default function App() {
       if (isAir) targetContainerId = null;
     }
 
+    // Check container capacity utilisation before submitting
+    const targetShpForCheck = newShipmentRecord || records.find((r) => r.id === targetShipmentId);
+    if (targetShpForCheck && payload.items.length > 0) {
+      const util = calculateContainerUtilisation(
+        targetShpForCheck,
+        newShipmentRecord ? [] : allocations.filter((a) => a.shipment_id === targetShipmentId),
+        poById,
+        allPOLinesMap,
+        payload.items.map((it) => ({
+          po_id: it.po_id,
+          po_line_id: it.po_line_id,
+          quantity: parsePositiveQty(it.quantity),
+          cartons: it.cartons,
+          cbm: Number(it.cbm || 0),
+          grossKg: Number(it.gross_kg || 0),
+          netKg: Number(it.net_kg || 0),
+        })),
+      );
+      if (util.isOverloaded) {
+        notify(
+          `Container capacity exceeded (${util.cbmUtilizationPct}% volume / ${util.weightUtilizationPct}% weight). Reduce quantities or choose a larger container.`,
+        );
+        return;
+      }
+    }
+
     const createdAllocs: Array<ShipmentAllocation & { supplier_id: string }> = payload.items.map((item, idx) => ({
       id: `alloc-${Date.now()}-${idx}`,
       shipment_id: targetShipmentId,
-      supplier_id: effectiveSupplierId,
+      supplier_id: item.supplier_id || effectiveSupplierId,
       freight_mode: payload.freight_mode,
       container_id: isAir ? null : targetContainerId,
       po_id: item.po_id,
@@ -1938,54 +2600,75 @@ export default function App() {
       created_at: now,
     }));
 
-    runAsync(async () => {
-      await consolidateFreightBatchInFirestore(newShipmentRecord, createdAllocs);
-      if (payload.source_quote_id && newShipmentRecord) {
-        await updateFreightQuoteInFirestore(payload.source_quote_id, {
-          booked_shipment_id: targetShipmentId,
-          updated_at: now,
-        });
+    void (async () => {
+      try {
+        if (createdAllocs.length > 0) {
+          await allocateReadyItemsTransactionInFirestore({
+            newShipment: newShipmentRecord,
+            targetShipmentId,
+            allocations: createdAllocs,
+            existingAllocations: allocations,
+            actorSide: isStaff ? 'importer' : 'supplier',
+            mergedMultiSupplierIds: multiSupIds,
+          });
+        } else {
+          await consolidateFreightBatchInFirestore(newShipmentRecord, []);
+        }
+        if (payload.source_quote_id && newShipmentRecord) {
+          await updateFreightQuoteInFirestore(payload.source_quote_id, {
+            booked_shipment_id: targetShipmentId,
+            updated_at: now,
+          });
+        }
+        if (newShipmentRecord) {
+          await createAlertInFirestore({
+            id: `al-shp-book-${Date.now()}`,
+            record_id: targetShipmentId,
+            supplier_id: effectiveSupplierId,
+            user_id: activeProfile.id,
+            body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name}${
+              payload.items.length === 0 ? ' — ready for PO item consolidation' : ` with ${payload.items.length} item(s)`
+            }.`,
+            seen: false,
+            created_at: now,
+          });
+        }
+        logActivity(
+          'Shipment',
+          targetShipmentId,
+          targetRef,
+          newShipmentRecord && payload.items.length === 0
+            ? 'SHIPMENT_BOOKING_CREATED'
+            : isAir
+            ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT'
+            : 'PO_CONSOLIDATED_TO_CONTAINER',
+          payload.items.length > 0
+            ? `Allocated ${payload.items.length} ready PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
+                isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
+              }).`
+            : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
+          effectiveSupplierId,
+          { new_status: 'Draft', quantity_change: payload.items.length > 0 ? `+${cargoSummary.totalUnits} units` : undefined },
+        );
+        setFreightConsolidatorConfig(null);
+        setActivePOId(null);
+        setShipmentsTab('planning');
+        setPage('Shipments');
+        setActiveShipmentId(targetShipmentId);
+        notify(
+          payload.items.length > 0
+            ? `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`
+            : `Created new ${payload.freight_mode} booking ${targetRef}. You can now consolidate ready items into it.`,
+        );
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (msg.toLowerCase().includes('permission')) {
+          setFatalError(err instanceof Error ? err : new Error(msg));
+        } else {
+          notify(msg);
+        }
       }
-      if (newShipmentRecord) {
-        await createAlertInFirestore({
-          id: `al-shp-book-${Date.now()}`,
-          record_id: targetShipmentId,
-          supplier_id: effectiveSupplierId,
-          user_id: activeProfile.id,
-          body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name}${
-            payload.items.length === 0 ? ' — ready for importer item consolidation' : ''
-          }.`,
-          seen: false,
-          created_at: now,
-        });
-      }
-      logActivity(
-        'Shipment',
-        targetShipmentId,
-        targetRef,
-        newShipmentRecord && payload.items.length === 0
-          ? 'SHIPMENT_BOOKING_CREATED'
-          : isAir
-          ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT'
-          : 'PO_CONSOLIDATED_TO_CONTAINER',
-        payload.items.length > 0
-          ? `Moved ${payload.items.length} PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
-              isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
-            }).`
-          : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
-        effectiveSupplierId,
-      );
-      setFreightConsolidatorConfig(null);
-      setActivePOId(null);
-      setShipmentsTab('shipments');
-      setPage('Shipments');
-      setActiveShipmentId(targetShipmentId);
-      notify(
-        payload.items.length > 0
-          ? `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`
-          : `Created new ${payload.freight_mode} booking ${targetRef}. The importer can now consolidate PO items into it.`,
-      );
-    });
+    })();
   };
 
   const handleCreateFreightQuote = (payload: FreightQuoteSubmitPayload) => {
@@ -2229,18 +2912,51 @@ export default function App() {
     const existingShp = records.find((r) => r.id === shipmentId);
     if (!existingShp) return;
 
+    if (confirmed) {
+      const poById = new Map(records.filter((r) => r.kind === 'PO').map((p) => [p.id, p]));
+      const lineById = new Map<string, POLine>();
+      poById.forEach((p) => (p.po_lines || []).forEach((l) => lineById.set(l.id, l)));
+      const util = calculateContainerUtilisation(
+        existingShp,
+        allocations.filter((a) => a.shipment_id === shipmentId),
+        poById,
+        lineById,
+      );
+      if (util.isOverloaded) {
+        notify(
+          `Cannot confirm container ${existingShp.reference}: capacity overloaded (${util.cbmUtilizationPct}% volume / ${util.weightUtilizationPct}% weight).`,
+        );
+        return;
+      }
+    }
+
+    const nextImpConfirmed = party === 'importer' ? confirmed : Boolean(existingShp.importer_confirmed);
+    const nextSupConfirmed = party === 'supplier' ? confirmed : Boolean(existingShp.supplier_confirmed);
+    const bothConfirmed = nextImpConfirmed && nextSupConfirmed;
+    const nextStatus = bothConfirmed
+      ? 'Confirmed'
+      : nextImpConfirmed && !nextSupConfirmed
+      ? 'Awaiting Supplier Confirmation'
+      : !nextImpConfirmed && nextSupConfirmed
+      ? 'Awaiting Importer Confirmation'
+      : 'Draft';
+
     const patch =
       party === 'importer'
         ? {
             importer_confirmed: confirmed,
             importer_confirmed_by: confirmed ? activeProfile.name : '',
             importer_confirmed_at: confirmed ? now : '',
+            status: isShipmentInDraftPlanning(existingShp) || existingShp.status === 'Confirmed' ? nextStatus : existingShp.status,
+            progress: bothConfirmed ? Math.max(existingShp.progress || 25, 45) : existingShp.progress || 25,
             updated_at: now,
           }
         : {
             supplier_confirmed: confirmed,
             supplier_confirmed_by: confirmed ? activeProfile.name : '',
             supplier_confirmed_at: confirmed ? now : '',
+            status: isShipmentInDraftPlanning(existingShp) || existingShp.status === 'Confirmed' ? nextStatus : existingShp.status,
+            progress: bothConfirmed ? Math.max(existingShp.progress || 25, 45) : existingShp.progress || 25,
             updated_at: now,
           };
 
@@ -2253,25 +2969,208 @@ export default function App() {
         shipmentId,
         existingShp.reference,
         `${party.toUpperCase()}_CONTAINER_CONFIRM`,
-        `${confirmed ? 'Confirmed' : 'Revoked'} ${party} container details on ${existingShp.reference}.`,
+        `${confirmed ? 'Confirmed' : 'Revoked'} ${party} container details on ${existingShp.reference} (${patch.status}).`,
         existingShp.supplier_id,
+        { previous_status: existingShp.status, new_status: patch.status },
       );
-      if (nextShp.importer_confirmed && nextShp.supplier_confirmed) {
+      if (bothConfirmed) {
         await registerDraftBLForShipment(nextShp);
         await createAlertInFirestore({
           id: `al-bl-${Date.now()}`,
           record_id: shipmentId,
           supplier_id: existingShp.supplier_id,
           user_id: activeProfile.id,
-          body: `Both parties confirmed ${existingShp.reference} — Draft Excel Bill of Lading (.xlsx) generated in Custom Docs`,
+          body: `Both parties confirmed ${existingShp.reference} — Status Confirmed & Draft Excel Bill of Lading (.xlsx) generated in Custom Docs`,
           seen: false,
           created_at: now,
         });
-        notify(`Both parties confirmed ${existingShp.reference}. Draft Excel B/L generated in Custom Docs!`);
+        notify(`Both parties confirmed ${existingShp.reference}. Container is now Confirmed and Draft Excel B/L generated!`);
       } else {
-        notify(`${party === 'importer' ? 'Importer' : 'Supplier'} container confirmation updated.`);
+        notify(`${party === 'importer' ? 'Importer' : 'Supplier'} container confirmation updated (${patch.status}).`);
       }
     });
+  };
+
+  const handleTogglePackingVerified = async (shipmentId: string, verified: boolean) => {
+    if (!activeProfile) return;
+    const now = new Date().toISOString();
+    const shp = records.find((r) => r.id === shipmentId);
+    if (!shp) return;
+    runAsync(async () => {
+      await updateRecordInFirestore(shipmentId, {
+        packing_verified: verified,
+        packing_verified_by: verified ? activeProfile.name : '',
+        packing_verified_at: verified ? now : '',
+        updated_at: now,
+      });
+      logActivity(
+        'Shipment',
+        shipmentId,
+        shp.reference,
+        verified ? 'PACKING_VERIFIED' : 'PACKING_UNVERIFIED',
+        `${verified ? 'Verified' : 'Unverified'} packing weights, cartons & CBM on ${shp.reference}.`,
+        shp.supplier_id,
+      );
+      notify(verified ? `Packing details verified for ${shp.reference}.` : `Packing verification cleared.`);
+    });
+  };
+
+  const handleConfirmGoodsReceived = async (shipmentId: string, lines: ReceivingLineDraft[]) => {
+    if (!activeProfile || !isStaff) return;
+    const shp = records.find((r) => r.id === shipmentId);
+    if (!shp || lines.length === 0) return;
+    const now = new Date().toISOString();
+    const affectedPoIds = new Set(lines.map((l) => l.poId));
+    const affectedPOs = records.filter((r) => r.kind === 'PO' && affectedPoIds.has(r.id));
+    const totalRecv = lines.reduce((s, l) => s + l.receivedQty, 0);
+    const totalIssues = lines.reduce((s, l) => s + l.damagedQty + l.missingQty + l.wrongItemQty, 0);
+    const actEntry = buildActivityEntry(
+      'Shipment',
+      shipmentId,
+      shp.reference,
+      'GOODS_RECEIVED_CONFIRMED',
+      `Confirmed goods received for ${shp.reference}: ${totalRecv} good unit(s) received${
+        totalIssues > 0 ? `, ${totalIssues} discrepancy unit(s) logged` : ''
+      }.`,
+      shp.supplier_id,
+      now,
+    );
+    if (!actEntry) return;
+
+    runAsync(async () => {
+      const res = await recordShipmentReceivingBatchInFirestore({
+        shipmentId,
+        receiverName: activeProfile.name,
+        receivingLines: lines,
+        affectedPOs,
+        allAllocations: allocations,
+        alert: {
+          id: `al-recv-${Date.now()}`,
+          record_id: shipmentId,
+          supplier_id: shp.supplier_id,
+          user_id: activeProfile.id,
+          body: `Goods received confirmed on ${shp.reference} (${totalRecv} units${
+            totalIssues > 0 ? `, ${totalIssues} discrepancies` : ''
+          }).`,
+          seen: false,
+          created_at: now,
+        },
+        activity: actEntry,
+      });
+      notify(
+        res.completedPoRefs.length > 0
+          ? `Goods received confirmed for ${shp.reference}. Completed PO(s): ${res.completedPoRefs.join(', ')}.`
+          : `Goods received confirmed for ${shp.reference}. Linked POs remain open for remaining undelivered items.`,
+      );
+    });
+  };
+
+  const handleRaiseClaimFromReceiving = (payload: {
+    poId: string;
+    supplierId: string;
+    sku: string;
+    productName: string;
+    damagedQty: number;
+    missingQty: number;
+    wrongQty: number;
+    shipmentRef: string;
+  }) => {
+    const po = records.find((r) => r.id === payload.poId);
+    const line = (po?.po_lines || []).find((l) => l.internal_sku === payload.sku);
+    const issueQty = payload.damagedQty + payload.missingQty + payload.wrongQty;
+    const estAmt = line ? (issueQty * Number(line.unit_price || 0)).toFixed(2) : '0.00';
+    const category =
+      payload.damagedQty > 0
+        ? 'Damaged Goods'
+        : payload.missingQty > 0
+        ? 'Short Shipment'
+        : 'Wrong Item';
+    handleRaiseClaimTicket({
+      reference: `CLM-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`,
+      title: `${payload.sku} · ${payload.productName} (${payload.shipmentRef})`,
+      supplier_id: payload.supplierId,
+      linked_record_id: payload.poId,
+      claim_sku: payload.sku,
+      claim_product_name: payload.productName,
+      claim_category: category,
+      priority: 'High',
+      currency: po?.currency || 'USD',
+      amount: estAmt,
+      details: `Raised directly from Goods Receiving on ${payload.shipmentRef}: Damaged=${payload.damagedQty}, Missing=${payload.missingQty}, Wrong Item=${payload.wrongQty}.`,
+      attachments: [],
+    });
+    setActiveShipmentId(null);
+    setPage('Claims');
+  };
+
+  // =========================================================================
+  // IMPORTER-ONLY LANDED COST CALCULATOR HANDLERS (STRICTLY CONFIDENTIAL)
+  // =========================================================================
+
+  const handleSaveLandedCostSheet = async (sheet: LandedCostSheet) => {
+    if (!activeProfile || !isStaff) return;
+    await saveLandedCostSheetInFirestore(sheet);
+    logActivity(
+      'LandedCost',
+      sheet.shipment_id,
+      sheet.shipment_ref,
+      'LANDED_COST_SHEET_SAVED',
+      `Updated Landed Cost configuration for ${sheet.shipment_ref} (Basis: ${sheet.quantity_basis}, Status: ${sheet.status}).`,
+      '',
+    );
+    notify(`Saved Landed Cost settings for ${sheet.shipment_ref}.`);
+  };
+
+  const handleSaveShipmentExpense = async (expense: ShipmentExpense, isUpdate: boolean) => {
+    if (!activeProfile || !isStaff) return;
+    await saveShipmentExpenseInFirestore(expense, isUpdate);
+    logActivity(
+      'LandedCost',
+      expense.shipment_id,
+      expense.shipment_ref,
+      isUpdate ? 'LANDED_COST_EXPENSE_UPDATED' : 'LANDED_COST_EXPENSE_ADDED',
+      `${isUpdate ? 'Updated' : 'Added'} ${expense.stage} expense "${expense.custom_category || expense.category}" (${expense.currency} ${expense.amount} = NZD ${expense.nzd_amount}) on ${expense.shipment_ref}.`,
+      '',
+    );
+    notify(`${isUpdate ? 'Updated' : 'Added'} expense on ${expense.shipment_ref}.`);
+  };
+
+  const handleDeleteShipmentExpense = async (expenseId: string, shipmentRef: string) => {
+    if (!activeProfile || !isStaff) return;
+    await deleteShipmentExpenseInFirestore(expenseId);
+    logActivity(
+      'LandedCost',
+      expenseId,
+      shipmentRef,
+      'LANDED_COST_EXPENSE_DELETED',
+      `Deleted shipment expense from ${shipmentRef}.`,
+      '',
+    );
+    notify(`Removed expense from ${shipmentRef}.`);
+  };
+
+  const handleFinaliseLandedCostSheet = async (params: {
+    sheet: LandedCostSheet;
+    historyEntries: SkuLandedCostHistoryEntry[];
+  }) => {
+    if (!activeProfile || !isStaff) return;
+    const now = new Date().toISOString();
+    const actEntry = buildActivityEntry(
+      'LandedCost',
+      params.sheet.shipment_id,
+      params.sheet.shipment_ref,
+      'LANDED_COST_FINALISED',
+      `Finalised & locked Landed Cost for ${params.sheet.shipment_ref} (Rev ${params.sheet.finalised_revision || 1}) across ${params.historyEntries.length} SKU(s).`,
+      '',
+      now,
+    );
+    if (!actEntry) return;
+    await finaliseLandedCostBatchInFirestore({
+      sheet: params.sheet,
+      historyEntries: params.historyEntries,
+      activity: actEntry,
+    });
+    notify(`Finalised & locked Landed Cost for ${params.sheet.shipment_ref}. SKU Cost History updated.`);
   };
 
   const handleUploadCustomDoc = (
@@ -2415,11 +3314,52 @@ export default function App() {
     });
   };
 
+  const buildActivityEntry = (
+    entityType: ActivityEntry['entity_type'],
+    entityId: string,
+    entityRef: string,
+    action: string,
+    summary: string,
+    explicitSupplierId?: string | null,
+    nowIsoOverride?: string,
+  ): (ActivityEntry & { supplier_id: string }) | null => {
+    if (!activeProfile) return null;
+    const nowIso = nowIsoOverride || new Date().toISOString();
+    const actorLoc = resolveUserLocation(activeProfile, suppliers);
+    const localDt = formatDateTimeInTimezone(nowIso, actorLoc.timezone);
+    const derivedSupplierId =
+      explicitSupplierId !== undefined
+        ? explicitSupplierId || ''
+        : records.find((r) => r.id === entityId)?.supplier_id ||
+          products.find((p) => p.id === entityId)?.supplier_id ||
+          activeProfile.supplier_id ||
+          '';
+
+    return {
+      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      happened_at: nowIso,
+      actor_id: activeProfile.id,
+      actor_name: activeProfile.name,
+      actor_role: ROLE_NAMES[activeProfile.team_role],
+      actor_country: actorLoc.country,
+      actor_timezone: actorLoc.timezone,
+      actor_local_datetime: localDt,
+      supplier_id: derivedSupplierId,
+      entity_type: entityType,
+      entity_id: entityId,
+      entity_ref: entityRef,
+      action,
+      summary,
+    };
+  };
+
   const handleRaiseClaimTicket = (payload: {
     reference: string;
     title: string;
     supplier_id: string;
     linked_record_id?: string;
+    claim_sku?: string;
+    claim_product_name?: string;
     claim_category: string;
     priority: 'Low' | 'Medium' | 'High' | 'Critical';
     currency: CurrencyCode;
@@ -2452,6 +3392,8 @@ export default function App() {
       sf21_purchase_order: payload.linked_record_id || null,
       claim_category: payload.claim_category.trim().slice(0, 80),
       priority: payload.priority,
+      claim_sku: payload.claim_sku ? payload.claim_sku.trim().slice(0, 80) : undefined,
+      claim_product_name: payload.claim_product_name ? payload.claim_product_name.trim().slice(0, 200) : undefined,
       claim_attachments: payload.attachments,
       details: payload.details.trim().slice(0, 4000),
       created_at: now,
@@ -2520,129 +3462,532 @@ export default function App() {
     });
   };
 
-  const handleUpdateClaimStatus = (claimId: string, status: string) => {
+  const handleUpdateClaimStatus = async (
+    claimId: string,
+    status: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
-    if (!rec || !activeProfile) return;
+    if (!rec || !activeProfile) {
+      return { ok: false, error: 'Claim record or active user session not found.' };
+    }
     if (!isStaff) {
-      if (rec.status === 'Closed' || rec.status === 'Resolved') {
-        notify('This claim case is already closed and cannot be modified by the supplier.');
-        return;
+      if (isClosedClaimStatus(rec.status)) {
+        return { ok: false, error: 'This claim is already resolved/closed and cannot be modified by the supplier.' };
       }
-      if (status === 'Closed' || status === 'Resolved') {
-        notify('Only the importer can close or resolve a claim ticket.');
-        return;
+      if (isClosedClaimStatus(status)) {
+        return { ok: false, error: 'Only the importer can confirm and resolve a claim.' };
       }
       if (!has('claims')) {
-        notify('Your account does not have permission to update claims.');
-        return;
+        return { ok: false, error: 'Your account does not have permission to update claims.' };
+      }
+      if (rec.supplier_id !== activeProfile.supplier_id) {
+        return { ok: false, error: 'You can only update claims assigned to your own supplier company.' };
       }
     } else if (!isImporterAdmin && !has('claims')) {
-      notify('Your account does not have permission to update claim statuses.');
-      return;
+      return { ok: false, error: 'Your account does not have permission to update claim statuses.' };
     }
-    if ((status === 'Closed' || status === 'Resolved') && !rec?.claim_outcome) {
-      notify('Cannot close claim yet — waiting for the supplier to record the final outcome (Credit Added, Replacement Issued, or Declined).');
-      return;
-    }
-    const nextProgress = status === 'Resolved' || status === 'Closed' ? 100 : rec?.progress ?? 25;
 
-    runAsync(async () => {
-      await updateRecordInFirestore(claimId, { status, progress: nextProgress, updated_at: now });
-      logActivity(
+    if (isClosedClaimStatus(status) && !rec.claim_outcome) {
+      return {
+        ok: false,
+        error:
+          'Cannot resolve claim yet — waiting for the supplier to submit the final outcome (Credit Added, Replacement Issued, or Declined).',
+      };
+    }
+
+    if (inFlightClaimIdsRef.current.has(claimId)) {
+      return { ok: false, error: 'A claim update is already in progress. Please wait a moment.' };
+    }
+    inFlightClaimIdsRef.current.add(claimId);
+
+    try {
+      const nextProgress = computeClaimProgress(status);
+      const actorName = (activeProfile.name || activeProfile.email || 'User').trim().slice(0, 120);
+      const claimPatch: Record<string, unknown> = {
+        status,
+        progress: nextProgress,
+        updated_at: now,
+      };
+      let creditIdToUpdate: string | null = null;
+      let creditPatch: Record<string, unknown> | null = null;
+      let replacementIdToUpdate: string | null = null;
+      let replacementPatch: Record<string, unknown> | null = null;
+
+      if (isStaff && isClosedClaimStatus(status)) {
+        claimPatch.claim_importer_confirmed_by = actorName;
+        claimPatch.claim_importer_confirmed_at = now;
+        if (rec.claim_outcome === 'Credit Added') {
+          creditIdToUpdate = deterministicCreditId(claimId);
+          creditPatch = {
+            status: 'Confirmed',
+            confirmed_by: actorName,
+            confirmed_at: now,
+            updated_at: now,
+          };
+        } else if (rec.claim_outcome === 'Replacement Issued') {
+          claimPatch.claim_replacement_status = 'Received';
+          replacementIdToUpdate = deterministicReplacementId(claimId);
+          replacementPatch = {
+            status: 'Received',
+            received_by: actorName,
+            received_at: now,
+            updated_at: now,
+          };
+        }
+      } else if (isStaff && status === 'Reopened') {
+        if (rec.claim_outcome === 'Credit Added') {
+          creditIdToUpdate = deterministicCreditId(claimId);
+          creditPatch = {
+            status: 'Pending Confirmation',
+            updated_at: now,
+          };
+        }
+      } else if (rec.claim_outcome === 'Replacement Issued' && (status === 'Replacement Pending' || status === 'Replacement In Transit')) {
+        claimPatch.claim_replacement_status = status;
+        replacementIdToUpdate = deterministicReplacementId(claimId);
+        replacementPatch = {
+          status,
+          updated_at: now,
+        };
+      }
+
+      const activityEntry = buildActivityEntry(
         'Claim',
         claimId,
-        rec?.reference || claimId,
-        'CLAIM_STATUS_UPDATED',
-        `Updated claim status to ${status}.`,
-        rec?.supplier_id,
+        rec.reference,
+        isClosedClaimStatus(status) ? 'CLAIM_RESOLVED' : 'CLAIM_STATUS_UPDATED',
+        `Updated claim ${rec.reference} status from "${rec.status}" to "${status}".`,
+        rec.supplier_id,
+        now,
       );
+      if (!activityEntry) {
+        return { ok: false, error: 'Unable to build audit entry for active user.' };
+      }
+
+      await updateClaimWorkflowBatchInFirestore({
+        claimId,
+        claimPatch,
+        creditIdToUpdate,
+        creditPatch,
+        replacementIdToUpdate,
+        replacementPatch,
+        alert: {
+          id: `al-clm-st-${Date.now()}`,
+          record_id: claimId,
+          supplier_id: rec.supplier_id,
+          user_id: activeProfile.id,
+          body: `Claim ${rec.reference}: Status updated to "${status}" by ${actorName}.`,
+          seen: false,
+          created_at: now,
+        },
+        activity: activityEntry,
+      });
+
       notify(
-        status === 'Closed' || status === 'Resolved'
-          ? `Claim ${rec?.reference || ''} ${status.toLowerCase()} with outcome "${rec?.claim_outcome}" and moved to Closed Cases.`
-          : `Claim status updated to ${status}.`,
+        isClosedClaimStatus(status)
+          ? `Claim ${rec.reference} confirmed and resolved with outcome "${rec.claim_outcome}".`
+          : `Claim ${rec.reference} status updated to ${status}.`,
       );
-    });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatClaimActionError(err) };
+    } finally {
+      inFlightClaimIdsRef.current.delete(claimId);
+    }
   };
 
-  const handleRecordClaimOutcome = (
+  const handleRecordClaimOutcome = async (
     claimId: string,
     payload: {
       outcome: ClaimOutcome;
       outcome_amount?: string;
+      outcome_currency?: CurrencyCode;
       outcome_ref?: string;
       outcome_notes?: string;
+      replacement_po_id?: string | null;
+      replacement_shipment_id?: string | null;
     },
-  ) => {
+  ): Promise<{ ok: boolean; error?: string }> => {
     if (!activeProfile || isStaff) {
-      notify('Only the supplier can record the final claim outcome.');
-      return;
+      return { ok: false, error: 'Only an approved supplier user can submit the final claim outcome.' };
     }
     if (!has('claims')) {
-      notify('Your account does not have the "Manage or respond to claims" permission. Ask the importer administrator to enable it in Team & Roles.');
-      return;
+      return {
+        ok: false,
+        error:
+          'Your account does not have the "Manage or respond to claims" permission. Ask the importer administrator to enable it in Team & Roles.',
+      };
     }
-    const now = new Date().toISOString();
     const rec = records.find((r) => r.id === claimId);
-    if (!rec) return;
+    if (!rec) {
+      return { ok: false, error: 'Claim ticket not found. Please refresh the page and try again.' };
+    }
     if (rec.supplier_id !== activeProfile.supplier_id) {
-      notify('You can only record outcomes on claims assigned to your supplier account.');
-      return;
+      return { ok: false, error: 'You can only update claims assigned to your own supplier company.' };
     }
-    if (rec.status === 'Closed' || rec.status === 'Resolved') {
-      notify('This claim case is already closed and its outcome can no longer be edited.');
-      return;
+    if (isClosedClaimStatus(rec.status)) {
+      return { ok: false, error: 'This claim is already resolved and its outcome can no longer be edited.' };
+    }
+    if (inFlightClaimIdsRef.current.has(claimId)) {
+      return { ok: false, error: 'Outcome submission is already in progress. Duplicate submission prevented.' };
     }
 
-    const cleanedValue =
-      payload.outcome === 'Declined'
-        ? ''
-        : payload.outcome_amount
-        ? String(payload.outcome_amount).trim().slice(0, 32)
-        : '';
+    const ordersAndShipmentsForSup = visibleRecords.filter(
+      (r) => (r.kind === 'PO' || r.kind === 'Shipment') && r.supplier_id === rec.supplier_id,
+    );
+    const itemInfo = extractClaimItemInfo(rec, visibleProducts, ordersAndShipmentsForSup);
+    const validation = validateClaimOutcomeInput(payload, rec.currency, itemInfo);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
 
-    const outcomeValueLabel =
-      payload.outcome === 'Replacement Issued' && cleanedValue
-        ? ` (${Number(cleanedValue).toLocaleString()} unit${Number(cleanedValue) === 1 ? '' : 's'})`
-        : payload.outcome === 'Credit Added' && cleanedValue
-        ? ` (${rec.currency} ${cleanedValue})`
-        : '';
+    const normalized = validation.data;
+    const now = new Date().toISOString();
+    const outcomeActorName = (activeProfile.name || activeProfile.email || 'Supplier').trim().slice(0, 120);
 
-    const patch: Record<string, unknown> = {
-      status: 'Supplier Responded',
-      progress: Math.max(rec.progress ?? 25, 75),
-      claim_outcome: payload.outcome,
-      claim_outcome_amount: cleanedValue,
-      claim_outcome_ref: payload.outcome_ref ? payload.outcome_ref.trim().slice(0, 120) : '',
-      claim_outcome_notes: payload.outcome_notes ? payload.outcome_notes.trim().slice(0, 2000) : '',
-      claim_outcome_by: activeProfile.name.slice(0, 120),
+    // Resolve selected PO and Shipment for Replacement Issued
+    const selectedPo = normalized.replacementPoId
+      ? ordersAndShipmentsForSup.find((r) => r.kind === 'PO' && r.id === normalized.replacementPoId) || null
+      : itemInfo.po_id
+      ? ordersAndShipmentsForSup.find((r) => r.kind === 'PO' && r.id === itemInfo.po_id) || null
+      : null;
+
+    const selectedShipment = normalized.replacementShipmentId
+      ? ordersAndShipmentsForSup.find((r) => r.kind === 'Shipment' && r.id === normalized.replacementShipmentId) || null
+      : null;
+
+    const { claimStatus, replacementStatus } = resolveNextStatusAfterSupplierOutcome(
+      normalized.outcome,
+      selectedShipment,
+    );
+
+    const shipmentRefDisplay =
+      normalized.outcome === 'Replacement Issued'
+        ? selectedShipment
+          ? selectedShipment.reference
+          : normalized.outcomeRef || PENDING_SHIPMENT_LABEL
+        : normalized.outcomeRef;
+
+    const claimPatch: Record<string, unknown> = {
+      status: claimStatus,
+      progress: computeClaimProgress(claimStatus),
+      claim_sku: normalized.internalSku,
+      claim_product_name: normalized.productName,
+      claim_outcome: normalized.outcome,
+      claim_outcome_amount: normalized.amountStr,
+      claim_outcome_currency: normalized.currency,
+      claim_outcome_ref:
+        normalized.outcome === 'Replacement Issued'
+          ? shipmentRefDisplay.slice(0, 120)
+          : normalized.outcomeRef,
+      claim_outcome_notes: normalized.outcomeNotes,
+      claim_outcome_by: outcomeActorName,
+      claim_outcome_by_id: activeProfile.id,
       claim_outcome_at: now,
+      claim_replacement_po_id: normalized.outcome === 'Replacement Issued' ? selectedPo?.id || null : null,
+      claim_replacement_shipment_id:
+        normalized.outcome === 'Replacement Issued' ? selectedShipment?.id || null : null,
+      claim_replacement_status:
+        normalized.outcome === 'Replacement Issued' ? replacementStatus || 'Replacement Pending' : null,
       updated_at: now,
     };
 
-    runAsync(async () => {
-      await updateRecordInFirestore(claimId, patch);
-      await createAlertInFirestore({
-        id: `al-clm-out-${Date.now()}`,
-        record_id: claimId,
-        supplier_id: rec.supplier_id,
-        user_id: activeProfile.id,
-        body: `Claim ${rec.reference}: Supplier recorded final outcome "${payload.outcome}"${outcomeValueLabel}`,
-        seen: false,
-        created_at: now,
-      });
-      logActivity(
-        'Claim',
+    const creditId = deterministicCreditId(claimId);
+    const replId = deterministicReplacementId(claimId);
+
+    const creditRecord: SupplierCreditRecord | null =
+      normalized.outcome === 'Credit Added'
+        ? {
+            id: creditId,
+            claim_id: claimId,
+            claim_ref: rec.reference,
+            supplier_id: rec.supplier_id,
+            po_id: selectedPo?.id || itemInfo.po_id || null,
+            po_ref: selectedPo?.reference || itemInfo.po_ref || '',
+            internal_sku: normalized.internalSku,
+            product_name: normalized.productName,
+            currency: normalized.currency,
+            amount: normalized.amountStr,
+            credit_ref: normalized.outcomeRef,
+            notes: normalized.outcomeNotes,
+            status: 'Pending Confirmation',
+            submitted_by: outcomeActorName,
+            submitted_by_id: activeProfile.id,
+            submitted_at: now,
+            updated_at: now,
+          }
+        : null;
+
+    const replacementRecord: ClaimReplacementRecord | null =
+      normalized.outcome === 'Replacement Issued'
+        ? {
+            id: replId,
+            claim_id: claimId,
+            claim_ref: rec.reference,
+            supplier_id: rec.supplier_id,
+            internal_sku: normalized.internalSku,
+            product_name: normalized.productName,
+            quantity: normalized.replacementQty,
+            linked_po_id: selectedPo?.id || null,
+            linked_po_ref: selectedPo?.reference || '',
+            linked_shipment_id: selectedShipment?.id || null,
+            shipment_ref: shipmentRefDisplay.slice(0, 120),
+            status: replacementStatus || 'Replacement Pending',
+            affects_po_payable: false,
+            notes: normalized.outcomeNotes,
+            submitted_by: outcomeActorName,
+            submitted_by_id: activeProfile.id,
+            submitted_at: now,
+            updated_at: now,
+          }
+        : null;
+
+    const outcomeSummaryLabel =
+      normalized.outcome === 'Credit Added'
+        ? `${normalized.currency} ${normalized.amountStr} credit added (linked to Supplier Credits)`
+        : normalized.outcome === 'Replacement Issued'
+        ? `${normalized.replacementQty} unit${normalized.replacementQty === 1 ? '' : 's'} of ${normalized.internalSku} (${shipmentRefDisplay}; no PO payable increase)`
+        : `Declined — "${normalized.outcomeNotes.slice(0, 140)}"`;
+
+    const activityEntry = buildActivityEntry(
+      'Claim',
+      claimId,
+      rec.reference,
+      'SUPPLIER_OUTCOME_SUBMITTED',
+      `Supplier ${outcomeActorName} (${activeProfile.id}) submitted outcome "${normalized.outcome}": ${outcomeSummaryLabel}. Claim moved to "${claimStatus}".`,
+      rec.supplier_id,
+      now,
+    );
+    if (!activityEntry) {
+      return { ok: false, error: 'Unable to record audit trail for active user.' };
+    }
+
+    inFlightClaimIdsRef.current.add(claimId);
+    try {
+      await submitClaimOutcomeBatchInFirestore({
         claimId,
-        rec.reference,
-        'CLAIM_OUTCOME_RECORDED',
-        `Supplier recorded final claim outcome "${payload.outcome}"${outcomeValueLabel}${
-          payload.outcome_ref ? ` · Ref: ${payload.outcome_ref}` : ''
-        }.`,
-        rec.supplier_id,
+        claimPatch,
+        creditRecord,
+        replacementRecord,
+        supersedeCreditId: normalized.outcome !== 'Credit Added' ? creditId : null,
+        cancelReplacementId: normalized.outcome !== 'Replacement Issued' ? replId : null,
+        alert: {
+          id: `al-clm-out-${Date.now()}`,
+          record_id: claimId,
+          supplier_id: rec.supplier_id,
+          user_id: activeProfile.id,
+          body: `Claim ${rec.reference}: Supplier submitted "${normalized.outcome}" — ${outcomeSummaryLabel}. Status: ${claimStatus}.`,
+          seen: false,
+          created_at: now,
+        },
+        activity: activityEntry,
+      });
+
+      notify(
+        `Final outcome "${normalized.outcome}" saved for ${rec.reference}. Status is now "${claimStatus}" awaiting importer confirmation.`,
       );
-      notify(`Submitted final outcome "${payload.outcome}"${outcomeValueLabel} on ${rec.reference}.`);
-    });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatClaimActionError(err) };
+    } finally {
+      inFlightClaimIdsRef.current.delete(claimId);
+    }
+  };
+
+  const handleConfirmClaimOutcome = async (
+    claimId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!activeProfile || !isStaff) {
+      return { ok: false, error: 'Only importer staff can confirm and resolve a claim outcome.' };
+    }
+    if (!isImporterAdmin && !has('claims')) {
+      return { ok: false, error: 'Your account does not have permission to confirm claim outcomes.' };
+    }
+    return handleUpdateClaimStatus(claimId, 'Resolved');
+  };
+
+  const handleDisputeOrReopenClaim = async (
+    claimId: string,
+    disputeNote: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!activeProfile || !isStaff) {
+      return { ok: false, error: 'Only importer staff can dispute or reopen a claim.' };
+    }
+    if (!isImporterAdmin && !has('claims')) {
+      return { ok: false, error: 'Your account does not have permission to reopen claims.' };
+    }
+    const rec = records.find((r) => r.id === claimId);
+    if (!rec) {
+      return { ok: false, error: 'Claim record not found.' };
+    }
+    const cleanNote = disputeNote.trim().slice(0, 2000);
+    if (rec.claim_outcome === 'Declined' && cleanNote.length < 3) {
+      return { ok: false, error: 'Please enter a short reason for disputing or reopening this declined claim.' };
+    }
+    if (inFlightClaimIdsRef.current.has(claimId)) {
+      return { ok: false, error: 'A claim update is already in progress. Please wait.' };
+    }
+
+    const now = new Date().toISOString();
+    const actorName = (activeProfile.name || activeProfile.email || 'Importer').trim().slice(0, 120);
+    const activityEntry = buildActivityEntry(
+      'Claim',
+      claimId,
+      rec.reference,
+      'CLAIM_DISPUTED_REOPENED',
+      `Importer ${actorName} (${activeProfile.id}) ${
+        rec.claim_outcome === 'Declined' ? 'disputed the declined decision and reopened' : 'reopened'
+      } claim ${rec.reference}${cleanNote ? `: "${cleanNote}"` : ''}.`,
+      rec.supplier_id,
+      now,
+    );
+    if (!activityEntry) {
+      return { ok: false, error: 'Unable to record audit entry for active user.' };
+    }
+
+    inFlightClaimIdsRef.current.add(claimId);
+    try {
+      await updateClaimWorkflowBatchInFirestore({
+        claimId,
+        claimPatch: {
+          status: 'Reopened',
+          progress: computeClaimProgress('Reopened'),
+          claim_dispute_note: cleanNote,
+          updated_at: now,
+        },
+        creditIdToUpdate: rec.claim_outcome === 'Credit Added' ? deterministicCreditId(claimId) : null,
+        creditPatch:
+          rec.claim_outcome === 'Credit Added'
+            ? { status: 'Pending Confirmation', updated_at: now }
+            : null,
+        alert: {
+          id: `al-clm-reopen-${Date.now()}`,
+          record_id: claimId,
+          supplier_id: rec.supplier_id,
+          user_id: activeProfile.id,
+          body: `Claim ${rec.reference}: Importer ${actorName} ${
+            rec.claim_outcome === 'Declined' ? 'disputed decision & reopened' : 'reopened'
+          } this claim${cleanNote ? ` — "${cleanNote.slice(0, 120)}"` : ''}.`,
+          seen: false,
+          created_at: now,
+        },
+        activity: activityEntry,
+      });
+
+      notify(`Claim ${rec.reference} reopened and supplier notified.`);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatClaimActionError(err) };
+    } finally {
+      inFlightClaimIdsRef.current.delete(claimId);
+    }
+  };
+
+  const handleAllocateReplacementShipment = async (
+    claimId: string,
+    shipmentId: string | null,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!activeProfile) {
+      return { ok: false, error: 'Active user session required.' };
+    }
+    const rec = records.find((r) => r.id === claimId);
+    if (!rec) {
+      return { ok: false, error: 'Claim ticket not found.' };
+    }
+    if (!isStaff) {
+      if (rec.supplier_id !== activeProfile.supplier_id) {
+        return { ok: false, error: 'You can only update replacements on your own supplier claims.' };
+      }
+      if (!has('claims')) {
+        return { ok: false, error: 'Your account does not have permission to update claims.' };
+      }
+    } else if (!isImporterAdmin && !has('claims')) {
+      return { ok: false, error: 'Your account does not have permission to update claim replacements.' };
+    }
+    if (isClosedClaimStatus(rec.status)) {
+      return { ok: false, error: 'Resolved claims cannot have their replacement shipment changed.' };
+    }
+    if (inFlightClaimIdsRef.current.has(claimId)) {
+      return { ok: false, error: 'An update is already in progress for this claim.' };
+    }
+
+    const shipment = shipmentId
+      ? visibleRecords.find((r) => r.kind === 'Shipment' && r.id === shipmentId && r.supplier_id === rec.supplier_id) ||
+        null
+      : null;
+
+    if (shipmentId && !shipment) {
+      return { ok: false, error: 'Selected shipment does not exist or belongs to a different supplier.' };
+    }
+
+    const nextReplStatus =
+      shipment && isShipmentInTransitStatus(shipment.status)
+        ? ('Replacement In Transit' as const)
+        : ('Replacement Pending' as const);
+    const shipmentRefLabel = shipment ? shipment.reference : PENDING_SHIPMENT_LABEL;
+    const now = new Date().toISOString();
+    const actorName = (activeProfile.name || activeProfile.email || 'User').trim().slice(0, 120);
+
+    const activityEntry = buildActivityEntry(
+      'Claim',
+      claimId,
+      rec.reference,
+      'REPLACEMENT_SHIPMENT_ALLOCATED',
+      `${actorName} (${activeProfile.id}) ${
+        shipment ? `allocated replacement units to shipment ${shipment.reference}` : 'set replacement shipment to Pending Shipment Allocation'
+      } (${nextReplStatus}; no PO payable increase).`,
+      rec.supplier_id,
+      now,
+    );
+    if (!activityEntry) {
+      return { ok: false, error: 'Unable to record audit entry.' };
+    }
+
+    inFlightClaimIdsRef.current.add(claimId);
+    try {
+      await updateClaimWorkflowBatchInFirestore({
+        claimId,
+        claimPatch: {
+          status: nextReplStatus,
+          progress: computeClaimProgress(nextReplStatus),
+          claim_replacement_shipment_id: shipment?.id || null,
+          claim_replacement_status: nextReplStatus,
+          claim_outcome_ref: shipmentRefLabel.slice(0, 120),
+          updated_at: now,
+        },
+        replacementIdToUpdate: deterministicReplacementId(claimId),
+        replacementPatch: {
+          linked_shipment_id: shipment?.id || null,
+          shipment_ref: shipmentRefLabel.slice(0, 120),
+          status: nextReplStatus,
+          updated_at: now,
+        },
+        alert: {
+          id: `al-clm-repl-${Date.now()}`,
+          record_id: claimId,
+          supplier_id: rec.supplier_id,
+          user_id: activeProfile.id,
+          body: `Claim ${rec.reference}: Replacement ${
+            shipment ? `allocated to shipment ${shipment.reference}` : 'set to Pending Shipment Allocation'
+          } (${nextReplStatus}).`,
+          seen: false,
+          created_at: now,
+        },
+        activity: activityEntry,
+      });
+
+      notify(
+        shipment
+          ? `Replacement on ${rec.reference} linked to shipment ${shipment.reference} (${nextReplStatus}).`
+          : `Replacement on ${rec.reference} set to Pending Shipment Allocation.`,
+      );
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: formatClaimActionError(err) };
+    } finally {
+      inFlightClaimIdsRef.current.delete(claimId);
+    }
   };
 
   const handleRecordPayment = (payload: {
@@ -2810,7 +4155,7 @@ export default function App() {
       <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
         <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3 shadow-sm">
           <div className="text-xs font-semibold text-[#1D5CF0]">Global Waves Limited</div>
-          <h1 className="text-xl font-bold text-[#0F172A]">SupplyFlow Portal</h1>
+          <h1 className="text-xl font-bold text-[#0F172A]">SupplyFlow – Global Waves Limited</h1>
           <p className="text-sm text-slate-500">Verifying your Google account and workspace access...</p>
         </div>
       </div>
@@ -2829,10 +4174,8 @@ export default function App() {
               <div className="border-b border-slate-200 pb-5">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1D5CF0]">
                   <span>Global Waves Limited</span>
-                  <span aria-hidden="true">·</span>
-                  <span>V2.2</span>
                 </div>
-                <h1 className="mt-1.5 text-2xl font-bold text-[#0F172A]">SupplyFlow</h1>
+                <h1 className="mt-1.5 text-2xl font-bold text-[#0F172A]">SupplyFlow – Global Waves Limited</h1>
                 <p className="mt-2 text-sm text-slate-500">
                   Sign in with your Google account to access purchasing, shipments, customs documents, and supplier collaboration.
                 </p>
@@ -3084,13 +4427,15 @@ export default function App() {
     : true;
   const activeCreditAccountsCount = (() => {
     const map = new Map<string, number>();
-    for (const r of visibleRecords) {
-      if (r.kind === 'Claim' && r.claim_outcome === 'Credit Added') {
-        const amt = Number(r.claim_outcome_amount || r.amount || 0);
-        if (Number.isFinite(amt) && amt > 0) {
-          const key = `${r.supplier_id}::${r.currency}`;
-          map.set(key, (map.get(key) || 0) + amt);
-        }
+    const effectiveCredits = buildEffectiveSupplierCredits(
+      visibleSupplierCredits,
+      visibleRecords.filter((r) => r.kind === 'Claim'),
+      visibleRecords.filter((r) => r.kind === 'PO'),
+    );
+    for (const c of effectiveCredits) {
+      if (Number.isFinite(c.amount) && c.amount > 0) {
+        const key = `${c.supplier_id}::${c.currency}`;
+        map.set(key, (map.get(key) || 0) + c.amount);
       }
     }
     for (const inst of visiblePaymentInstallments) {
@@ -3144,9 +4489,20 @@ export default function App() {
       icon: <Ship className="h-4 w-4" />,
       show: isStaff ? has('shipping') || activeProfile.team_role === 'admin' : canSupplierShip,
       badge:
-        (isStaff
-          ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
-          : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length) || undefined,
+        (getReadyToShipItems(
+          visibleRecords.filter((r) => r.kind === 'PO'),
+          allocations,
+        ).length +
+          (isStaff
+            ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
+            : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length)) ||
+        undefined,
+    },
+    {
+      id: 'Landed Cost',
+      label: 'Landed Cost',
+      icon: <Calculator className="h-4 w-4" />,
+      show: isStaff,
     },
     {
       id: 'Custom Docs',
@@ -3200,6 +4556,12 @@ export default function App() {
       icon: <Users className="h-4 w-4" />,
       show: isImporterAdmin,
       badge: pendingRequestCount || undefined,
+    },
+    {
+      id: 'Settings',
+      label: 'Settings & Data',
+      icon: <Settings className="h-4 w-4" />,
+      show: isImporterAdmin,
     },
     {
       id: 'Deliverables & Zip',
@@ -3270,8 +4632,13 @@ export default function App() {
     return visibleRecords
       .filter((r) => r.kind === kind)
       .filter((r) => {
-        if (kind === 'Shipment' && shipmentModeFilter !== 'All') {
-          return (r.freight_mode || 'Container') === shipmentModeFilter;
+        if (kind === 'Shipment') {
+          if (shipmentModeFilter !== 'All' && (r.freight_mode || 'Container') !== shipmentModeFilter) {
+            return false;
+          }
+          if (shipmentsTab !== 'ready' && shipmentsTab !== 'quotes') {
+            return getShipmentWorkflowTab(r) === shipmentsTab;
+          }
         }
         if (kind === 'RFQ' && rfqStatusFilter !== 'All') {
           const lines = r.rfq_lines || [];
@@ -3317,6 +4684,7 @@ export default function App() {
         <button
           type="button"
           onClick={() => setPage('Dashboard')}
+          title="SupplyFlow – Global Waves Limited"
           className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
         >
           <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" fill="none" aria-hidden="true">
@@ -3328,9 +4696,6 @@ export default function App() {
           <div className="min-w-0 leading-tight">
             <div className="flex items-center gap-2">
               <span className="text-[18px] font-bold tracking-tight text-white">SupplyFlow</span>
-              <span className="rounded bg-[#1D5CF0] px-1.5 py-0.5 text-[10px] font-bold text-white font-mono-tabular">
-                V2.2
-              </span>
             </div>
             <div className="text-[11px] text-slate-300 truncate max-w-[170px]">{orgDisplayTitle}</div>
           </div>
@@ -3530,32 +4895,41 @@ export default function App() {
                 canApprove={has('approve')}
                 orgTitle={orgDisplayTitle}
                 records={visibleRecords}
-                allRecordsCount={records.length}
+                catalogue={visibleProducts}
                 suppliers={visibleSuppliers}
                 allocations={allocations}
                 customDocs={visibleCustomDocs}
                 paymentInstallments={visiblePaymentInstallments}
+                landedCostSheets={isStaff ? landedCostSheets : []}
                 activity={visibleActivity}
                 alerts={visibleAlerts}
-                seedingBusy={seedingBusy}
                 onNavigate={(nextPage) => setPage(nextPage)}
+                onOpenShipmentsTab={(tab) => {
+                  setShipmentsTab(tab);
+                  setPage('Shipments');
+                }}
                 onNewRFQ={() => setActiveRFQ('new')}
                 onOpenConsolidator={() => setShowConsolidator(true)}
                 onOpenRFQ={(rfq) => setActiveRFQ(rfq)}
                 onOpenPO={(poId) => setActivePOId(poId)}
                 onOpenShipment={(shpId) => setActiveShipmentId(shpId)}
-                onSeedSampleData={() => void handleSeedTestData()}
               />
             )}
 
           {page === 'Products' && (
             <CatalogueView
-              products={visibleProducts}
+              catalogue={visibleProducts}
               suppliers={visibleSuppliers}
+              priceHistory={priceHistory}
+              records={visibleRecords}
+              allocations={allocations}
+              skuLandedCostHistory={isStaff ? skuCostHistory : []}
               isStaff={isStaff}
-              canEdit={has('orders') || has('suppliers')}
-              onBulkImport={handleBulkImportProducts}
-              onAddProduct={handleAddSingleProduct}
+              isAdmin={isImporterAdmin}
+              canWrite={isStaff && (has('orders') || has('suppliers'))}
+              onSaveProduct={handleSaveProduct}
+              onBulkImportProducts={handleBulkImportProducts}
+              onArchiveOrRestoreProduct={handleArchiveOrRestoreProduct}
             />
           )}
 
@@ -3906,51 +5280,121 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Shipments Sub-Tabs: Active Shipments vs Container & Air Freight Booking Quotes */}
-              <div className="inline-flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 gap-1">
-                <button
-                  type="button"
-                  onClick={() => setShipmentsTab('shipments')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    shipmentsTab === 'shipments'
-                      ? 'bg-[#1D5CF0] text-white'
-                      : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <Ship className="h-3.5 w-3.5" />
-                  Shipments &amp; Containers ({visibleRecords.filter((r) => r.kind === 'Shipment').length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShipmentsTab('quotes')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    shipmentsTab === 'quotes'
-                      ? 'bg-[#1D5CF0] text-white'
-                      : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-                >
-                  <BadgeDollarSign className="h-3.5 w-3.5" />
-                  <span>
-                    {isStaff ? 'Freight Booking Quotes' : 'Quotes for Booking Container'} ({visibleFreightQuotes.length})
-                  </span>
-                  {(() => {
-                    const actionCount = isStaff
-                      ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
-                      : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length;
-                    return actionCount > 0 ? (
-                      <span
-                        className={`ml-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular ${
-                          shipmentsTab === 'quotes' ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-900'
+              {/* Connected 7-Stage Shipments Workflow Tabs + Freight Booking Quotes */}
+              {(() => {
+                const allShipmentsList = visibleRecords.filter((r) => r.kind === 'Shipment');
+                const readyCount = getReadyToShipItems(
+                  visibleRecords.filter((r) => r.kind === 'PO'),
+                  allocations,
+                ).length;
+                const tabDefs: Array<{ key: ShipmentsWorkflowTab; label: string; count: number }> = [
+                  { key: 'ready', label: 'Ready to Ship', count: readyCount },
+                  {
+                    key: 'planning',
+                    label: 'Container Planning',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'planning').length,
+                  },
+                  {
+                    key: 'confirmed',
+                    label: 'Confirmed / Dispatch',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'confirmed').length,
+                  },
+                  {
+                    key: 'in_transit',
+                    label: 'In Transit',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'in_transit').length,
+                  },
+                  {
+                    key: 'customs',
+                    label: 'Customs Clearance',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'customs').length,
+                  },
+                  {
+                    key: 'delivered',
+                    label: 'Delivered',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'delivered').length,
+                  },
+                  {
+                    key: 'history',
+                    label: 'History',
+                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'history').length,
+                  },
+                  {
+                    key: 'quotes',
+                    label: isStaff ? 'Freight Quotes' : 'Container Quotes',
+                    count: visibleFreightQuotes.length,
+                  },
+                ];
+                return (
+                  <div className="flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 gap-1">
+                    {tabDefs.map((t) => (
+                      <button
+                        key={t.key}
+                        type="button"
+                        onClick={() => setShipmentsTab(t.key)}
+                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                          shipmentsTab === t.key
+                            ? 'bg-[#1D5CF0] text-white'
+                            : 'text-slate-600 hover:bg-slate-50'
                         }`}
                       >
-                        {actionCount}
-                      </span>
-                    ) : null;
-                  })()}
-                </button>
-              </div>
+                        <span>{t.label}</span>
+                        <span
+                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular ${
+                            shipmentsTab === t.key
+                              ? 'bg-white/20 text-white'
+                              : t.key === 'ready' && t.count > 0
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {t.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
 
-              {shipmentsTab === 'quotes' ? (
+              {shipmentsTab === 'ready' ? (
+                <ReadyToShipPanel
+                  purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+                  shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
+                  allocations={allocations}
+                  suppliers={visibleSuppliers}
+                  isStaff={isStaff}
+                  canManageShipments={isStaff ? has('shipping') || has('orders') : canSupplierShip}
+                  onCreateNewContainerWithItems={(items) => {
+                    const qtyMap: Record<string, string> = {};
+                    items.forEach((it) => {
+                      qtyMap[it.lineId] = it.qty;
+                    });
+                    setFreightConsolidatorConfig({
+                      initialPO: items[0]?.po || null,
+                      initialLineIds: items.map((i) => i.lineId),
+                      initialQtyByLineId: qtyMap,
+                      initialShipment: null,
+                      initialTargetMode: 'new',
+                      prefillFromQuote: null,
+                    });
+                  }}
+                  onAddItemsToDraftContainer={(shipment, items) => {
+                    const qtyMap: Record<string, string> = {};
+                    items.forEach((it) => {
+                      qtyMap[it.lineId] = it.qty;
+                    });
+                    setFreightConsolidatorConfig({
+                      initialPO: items[0]?.po || null,
+                      initialLineIds: items.map((i) => i.lineId),
+                      initialQtyByLineId: qtyMap,
+                      initialShipment: shipment,
+                      initialTargetMode: 'existing',
+                      prefillFromQuote: null,
+                    });
+                  }}
+                  onOpenPO={(po) => setActivePOId(po.id)}
+                />
+              ) : shipmentsTab === 'quotes' ? (
                 <FreightQuotesView
                   quotes={visibleFreightQuotes}
                   purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
@@ -3974,7 +5418,8 @@ export default function App() {
                       : undefined
                   }
                   onOpenShipment={(shpId) => {
-                    setShipmentsTab('shipments');
+                    const target = visibleRecords.find((r) => r.id === shpId);
+                    setShipmentsTab(target ? getShipmentWorkflowTab(target) : 'planning');
                     setActiveShipmentId(shpId);
                   }}
                 />
@@ -4299,6 +5744,9 @@ export default function App() {
               products={visibleProducts}
               suppliers={visibleSuppliers}
               messages={visibleMessages}
+              supplierCredits={visibleSupplierCredits}
+              claimReplacements={visibleClaimReplacements}
+              claimActivities={visibleActivity.filter((a) => a.entity_type === 'Claim')}
               isStaff={isStaff}
               canRaiseClaim={isImporterAdmin || has('claims')}
               canRecordOutcome={!isStaff && has('claims')}
@@ -4309,6 +5757,9 @@ export default function App() {
               onSendClaimMessage={handleSendClaimMessage}
               onUpdateClaimStatus={handleUpdateClaimStatus}
               onRecordClaimOutcome={handleRecordClaimOutcome}
+              onConfirmClaimOutcome={handleConfirmClaimOutcome}
+              onDisputeOrReopenClaim={handleDisputeOrReopenClaim}
+              onAllocateReplacementShipment={handleAllocateReplacementShipment}
               onOpenSupplierCredits={canAccessSupplierCredits ? () => setPage('Supplier Credits') : undefined}
             />
           )}
@@ -4316,6 +5767,7 @@ export default function App() {
           {page === 'Supplier Credits' && canAccessSupplierCredits && (
             <SupplierCreditsView
               claims={visibleRecords.filter((r) => r.kind === 'Claim')}
+              supplierCredits={visibleSupplierCredits}
               payments={visibleRecords.filter((r) => r.kind === 'Payment')}
               purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
               suppliers={visibleSuppliers}
@@ -4534,6 +5986,53 @@ export default function App() {
             </div>
           )}
 
+          {page === 'Landed Cost' && isStaff && (
+            <LandedCostView
+              currentUser={activeProfile}
+              isStaff={isStaff}
+              isAdmin={isImporterAdmin}
+              shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
+              purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+              allocations={allocations}
+              suppliers={visibleSuppliers}
+              supplierCredits={visibleSupplierCredits}
+              landedCostSheets={landedCostSheets}
+              shipmentExpenses={shipmentExpenses}
+              skuCostHistory={skuCostHistory}
+              onSaveSheet={handleSaveLandedCostSheet}
+              onSaveExpense={handleSaveShipmentExpense}
+              onDeleteExpense={handleDeleteShipmentExpense}
+              onFinaliseSheet={handleFinaliseLandedCostSheet}
+              onNotify={notify}
+            />
+          )}
+
+          {page === 'Settings' && isImporterAdmin && (
+            <SettingsTestDataView
+              currentUserName={activeProfile.name}
+              isAdmin={isImporterAdmin}
+              records={records}
+              allocations={allocations}
+              customDocs={customDocs}
+              paymentInstallments={paymentInstallments}
+              alerts={alerts}
+              messages={messages}
+              activity={activity}
+              freightQuotes={freightQuotes}
+              supplierCredits={supplierCredits}
+              claimReplacements={claimReplacements}
+              landedCostSheets={landedCostSheets}
+              shipmentExpenses={shipmentExpenses}
+              skuLandedCostHistory={skuCostHistory}
+              priceHistory={priceHistory}
+              catalogue={products}
+              users={profiles}
+              suppliers={suppliers}
+              onExecuteCleanup={handleExecuteAdminCleanup}
+              onArchiveProductsBatch={handleArchiveProductsBatch}
+            />
+          )}
+
           {page === 'Deliverables & Zip' && activeProfile.role === 'importer' && <DeliverablesView />}
           </div>
         </main>
@@ -4550,6 +6049,7 @@ export default function App() {
           suppliers={visibleSuppliers}
           catalogue={visibleProducts}
           priceHistory={priceHistory}
+          skuLandedCostHistory={isStaff ? skuCostHistory : []}
           transferredPoRefByLineId={transferredPoRefByRfqLineId}
           isStaff={isStaff}
           canWrite={has('orders')}
@@ -4584,11 +6084,17 @@ export default function App() {
           lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
           initialPO={freightConsolidatorConfig.initialPO}
           initialLineIds={freightConsolidatorConfig.initialLineIds}
+          initialQtyByLineId={freightConsolidatorConfig.initialQtyByLineId}
           initialShipment={freightConsolidatorConfig.initialShipment || null}
+          initialTargetMode={freightConsolidatorConfig.initialTargetMode}
           prefillFromQuote={freightConsolidatorConfig.prefillFromQuote || null}
           onClose={() => setFreightConsolidatorConfig(null)}
           onSubmitConsolidation={handleConsolidatePOItemsToFreight}
-          onRemoveAllocation={isImporterAdmin ? handleDeleteAllocation : undefined}
+          onRemoveAllocation={
+            isImporterAdmin || (isStaff && has('shipping')) || canSupplierShip
+              ? handleDeleteAllocation
+              : undefined
+          }
         />
       )}
 
@@ -4612,6 +6118,8 @@ export default function App() {
           onClose={() => setActivePOId(null)}
           onUpdateLines={handleUpdatePOLines}
           onConfirmLines={handleConfirmPOLines}
+          onUpdateProduction={handleUpdatePOProduction}
+          onMoveReadyToShipments={handleMoveReadyItemsToShipments}
           onOpenConsolidateFreight={(po, preselectedIds) => {
             setFreightConsolidatorConfig({ initialPO: po, initialLineIds: preselectedIds });
           }}
@@ -4636,7 +6144,15 @@ export default function App() {
         <ShipmentModal
           shipment={activeShipment}
           supplier={suppliers.find((s) => s.id === activeShipment.supplier_id)}
-          supplierPOs={visibleRecords.filter((r) => r.kind === 'PO' && r.supplier_id === activeShipment.supplier_id)}
+          suppliers={visibleSuppliers}
+          supplierPOs={
+            isStaff
+              ? visibleRecords.filter((r) => r.kind === 'PO')
+              : visibleRecords.filter((r) => r.kind === 'PO' && r.supplier_id === activeShipment.supplier_id)
+          }
+          allDraftShipments={visibleRecords.filter(
+            (r) => r.kind === 'Shipment' && r.id !== activeShipment.id && isShipmentInDraftPlanning(r),
+          )}
           allocations={allocations}
           linkedCustomDocs={getCustomDocsForRecord(activeShipment.id, visibleCustomDocs, customDocLinkIndex, 'Shipment')}
           recordById={visibleRecordById}
@@ -4648,14 +6164,29 @@ export default function App() {
           onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
           onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
           onAddAllocation={handleAddAllocation}
-          onDeleteAllocation={isImporterAdmin ? handleDeleteAllocation : undefined}
+          onDeleteAllocation={
+            isImporterAdmin ||
+            (!isShipmentLockedForEdits(activeShipment) &&
+              (isStaff ? has('shipping') || has('orders') : canSupplierShip))
+              ? handleDeleteAllocation
+              : undefined
+          }
+          onTransferAllocation={
+            !isShipmentLockedForEdits(activeShipment) &&
+            (isStaff ? has('shipping') || has('orders') : canSupplierShip)
+              ? handleTransferAllocation
+              : undefined
+          }
           onAddContainer={handleAddContainer}
           onUpdateShipmentMeta={handleUpdateShipmentMeta}
           onConfirmContainerDetails={handleConfirmContainerDetails}
+          onTogglePackingVerified={handleTogglePackingVerified}
           onGenerateDraftBL={async (shp) => {
             await registerDraftBLForShipment(shp);
             notify(`Downloaded Draft Excel B/L for ${shp.reference}.`);
           }}
+          onConfirmGoodsReceived={isStaff ? handleConfirmGoodsReceived : undefined}
+          onRaiseClaimFromReceiving={isStaff ? handleRaiseClaimFromReceiving : undefined}
         />
       )}
 

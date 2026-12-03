@@ -1,9 +1,26 @@
 import React, { useMemo, useState } from 'react';
-import { Check, Clock, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Clock, FileUp, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
 import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
+import {
+  buildRfqAutoPopulateFromProduct,
+  findProductByNormalizedSku,
+  findSupplierSkuConflict,
+  normalizeSku,
+  resolveSupplierSkuForProduct,
+} from '../lib/catalogueEngine';
 import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
+import { isRfqLineQuoted } from '../lib/procurementWorkflow';
 import type { RFQApprovalTransferMode } from '../lib/rfqConsolidation';
-import type { CatalogueProduct, CurrencyCode, MediaAttachment, PriceHistoryEntry, RFQLine, SFRecord, Supplier } from '../lib/types';
+import type {
+  CatalogueProduct,
+  CurrencyCode,
+  MediaAttachment,
+  PriceHistoryEntry,
+  RFQLine,
+  SFRecord,
+  SkuLandedCostHistoryEntry,
+  Supplier,
+} from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
 
 interface RFQModalProps {
@@ -11,6 +28,7 @@ interface RFQModalProps {
   suppliers: Supplier[];
   catalogue: CatalogueProduct[];
   priceHistory: PriceHistoryEntry[];
+  skuLandedCostHistory?: SkuLandedCostHistoryEntry[];
   transferredPoRefByLineId?: Map<string, string>;
   isStaff: boolean;
   canWrite: boolean;
@@ -44,6 +62,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   suppliers,
   catalogue,
   priceHistory,
+  skuLandedCostHistory = [],
   transferredPoRefByLineId,
   isStaff,
   canWrite,
@@ -127,21 +146,26 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     return [...selectedLineIds].filter((id) => selectableIdSet.has(id));
   }, [selectedLineIds, selectableLines]);
 
-  const isNewProductLine = (line: RFQLine) => {
-    if (line.product_id && catalogue.some((p) => p.id === line.product_id)) return false;
-    const cleanInternal = line.internal_sku.trim().toLowerCase();
-    if (!cleanInternal) return true;
-    const matched = catalogue.find(
-      (p) =>
-        p.internal_sku.trim().toLowerCase() === cleanInternal &&
-        (!supplierId || p.supplier_id === supplierId),
-    );
-    return !matched;
+  const findMatchedProduct = (line: RFQLine): CatalogueProduct | undefined => {
+    if (line.product_id) {
+      const byId = catalogue.find((p) => p.id === line.product_id);
+      if (byId) return byId;
+    }
+    return findProductByNormalizedSku(catalogue, line.internal_sku);
+  };
+
+  const isNewProductLine = (line: RFQLine) => !findMatchedProduct(line);
+
+  const isNewSupplierForExistingProduct = (line: RFQLine) => {
+    const matched = findMatchedProduct(line);
+    if (!matched || !supplierId) return false;
+    return !resolveSupplierSkuForProduct(matched, supplierId);
   };
 
   const summary = useMemo(() => summarizeRFQLines(lines), [lines]);
 
   const [uploadingPhotoIdx, setUploadingPhotoIdx] = useState<number | null>(null);
+  const [uploadingDocIdx, setUploadingDocIdx] = useState<number | null>(null);
 
   const handleProductImageUpload = async (index: number, file: File | undefined) => {
     setImageError('');
@@ -165,10 +189,48 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     }
   };
 
+  const handleSupportingDocUpload = async (index: number, file: File | undefined) => {
+    setImageError('');
+    if (!file) return;
+    setUploadingDocIdx(index);
+    try {
+      const uploaded = await uploadFileChunked(file);
+      const attachment: MediaAttachment = {
+        id: `rfq-doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: uploaded.filename,
+        mime_type: uploaded.mime_type,
+        kind: uploaded.mime_type.startsWith('image/') ? 'image' : 'file',
+        size_bytes: uploaded.size_bytes,
+        url: uploaded.url,
+      };
+      const existingDocs = lines[index]?.supporting_docs || [];
+      updateLine(index, { supporting_docs: [...existingDocs.slice(0, 4), attachment] });
+    } catch (err) {
+      setImageError(err instanceof Error ? err.message : `Could not upload "${file.name}".`);
+    } finally {
+      setUploadingDocIdx(null);
+    }
+  };
+
   const findPreviousPrice = (sku: string) => {
-    const clean = sku.trim().toLowerCase();
+    const clean = normalizeSku(sku);
     if (!clean) return null;
-    return priceHistory.find((h) => h.internal_sku.toLowerCase() === clean) || null;
+    // Prefer confirmed PO purchase history entries over unapproved RFQs
+    const matches = priceHistory
+      .filter((h) => normalizeSku(h.internal_sku) === clean && h.source_type === 'PO' && h.confirmed_po !== false)
+      .sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
+    if (matches.length > 0) return matches[0];
+    return priceHistory.find((h) => normalizeSku(h.internal_sku) === clean && h.source_type === 'Catalogue') || null;
+  };
+
+  const getLatestLandedCostForSku = (sku: string): SkuLandedCostHistoryEntry | null => {
+    if (!isStaff) return null;
+    const clean = normalizeSku(sku);
+    if (!clean) return null;
+    const hits = skuLandedCostHistory
+      .filter((h) => normalizeSku(h.internal_sku) === clean)
+      .sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
+    return hits[0] || null;
   };
 
   const getSuggestions = (term: string) => {
@@ -176,31 +238,49 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     if (!q) return [];
     return catalogue
       .filter((p) => {
-        if (!isStaff && p.supplier_id !== supplierId) return false;
-        return [p.internal_sku, p.supplier_sku, p.name].some((v) => String(v || '').toLowerCase().includes(q));
+        if (p.status === 'Archived') return false;
+        if (!isStaff && p.supplier_id !== supplierId && !(p.supplier_ids || []).includes(supplierId)) return false;
+        const mappedSkus = (p.supplier_sku_mappings || []).map((m) => m.supplier_sku);
+        return [p.internal_sku, p.supplier_sku, p.name, p.category, ...mappedSkus].some((v) =>
+          String(v || '').toLowerCase().includes(q),
+        );
       })
-      .slice(0, 6);
+      .slice(0, 8);
   };
 
   const applyCatalogueMatch = (index: number, product: CatalogueProduct) => {
     const prev = findPreviousPrice(product.internal_sku);
+    const auto = buildRfqAutoPopulateFromProduct({
+      product,
+      selectedSupplierId: supplierId,
+      suppliers,
+      skuLandedCostHistory: isStaff ? skuLandedCostHistory : [],
+      isStaff,
+    });
     setLines((prevLines) =>
       prevLines.map((line, idx) =>
         idx === index
           ? {
               ...line,
-              product_id: product.id,
-              internal_sku: product.internal_sku,
-              supplier_sku: product.supplier_sku,
-              description: product.name,
-              unit: product.unit,
-              units_per_carton: product.units_per_carton,
-              carton_cbm: product.carton_cbm,
-              carton_gross_kg: product.carton_gross_kg,
-              carton_net_kg: product.carton_net_kg,
-              previous_unit_price: prev?.unit_price || product.last_unit_price,
-              previous_price_ref: prev?.source_ref || product.last_price_source || 'Catalogue',
-              target: isStaff && !line.target ? product.last_unit_price : line.target,
+              product_id: auto.product_id,
+              internal_sku: auto.internal_sku,
+              supplier_sku: auto.supplier_sku || line.supplier_sku,
+              description: auto.description,
+              specifications: auto.specifications || line.specifications,
+              unit: auto.unit,
+              units_per_carton: auto.units_per_carton,
+              carton_dimensions: auto.carton_dimensions || line.carton_dimensions,
+              carton_cbm: auto.carton_cbm,
+              carton_gross_kg: auto.carton_gross_kg,
+              carton_net_kg: auto.carton_net_kg,
+              lead_time: auto.lead_time || line.lead_time,
+              moq: auto.moq || line.moq,
+              hs_code: auto.hs_code || line.hs_code,
+              country_of_origin: auto.country_of_origin || line.country_of_origin,
+              product_image: auto.product_image || line.product_image || null,
+              previous_unit_price: prev?.unit_price || auto.previous_unit_price,
+              previous_price_ref: prev?.source_ref || auto.previous_price_ref,
+              target: isStaff && !line.target ? prev?.unit_price || auto.previous_unit_price : line.target,
             }
           : line,
       ),
@@ -245,8 +325,18 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     transferMode: RFQApprovalTransferMode = 'immediate',
   ) => {
+    setSkuError('');
     const ids = activeSelectedIds;
     if (!ids.length) return;
+    if (decision === 'Approved') {
+      const unquoted = lines.filter((l) => ids.includes(l.id) && !isRfqLineQuoted(l));
+      if (unquoted.length > 0) {
+        setSkuError(
+          `Cannot approve ${unquoted.length} unquoted line(s) (${unquoted.map((u) => u.internal_sku || u.description).join(', ')}). Supplier must submit a valid unit price before approval or PO transfer.`,
+        );
+        return;
+      }
+    }
     setLines((prev) =>
       prev.map((l) =>
         ids.includes(l.id) && !isLineTransferred(l)
@@ -278,7 +368,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     transferMode: RFQApprovalTransferMode = 'immediate',
   ) => {
+    setSkuError('');
     if (isLineTransferred(line)) return;
+    if (decision === 'Approved' && !isRfqLineQuoted(line)) {
+      setSkuError(
+        `Cannot approve "${line.internal_sku || line.description}": supplier has not submitted a quoted unit price yet.`,
+      );
+      return;
+    }
     setLines((prev) =>
       prev.map((l) =>
         l.id === line.id && !isLineTransferred(l)
@@ -304,6 +401,62 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     }
   };
 
+  const submitRfqWithStatus = (saveAsDraft: boolean) => {
+    setSkuError('');
+    if (!reference.trim() || !title.trim()) {
+      setSkuError('RFQ Reference and RFQ Title are required.');
+      return;
+    }
+    if (quoteEditable && !saveAsDraft) {
+      const missingIdx = lines.findIndex((l) => isNewProductLine(l) && !String(l.supplier_sku || '').trim());
+      if (missingIdx !== -1) {
+        const missingLine = lines[missingIdx];
+        setSkuError(
+          `Line ${missingIdx + 1} (${missingLine.description || missingLine.internal_sku || 'New Product'}) is a new product — please enter your Supplier SKU before submitting your quotation.`,
+        );
+        return;
+      }
+      const anyPriced = lines.some((l) => isRfqLineQuoted(l));
+      if (!anyPriced) {
+        setSkuError('Enter at least one valid unit price (> 0) before submitting your quotation, or use Save Quote Draft.');
+        return;
+      }
+    }
+    const normalizedLines = lines.map((l) => ({
+      ...l,
+      internal_sku: l.internal_sku.trim(),
+      supplier_sku: (l.supplier_sku || '').trim(),
+    }));
+    const submittedLines =
+      quoteEditable && !saveAsDraft
+        ? normalizedLines.map((l) =>
+            l.approval_status === 'Negotiate' && isRfqLineQuoted(l)
+              ? { ...l, approval_status: 'Pending' as const }
+              : l,
+          )
+        : normalizedLines;
+
+    const targetStatus = quoteEditable
+      ? saveAsDraft
+        ? rfq?.status || 'Awaiting Quotation'
+        : 'Quotation Submitted'
+      : saveAsDraft
+      ? 'Draft'
+      : 'Awaiting Quotation';
+
+    onSaveRFQ({
+      id: rfq?.id,
+      reference: reference.trim(),
+      title: title.trim(),
+      supplier_id: supplierId,
+      currency,
+      due,
+      details,
+      status: targetStatus,
+      lines: submittedLines,
+    });
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
       <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
@@ -326,42 +479,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         <form
           onSubmit={(e) => {
             e.preventDefault();
-            setSkuError('');
-            if (quoteEditable) {
-              const missingIdx = lines.findIndex(
-                (l) => isNewProductLine(l) && !String(l.supplier_sku || '').trim(),
-              );
-              if (missingIdx !== -1) {
-                const missingLine = lines[missingIdx];
-                setSkuError(
-                  `Line ${missingIdx + 1} (${missingLine.description || missingLine.internal_sku || 'New Product'}) is a new product — please enter your Supplier SKU before submitting your quotation.`,
-                );
-                return;
-              }
-            }
-            const normalizedLines = lines.map((l) => ({
-              ...l,
-              internal_sku: l.internal_sku.trim(),
-              supplier_sku: (l.supplier_sku || '').trim(),
-            }));
-            const submittedLines = quoteEditable
-              ? normalizedLines.map((l) =>
-                  l.approval_status === 'Negotiate' && String(l.price || '').trim() !== ''
-                    ? { ...l, approval_status: 'Pending' as const }
-                    : l,
-                )
-              : normalizedLines;
-            onSaveRFQ({
-              id: rfq?.id,
-              reference,
-              title,
-              supplier_id: supplierId,
-              currency,
-              due,
-              details,
-              status: quoteEditable ? 'Quoted' : rfq?.status || 'Open',
-              lines: submittedLines,
-            });
+            submitRfqWithStatus(false);
           }}
           className="space-y-4"
         >
@@ -537,9 +655,19 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
           <div className="space-y-3">
             {lines.map((line, idx) => {
+              const matchedProd = findMatchedProduct(line);
               const prevPrice = findPreviousPrice(line.internal_sku);
+              const latestLc = getLatestLandedCostForSku(line.internal_sku);
               const isNewProduct = isNewProductLine(line);
-              const needsSupplierSku = isNewProduct && !String(line.supplier_sku || '').trim();
+              const isNewSupplierMapping = isNewSupplierForExistingProduct(line);
+              const needsSupplierSku = (isNewProduct || isNewSupplierMapping) && !String(line.supplier_sku || '').trim();
+              const supplierSkuConflict = findSupplierSkuConflict(
+                catalogue,
+                supplierId,
+                line.supplier_sku,
+                line.internal_sku,
+                matchedProd?.id,
+              );
               const lineTransferred = isLineTransferred(line);
               const lineHeld = line.approval_status === 'Approved' && !lineTransferred;
               const linePoRef = getLinePoRef(line);
@@ -581,11 +709,18 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       >
                         {line.approval_status}
                       </span>
-                      {isNewProduct && (
+                      {isNewProduct ? (
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0]">
                             New Product
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
+                            Catalogue SKU{isNewSupplierMapping ? ' · New Supplier Mapping' : ''}
                           </span>
                         </>
                       )}
@@ -622,27 +757,45 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         <>
                           <span aria-hidden="true">·</span>
                           <span className="font-mono-tabular text-[#475569]">
-                            Prev price: {prevPrice?.currency || currency} {prevPrice?.unit_price || line.previous_unit_price} ({prevPrice?.source_ref || line.previous_price_ref})
+                            Prev buy: {prevPrice?.currency || matchedProd?.purchase_summary?.purchase_currency || currency}{' '}
+                            {prevPrice?.unit_price || line.previous_unit_price} ({prevPrice?.source_ref || line.previous_price_ref})
+                          </span>
+                        </>
+                      )}
+                      {isStaff && latestLc && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-indigo-800">
+                            Latest Landed: NZD ${Number(latestLc.final_landed_unit_cost_nzd).toFixed(2)} ({latestLc.shipment_ref})
                           </span>
                         </>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {!isRfqLineQuoted(line) && (
+                        <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                          Awaiting Quote
+                        </span>
+                      )}
                       {isStaff && canApprove && rfq && !lineTransferred && (
                         <>
                           {!lineHeld && (
                             <button
                               type="button"
+                              disabled={!isRfqLineQuoted(line)}
+                              title={!isRfqLineQuoted(line) ? 'Supplier must submit a unit price first' : 'Hold approved line for multi-RFQ PO consolidation'}
                               onClick={() => handleSingleDecision(line, 'Approved', 'hold')}
-                              className="rounded border border-[#BFDBFE] bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                              className="rounded border border-[#BFDBFE] bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#1D5CF0] hover:bg-blue-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                             >
                               Approve for Consolidation
                             </button>
                           )}
                           <button
                             type="button"
+                            disabled={!isRfqLineQuoted(line)}
+                            title={!isRfqLineQuoted(line) ? 'Supplier must submit a unit price first' : 'Approve and transfer to Purchase Order'}
                             onClick={() => handleSingleDecision(line, 'Approved', 'immediate')}
-                            className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                            className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
                           >
                             {lineHeld ? 'Move to PO Now' : 'Approve → PO'}
                           </button>
@@ -759,29 +912,59 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       />
                     </label>
 
+                    {supplierSkuConflict && (
+                      <div className="md:col-span-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
+                        <div>
+                          <span className="font-semibold">Supplier SKU Conflict Warning:</span>{' '}
+                          <span className="font-mono-tabular font-semibold">{supplierSkuConflict.supplierSku}</span> is already
+                          mapped for this supplier to master SKU{' '}
+                          <span className="font-mono-tabular font-semibold">{supplierSkuConflict.conflictingProduct.internal_sku}</span>{' '}
+                          ({supplierSkuConflict.conflictingProduct.name}). Importer review is required before confirming.
+                        </div>
+                      </div>
+                    )}
+
                     {requestEditable && suggestions.length > 0 && (
                       <div className="md:col-span-3 rounded-lg border border-[#BFDBFE] bg-blue-50/40 divide-y divide-blue-100">
-                        {suggestions.map((m) => (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() => applyCatalogueMatch(idx, m)}
-                            className="flex w-full items-center justify-between px-3 py-2 text-left text-xs hover:bg-[#EFF6FF]"
-                          >
-                            <span>
-                              <span className="font-mono-tabular font-semibold text-[#0F172A]">{m.internal_sku}</span>
-                              {m.supplier_sku ? ` · ${m.supplier_sku}` : ''} — {m.name}
-                            </span>
-                            <span className="font-mono-tabular font-semibold text-[#1D5CF0]">
-                              Last: {m.default_currency} {m.last_unit_price} ({m.units_per_carton}/ctn)
-                            </span>
-                          </button>
-                        ))}
+                        {suggestions.map((m) => {
+                          const mappedSupSku = resolveSupplierSkuForProduct(m, supplierId);
+                          const mLc = getLatestLandedCostForSku(m.internal_sku);
+                          return (
+                            <button
+                              key={m.id}
+                              type="button"
+                              onClick={() => applyCatalogueMatch(idx, m)}
+                              className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[#EFF6FF] cursor-pointer"
+                            >
+                              <span>
+                                <span className="font-mono-tabular font-semibold text-[#0F172A]">{m.internal_sku}</span>
+                                {mappedSupSku ? (
+                                  <span className="text-[#475569]"> · {mappedSupSku}</span>
+                                ) : m.supplier_sku ? (
+                                  <span className="text-[#64748B]"> · {m.supplier_sku} (other supplier)</span>
+                                ) : null}{' '}
+                                — <span className="text-[#0F172A]">{m.name}</span>
+                                {m.category ? <span className="text-[#64748B]"> [{m.category}]</span> : null}
+                              </span>
+                              <span className="flex items-center gap-2 font-mono-tabular">
+                                <span className="font-semibold text-[#1D5CF0]">
+                                  Last: {m.default_currency} {m.last_unit_price} ({m.units_per_carton}/ctn)
+                                </span>
+                                {isStaff && mLc && (
+                                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-800">
+                                    Landed NZD ${Number(mLc.final_landed_unit_cost_nzd).toFixed(2)}
+                                  </span>
+                                )}
+                              </span>
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </div>
 
-                  <div className="grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
+                  <div className="grid grid-cols-2 md:grid-cols-8 gap-3 items-end">
                     <label className="block text-xs font-medium text-[#334155]">
                       Quantity *
                       <input
@@ -810,9 +993,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       <input
                         type="number"
                         min="1"
-                        disabled={!requestEditable}
+                        disabled={!requestEditable && !quoteEditable}
                         value={line.units_per_carton}
-                        onChange={(e) => updateLine(idx, { units_per_carton: Number(e.target.value) || 1 })}
+                        onChange={(e) => updateLine(idx, { units_per_carton: Math.max(1, Number(e.target.value) || 1) })}
                         className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
@@ -822,9 +1005,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         type="number"
                         step="0.0001"
                         min="0"
-                        disabled={!requestEditable}
+                        disabled={!requestEditable && !quoteEditable}
                         value={line.carton_cbm}
                         onChange={(e) => updateLine(idx, { carton_cbm: e.target.value })}
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-xs font-medium text-[#334155]">
+                      Gross kg/Ctn
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        disabled={!requestEditable && !quoteEditable}
+                        value={line.carton_gross_kg}
+                        onChange={(e) => updateLine(idx, { carton_gross_kg: e.target.value })}
                         className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
                       />
                     </label>
@@ -860,11 +1055,87 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       />
                     </label>
                     <div className="text-xs font-mono-tabular text-[#475569] pb-1.5">
-                      <div>{metrics.cartons} ctns · {metrics.cbmText} CBM</div>
+                      <div>{metrics.cartons} ctns · {metrics.cbmText} CBM · {metrics.grossKgText} kg</div>
                       <div className="font-semibold text-[#0F172A]">
                         {moneyText(metrics.lineTotalCents, currency)}
                       </div>
                     </div>
+                  </div>
+
+                  {/* Specs, Packaging & Supplier Quote Details */}
+                  <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 pt-1 border-t border-slate-100">
+                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-2">
+                      Specifications &amp; Packaging Requirements
+                      <input
+                        disabled={!requestEditable}
+                        value={line.specifications || ''}
+                        onChange={(e) => updateLine(idx, { specifications: e.target.value })}
+                        placeholder="Material spec, carton markings, inner polybag..."
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569]">
+                      MOQ
+                      <input
+                        type="number"
+                        min="1"
+                        disabled={!quoteEditable}
+                        value={line.moq ?? ''}
+                        onChange={(e) => updateLine(idx, { moq: e.target.value || undefined })}
+                        placeholder="e.g. 50"
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569]">
+                      Carton Dim. (cm)
+                      <input
+                        disabled={!quoteEditable && !requestEditable}
+                        value={line.carton_dimensions || ''}
+                        onChange={(e) => updateLine(idx, { carton_dimensions: e.target.value })}
+                        placeholder="45x32x28"
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569]">
+                      Lead Time (days)
+                      <input
+                        disabled={!quoteEditable}
+                        value={line.lead_time ?? ''}
+                        onChange={(e) => updateLine(idx, { lead_time: e.target.value || undefined })}
+                        placeholder="e.g. 25 days"
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569]">
+                      Est. Completion
+                      <input
+                        type="date"
+                        disabled={!quoteEditable}
+                        value={line.est_completion_date || ''}
+                        onChange={(e) => updateLine(idx, { est_completion_date: e.target.value })}
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-4">
+                      Supplier Quotation Notes / HS Code
+                      <input
+                        disabled={!quoteEditable}
+                        value={line.quotation_notes || ''}
+                        onChange={(e) => updateLine(idx, { quotation_notes: e.target.value })}
+                        placeholder="Price validity, factory notes, counteroffer response..."
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
+                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-2">
+                      HS Code
+                      <input
+                        disabled={!quoteEditable && !requestEditable}
+                        value={line.hs_code || ''}
+                        onChange={(e) => updateLine(idx, { hs_code: e.target.value })}
+                        placeholder="e.g. 8544.42"
+                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
+                      />
+                    </label>
                   </div>
 
                   {/* Product Image (JPEG / PNG) Upload & Preview */}
@@ -910,8 +1181,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       </div>
                     </div>
 
-                    {requestEditable && (
-                      <div className="flex items-center gap-2">
+                    {(requestEditable || quoteEditable) && (
+                      <div className="flex flex-wrap items-center gap-2">
                         <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
                           <ImagePlus className="h-3.5 w-3.5 text-[#1D5CF0]" />
                           <span>
@@ -932,7 +1203,22 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                             }}
                           />
                         </label>
-                        {line.product_image && (
+                        {quoteEditable && (
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
+                            <FileUp className="h-3.5 w-3.5 text-[#1D5CF0]" />
+                            <span>{uploadingDocIdx === idx ? 'Uploading...' : 'Attach Spec / Doc'}</span>
+                            <input
+                              type="file"
+                              disabled={uploadingDocIdx === idx}
+                              className="hidden"
+                              onChange={(e) => {
+                                void handleSupportingDocUpload(idx, e.target.files?.[0]);
+                                e.target.value = '';
+                              }}
+                            />
+                          </label>
+                        )}
+                        {requestEditable && line.product_image && (
                           <button
                             type="button"
                             onClick={() => updateLine(idx, { product_image: null })}
@@ -941,6 +1227,20 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                             Remove
                           </button>
                         )}
+                      </div>
+                    )}
+                    {line.supporting_docs && line.supporting_docs.length > 0 && (
+                      <div className="w-full flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/70">
+                        {line.supporting_docs.map((d) => (
+                          <button
+                            key={d.id}
+                            type="button"
+                            onClick={() => d.url && void triggerAuthorizedDownload(d.url, d.name)}
+                            className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1D5CF0] hover:bg-blue-50 cursor-pointer"
+                          >
+                            {d.name} ({formatFileSize(d.size_bytes)})
+                          </button>
+                        ))}
                       </div>
                     )}
                   </div>
@@ -971,12 +1271,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               </span>
             </div>
             {(requestEditable || quoteEditable) ? (
-              <button
-                type="submit"
-                className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
-              >
-                {quoteEditable ? 'Submit Supplier Quotation' : 'Save RFQ'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => submitRfqWithStatus(true)}
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                >
+                  {quoteEditable ? 'Save Quote Draft' : 'Save as Draft'}
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                >
+                  {quoteEditable ? 'Submit Supplier Quotation' : 'Submit RFQ to Supplier'}
+                </button>
+              </div>
             ) : (
               <span className="text-xs text-[#64748B]">
                 {rfqLocked

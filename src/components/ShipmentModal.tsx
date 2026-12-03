@@ -1,36 +1,77 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRightLeft,
   CheckCircle2,
+  ClipboardCheck,
   Download,
   ExternalLink,
   Eye,
   FileSpreadsheet,
   FileText,
   FolderOpen,
+  Info,
   MapPin,
   PackagePlus,
   Plane,
+  ShieldAlert,
   ShieldCheck,
   Ship,
   Trash2,
+  Truck,
   X,
 } from 'lucide-react';
 import { calculateFreightConsolidationSummary, calculateLineMetrics } from '../lib/calculations';
 import { buildDraftBillOfLadingXlsx, triggerBytesDownload } from '../lib/excelBL';
-import { exportPackingListPDF, exportShipmentPackingCSV } from '../lib/exports';
+import {
+  exportShipmentCommercialInvoiceCSV,
+  exportShipmentCommercialInvoicePDF,
+  exportShipmentPackingCSV,
+  exportShipmentPackingListPDF,
+} from '../lib/exports';
 import {
   getAirFreightTrackingUrl,
   getMarineTrafficContainerUrl,
   getMarineTrafficEmbedUrl,
   getMarineTrafficVesselUrl,
 } from '../lib/marineTraffic';
+import {
+  CONTAINER_WORKFLOW_STATUSES,
+  calculateContainerUtilisation,
+  groupShipmentAllocationsForInvoices,
+  isShipmentInDraftPlanning,
+  isShipmentLockedForEdits,
+  parseNonNegativeQty,
+  parsePositiveQty,
+} from '../lib/procurementWorkflow';
 import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
-import type { ContainerRecord, CustomDocument, FreightMode, SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
+import type {
+  ContainerRecord,
+  CustomDocument,
+  FreightMode,
+  POLine,
+  SFRecord,
+  ShipmentAllocation,
+  Supplier,
+} from '../lib/types';
+
+export interface ReceivingLineDraft {
+  allocationId: string;
+  poId: string;
+  poLineId: string;
+  receivedQty: number;
+  damagedQty: number;
+  missingQty: number;
+  wrongItemQty: number;
+  notes: string;
+}
 
 interface ShipmentModalProps {
   shipment: SFRecord;
   supplier: Supplier | undefined;
+  suppliers?: Supplier[];
   supplierPOs: SFRecord[];
+  allDraftShipments?: SFRecord[];
   allocations: ShipmentAllocation[];
   linkedCustomDocs?: CustomDocument[];
   recordById?: Map<string, SFRecord>;
@@ -43,31 +84,55 @@ interface ShipmentModalProps {
   onViewAllCustomDocs?: (recordId: string) => void;
   onAddAllocation: (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => void;
   onDeleteAllocation?: (allocationId: string) => void;
+  onTransferAllocation?: (allocationId: string, targetShipmentId: string) => Promise<void> | void;
   onAddContainer: (container: Omit<ContainerRecord, 'id'>) => void;
   onUpdateShipmentMeta?: (
     shipmentId: string,
     patch: {
       freight_mode: FreightMode;
       vessel: string;
+      voyage?: string;
       vessel_imo?: string;
       vessel_mmsi?: string;
+      shipping_line?: string;
+      booking_ref?: string;
+      bill_of_lading?: string;
+      seal_no?: string;
+      tracking_link?: string;
       carrier_name: string;
       tracking_number: string;
       flight_number: string;
       pol: string;
       pod: string;
+      final_destination?: string;
+      etd?: string;
       eta: string;
+      atd?: string;
       status: string;
     },
   ) => void;
   onConfirmContainerDetails?: (shipmentId: string, party: 'importer' | 'supplier', confirmed: boolean) => Promise<void> | void;
+  onTogglePackingVerified?: (shipmentId: string, verified: boolean) => Promise<void> | void;
   onGenerateDraftBL?: (shipment: SFRecord) => Promise<void> | void;
+  onConfirmGoodsReceived?: (shipmentId: string, lines: ReceivingLineDraft[]) => Promise<void> | void;
+  onRaiseClaimFromReceiving?: (payload: {
+    poId: string;
+    supplierId: string;
+    sku: string;
+    productName: string;
+    damagedQty: number;
+    missingQty: number;
+    wrongQty: number;
+    shipmentRef: string;
+  }) => void;
 }
 
 export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   shipment,
   supplier,
+  suppliers = [],
   supplierPOs,
+  allDraftShipments = [],
   allocations,
   linkedCustomDocs = [],
   recordById,
@@ -80,31 +145,52 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   onViewAllCustomDocs,
   onAddAllocation,
   onDeleteAllocation,
+  onTransferAllocation,
   onAddContainer,
   onUpdateShipmentMeta,
   onConfirmContainerDetails,
+  onTogglePackingVerified,
   onGenerateDraftBL,
+  onConfirmGoodsReceived,
+  onRaiseClaimFromReceiving,
 }) => {
   const [freightModeInput, setFreightModeInput] = useState<FreightMode>(shipment.freight_mode || 'Container');
   const [vesselInput, setVesselInput] = useState(shipment.vessel || '');
+  const [voyageInput, setVoyageInput] = useState(shipment.voyage || '');
   const [vesselImoInput, setVesselImoInput] = useState(shipment.vessel_imo || '');
   const [vesselMmsiInput, setVesselMmsiInput] = useState(shipment.vessel_mmsi || '');
+  const [shippingLineInput, setShippingLineInput] = useState(shipment.shipping_line || '');
+  const [bookingRefInput, setBookingRefInput] = useState(shipment.booking_ref || '');
+  const [blNoInput, setBlNoInput] = useState(shipment.bill_of_lading || shipment.draft_bl_number || '');
+  const [sealNoInput, setSealNoInput] = useState(shipment.seal_no || shipment.containers?.[0]?.seal_no || '');
+  const [trackingLinkInput, setTrackingLinkInput] = useState(shipment.tracking_link || '');
   const [carrierInput, setCarrierInput] = useState(shipment.carrier_name || '');
   const [trackingInput, setTrackingInput] = useState(shipment.tracking_number || '');
   const [flightInput, setFlightInput] = useState(shipment.flight_number || '');
   const [polInput, setPolInput] = useState(shipment.pol || '');
   const [podInput, setPodInput] = useState(shipment.pod || '');
+  const [finalDestInput, setFinalDestInput] = useState(shipment.final_destination || '');
+  const [etdInput, setEtdInput] = useState(shipment.etd || '');
   const [etaInput, setEtaInput] = useState(shipment.eta || '');
-  const [statusInput, setStatusInput] = useState(shipment.status || 'Booked');
+  const [atdInput, setAtdInput] = useState(shipment.atd || '');
+  const [statusInput, setStatusInput] = useState(shipment.status || 'Draft');
   const [showMarineMap, setShowMarineMap] = useState(false);
   const [downloadingBL, setDownloadingBL] = useState(false);
+  const [receivingSaving, setReceivingSaving] = useState(false);
+  const [confirmBlockMsg, setConfirmBlockMsg] = useState('');
 
   const isAirFreight = freightModeInput === 'Air Freight';
+  const lockedForEdits = isShipmentLockedForEdits(shipment);
 
   const containers = shipment.containers || [];
   const allPOLines = useMemo(() => supplierPOs.flatMap((po) => po.po_lines || []), [supplierPOs]);
-  const lineById = useMemo(() => new Map(allPOLines.map((l) => [l.id, l])), [allPOLines]);
+  const lineById = useMemo(() => new Map<string, POLine>(allPOLines.map((l) => [l.id, l])), [allPOLines]);
   const poById = useMemo(() => new Map(supplierPOs.map((p) => [p.id, p])), [supplierPOs]);
+  const supplierById = useMemo(() => {
+    const map = new Map(suppliers.map((s) => [s.id, s]));
+    if (supplier) map.set(supplier.id, supplier);
+    return map;
+  }, [suppliers, supplier]);
   const containerById = useMemo(() => new Map(containers.map((c) => [c.id, c])), [containers]);
 
   const allocatedTotalByLine = useMemo(() => {
@@ -119,6 +205,38 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
     () => allocations.filter((a) => a.shipment_id === shipment.id),
     [allocations, shipment.id],
   );
+
+  const utilisation = useMemo(
+    () => calculateContainerUtilisation(shipment, shipmentAllocations, poById, lineById),
+    [shipment, shipmentAllocations, poById, lineById],
+  );
+
+  const invoiceGroups = useMemo(
+    () => groupShipmentAllocationsForInvoices(shipmentAllocations, poById, lineById, suppliers),
+    [shipmentAllocations, poById, lineById, suppliers],
+  );
+
+  const otherDraftContainers = useMemo(
+    () => allDraftShipments.filter((s) => s.id !== shipment.id && isShipmentInDraftPlanning(s)),
+    [allDraftShipments, shipment.id],
+  );
+
+  // Per-allocation receiving inputs for Goods Receiving & Inspection
+  const [receivingMap, setReceivingMap] = useState<
+    Record<string, { received: string; damaged: string; missing: string; wrong: string; notes: string }>
+  >(() => {
+    const init: Record<string, { received: string; damaged: string; missing: string; wrong: string; notes: string }> = {};
+    for (const a of shipmentAllocations) {
+      init[a.id] = {
+        received: a.received_qty ?? a.allocated_qty,
+        damaged: a.damaged_qty ?? '0',
+        missing: a.missing_qty ?? '0',
+        wrong: a.wrong_item_qty ?? '0',
+        notes: a.receiving_notes ?? '',
+      };
+    }
+    return init;
+  });
 
   const cargoSummary = useMemo(
     () =>
@@ -151,6 +269,48 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
     : 0;
 
   const bothConfirmed = Boolean(shipment.importer_confirmed && shipment.supplier_confirmed);
+
+  const handleTriggerConfirm = (party: 'importer' | 'supplier', nextVal: boolean) => {
+    setConfirmBlockMsg('');
+    if (nextVal && utilisation.isOverloaded) {
+      setConfirmBlockMsg(
+        `Cannot confirm overloaded container (${utilisation.usedCbm.toFixed(2)}/${utilisation.maxCbm} CBM, ${utilisation.usedKg.toFixed(0)}/${utilisation.maxKg} kg). Reduce quantities or transfer items to another draft container first.`,
+      );
+      return;
+    }
+    if (nextVal && shipmentAllocations.length === 0) {
+      setConfirmBlockMsg('Cannot confirm an empty container. Allocate at least one ready-to-ship SKU line first.');
+      return;
+    }
+    if (onConfirmContainerDetails) {
+      void onConfirmContainerDetails(shipment.id, party, nextVal);
+    }
+  };
+
+  const buildShipmentExportRows = (allocs: ShipmentAllocation[]) =>
+    allocs.map((a) => {
+      const l = lineById.get(a.po_line_id);
+      const po = poById.get(a.po_id);
+      const qty = parsePositiveQty(a.allocated_qty);
+      const price = parseNonNegativeQty(l?.unit_price);
+      return {
+        po_reference: po?.reference || a.po_id,
+        internal_sku: l?.internal_sku || '',
+        supplier_sku: l?.supplier_sku || '',
+        name: l?.name || '',
+        hs_code: l?.hs_code || '',
+        country_of_origin: l?.country_of_origin || '',
+        allocated_qty: qty,
+        unit: l?.unit || 'pcs',
+        unit_price: price,
+        line_total: qty * price,
+        cartons: a.cartons,
+        cbm: Number(a.cbm || 0),
+        gross_kg: Number(a.gross_kg || 0),
+        net_kg: Number(a.net_kg || 0),
+        container_no: a.container_id ? containerById.get(a.container_id)?.container_no : undefined,
+      };
+    });
 
   const handleAllocateSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -262,33 +422,21 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                const packed = shipmentAllocations.map((a) => {
-                  const l = lineById.get(a.po_line_id);
-                  return {
-                    container_no: a.container_id ? containerById.get(a.container_id)?.container_no || 'Air Freight' : 'Air Freight',
-                    internal_sku: l?.internal_sku || '',
-                    supplier_sku: l?.supplier_sku || '',
-                    name: l?.name || '',
-                    quantity: a.allocated_qty,
-                    unit: l?.unit || 'pcs',
-                    units_per_carton: l?.units_per_carton || 1,
-                    cartons: a.cartons,
-                    cbm: a.cbm,
-                    gross_kg: a.gross_kg,
-                    net_kg: a.net_kg,
-                  };
-                });
-                exportPackingListPDF(shipment.reference, packed, supplier, {
-                  invoice_no: `PL-${shipment.reference}`,
-                  invoice_date: new Date().toISOString().slice(0, 10),
-                  incoterms: 'FOB',
-                  payment_terms: '',
-                  pol: shipment.pol || '',
-                  pod: shipment.pod || '',
-                  consignee: 'Global Waves Limited',
+                const supplierLabel = Array.from(
+                  new Set(
+                    shipmentAllocations.map(
+                      (a) => supplierById.get(poById.get(a.po_id)?.supplier_id || shipment.supplier_id)?.name || 'Supplier',
+                    ),
+                  ),
+                ).join(' / ') || supplier?.name || 'Supplier';
+                exportShipmentPackingListPDF({
+                  shipment,
+                  supplierLabel,
+                  lines: buildShipmentExportRows(shipmentAllocations),
+                  saveFile: true,
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
             </button>
@@ -355,7 +503,68 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
           </div>
         </div>
 
-        {/* Both-Party Container Confirmation & Draft Excel B/L Card */}
+        {/* Live Container Capacity & Overload Guard */}
+        <div
+          className={`rounded-xl border p-4 space-y-2.5 text-xs ${
+            utilisation.isOverloaded ? 'border-red-300 bg-red-50/70' : 'border-[#E2E8F0] bg-[#F8FAFC]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-semibold text-[#0F172A]">
+              Container Capacity Utilisation ({utilisation.containerType})
+            </span>
+            <span className="font-mono-tabular text-[#475569]">
+              Cargo Value:{' '}
+              <b>
+                {Object.entries(utilisation.cargoValueByCurrency)
+                  .map(([cur, val]) => `${cur} ${val.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`)
+                  .join(' + ') || '—'}
+              </b>
+            </span>
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div className="space-y-1">
+              <div className="flex justify-between font-mono-tabular">
+                <span>Volume: <b>{utilisation.usedCbm.toFixed(3)}</b> / {utilisation.maxCbm} CBM</span>
+                <span className={utilisation.isOverVolume ? 'font-bold text-red-700' : 'font-semibold text-[#1D5CF0]'}>
+                  {utilisation.volumePct}% ({utilisation.remainingCbm.toFixed(2)} CBM remaining)
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className={`h-full ${utilisation.isOverVolume ? 'bg-red-600' : 'bg-[#1D5CF0]'}`}
+                  style={{ width: `${Math.min(100, utilisation.volumePct)}%` }}
+                />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <div className="flex justify-between font-mono-tabular">
+                <span>Weight: <b>{utilisation.usedKg.toFixed(1)}</b> / {utilisation.maxKg.toLocaleString()} kg</span>
+                <span className={utilisation.isOverWeight ? 'font-bold text-red-700' : 'font-semibold text-emerald-700'}>
+                  {utilisation.weightPct}% ({utilisation.remainingKg.toFixed(0)} kg remaining)
+                </span>
+              </div>
+              <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className={`h-full ${utilisation.isOverWeight ? 'bg-red-600' : 'bg-emerald-600'}`}
+                  style={{ width: `${Math.min(100, utilisation.weightPct)}%` }}
+                />
+              </div>
+            </div>
+          </div>
+          {utilisation.isOverloaded && (
+            <div className="flex items-start gap-2 rounded-lg border border-red-300 bg-white px-3 py-2 text-red-700 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>Container is overloaded. Confirmation is blocked until items are reduced or transferred to another draft container.</span>
+            </div>
+          )}
+          <div className="flex items-center gap-1.5 text-[11px] text-[#64748B]">
+            <Info className="h-3.5 w-3.5 shrink-0" />
+            <span>Volume utilisation is an estimate from carton measurements and not a verified physical loading plan.</span>
+          </div>
+        </div>
+
+        {/* Both-Party Container Confirmation & Auto Commercial Invoices / Packing List / Draft B/L */}
         <div
           className={`rounded-xl border p-4 space-y-3 ${
             bothConfirmed ? 'border-emerald-300 bg-emerald-50/60' : 'border-[#E2E8F0] bg-[#F8FAFC]'
@@ -366,19 +575,25 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               <ShieldCheck className={`h-4 w-4 ${bothConfirmed ? 'text-emerald-700' : 'text-[#1D5CF0]'}`} />
               <div>
                 <h3 className="text-sm font-semibold text-[#0F172A]">
-                  Both-Party Container Confirmation & Draft Bill of Lading (Excel)
+                  Both-Party Container Confirmation · Commercial Invoice, Packing List &amp; Draft B/L
                 </h3>
                 <p className="text-xs text-[#475569]">
-                  Once container details, vessel, ETA, and cargo allocations are confirmed by both parties, Draft Excel B/L (.xlsx) is automatically generated in Custom Docs.
+                  Modifying items after confirmation resets confirmations and notifies the other party. Once confirmed by both parties, quantities lock and Commercial Invoices (split by supplier &amp; currency), Packing List, and Draft Excel B/L generate automatically.
                 </p>
               </div>
             </div>
             {bothConfirmed && (
               <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Both Parties Confirmed · Draft B/L Ready
+                <CheckCircle2 className="h-3.5 w-3.5" /> Container Confirmed · Docs Ready
               </span>
             )}
           </div>
+
+          {confirmBlockMsg && (
+            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+              {confirmBlockMsg}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
             <div className="flex items-center justify-between rounded-lg border border-[#E2E8F0] bg-white px-3.5 py-2.5">
@@ -389,14 +604,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     ? `Confirmed by ${shipment.importer_confirmed_by || 'Importer'} · ${
                         shipment.importer_confirmed_at ? formatDateTimeInTimezone(shipment.importer_confirmed_at, viewerTimezone) : ''
                       }`
-                    : 'Awaiting importer confirmation of container & allocation details'}
+                    : 'Awaiting importer confirmation of container contents'}
                 </div>
               </div>
               {isStaff && (canShip || canConfirm) && onConfirmContainerDetails && (
                 <button
                   type="button"
-                  onClick={() => onConfirmContainerDetails(shipment.id, 'importer', !shipment.importer_confirmed)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
+                  onClick={() => handleTriggerConfirm('importer', !shipment.importer_confirmed)}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
                     shipment.importer_confirmed
                       ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                       : 'bg-[#1D5CF0] text-white hover:bg-[#174CD0]'
@@ -415,45 +630,119 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     ? `Confirmed by ${shipment.supplier_confirmed_by || 'Supplier'} · ${
                         shipment.supplier_confirmed_at ? formatDateTimeInTimezone(shipment.supplier_confirmed_at, viewerTimezone) : ''
                       }`
-                    : 'Awaiting supplier confirmation of container, seal & packing details'}
+                    : 'Awaiting supplier confirmation & packing verification'}
                 </div>
               </div>
               {!isStaff && onConfirmContainerDetails && (
-                <button
-                  type="button"
-                  onClick={() => onConfirmContainerDetails(shipment.id, 'supplier', !shipment.supplier_confirmed)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap ${
-                    shipment.supplier_confirmed
-                      ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                      : 'bg-[#1D5CF0] text-white hover:bg-[#174CD0]'
-                  }`}
-                >
-                  {shipment.supplier_confirmed ? 'Confirmed (Undo)' : 'Confirm Supplier Side'}
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {onTogglePackingVerified && (
+                    <button
+                      type="button"
+                      onClick={() => void onTogglePackingVerified(shipment.id, !shipment.packing_verified_by_supplier)}
+                      className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap cursor-pointer ${
+                        shipment.packing_verified_by_supplier
+                          ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                          : 'border-[#CBD5E1] bg-white text-[#334155]'
+                      }`}
+                    >
+                      {shipment.packing_verified_by_supplier ? 'Packing Verified' : 'Verify Packing'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleTriggerConfirm('supplier', !shipment.supplier_confirmed)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-semibold whitespace-nowrap cursor-pointer ${
+                      shipment.supplier_confirmed
+                        ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                        : 'bg-[#1D5CF0] text-white hover:bg-[#174CD0]'
+                    }`}
+                  >
+                    {shipment.supplier_confirmed ? 'Confirmed (Undo)' : 'Confirm Supplier Side'}
+                  </button>
+                </div>
               )}
             </div>
           </div>
 
-          {bothConfirmed && (
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-white px-3.5 py-2.5 text-xs">
-              <div className="font-mono-tabular text-[#0F172A]">
-                <span className="font-semibold text-emerald-800">
-                  {shipment.draft_bl_number || `DRAFT-BL-${shipment.reference}`}
+          {/* Commercial Invoice(s) split by supplier & currency + Draft B/L */}
+          {invoiceGroups.length > 0 && (
+            <div className="rounded-lg border border-[#E2E8F0] bg-white p-3 space-y-2 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[#0F172A]">
+                  Shipment Commercial Invoice(s) — Generated from Actual Allocated Quantities ({invoiceGroups.length} invoice group{invoiceGroups.length > 1 ? 's' : ''})
                 </span>
-                {shipment.draft_bl_generated_at && (
-                  <span className="ml-2 text-[#64748B]">
-                    Generated {formatDateTimeInTimezone(shipment.draft_bl_generated_at, viewerTimezone)} · Available in Custom Docs tab
-                  </span>
+                {bothConfirmed && (
+                  <button
+                    type="button"
+                    disabled={downloadingBL}
+                    onClick={handleDownloadDraftBL}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="h-3.5 w-3.5" /> Download Draft Excel B/L (.xlsx)
+                  </button>
                 )}
               </div>
-              <button
-                type="button"
-                disabled={downloadingBL}
-                onClick={handleDownloadDraftBL}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <FileSpreadsheet className="h-3.5 w-3.5" /> Download Draft Excel B/L (.xlsx)
-              </button>
+              <div className="space-y-1.5">
+                {invoiceGroups.map((grp, idx) => {
+                  const grpSup = supplierById.get(grp.supplierId);
+                  const invNo = `CI-${shipment.reference}${invoiceGroups.length > 1 ? `-${idx + 1}` : ''}`;
+                  const today = new Date().toISOString().slice(0, 10);
+                  return (
+                    <div
+                      key={grp.key}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2"
+                    >
+                      <div>
+                        <span className="font-mono-tabular font-semibold text-[#0F172A]">{invNo}</span>
+                        <span className="mx-1.5 text-[#94A3B8]">·</span>
+                        <span className="font-medium text-[#334155]">{grpSup?.name || grp.supplierId}</span>
+                        <span className="mx-1.5 text-[#94A3B8]">·</span>
+                        <span className="font-mono-tabular font-semibold text-[#1D5CF0]">
+                          {grp.currency} {grp.totalValue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        </span>
+                        <span className="ml-2 font-mono-tabular text-[#64748B]">
+                          ({grp.allocations.length} SKU lines · {grp.totalCartons} ctns · {grp.totalCbm.toFixed(3)} CBM)
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportShipmentCommercialInvoicePDF({
+                              invoiceNo: invNo,
+                              invoiceDate: today,
+                              shipment,
+                              supplier: grpSup,
+                              currency: grp.currency,
+                              lines: buildShipmentExportRows(grp.allocations),
+                              saveFile: true,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#1D5CF0] bg-[#EFF6FF] px-2.5 py-1 text-[11px] font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                        >
+                          <FileText className="h-3 w-3" /> Invoice PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            exportShipmentCommercialInvoiceCSV({
+                              invoiceNo: invNo,
+                              invoiceDate: today,
+                              shipment,
+                              supplierName: grpSup?.name || grp.supplierId,
+                              currency: grp.currency,
+                              lines: buildShipmentExportRows(grp.allocations),
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                        >
+                          <Download className="h-3 w-3" /> CSV
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
         </div>
@@ -573,7 +862,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
           </div>
         )}
 
-        {/* Vessel / Air Freight Carrier Tracking & ETA Form */}
+        {/* Vessel / Air Freight Carrier Tracking, B/L, Seal, ETD/ETA & 14-Stage Status Form */}
         {onUpdateShipmentMeta && canShip && (
           <form
             onSubmit={(e) => {
@@ -581,18 +870,27 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               onUpdateShipmentMeta(shipment.id, {
                 freight_mode: freightModeInput,
                 vessel: vesselInput,
+                voyage: voyageInput,
                 vessel_imo: vesselImoInput,
                 vessel_mmsi: vesselMmsiInput,
+                shipping_line: shippingLineInput,
+                booking_ref: bookingRefInput,
+                bill_of_lading: blNoInput,
+                seal_no: sealNoInput,
+                tracking_link: trackingLinkInput,
                 carrier_name: carrierInput,
                 tracking_number: trackingInput,
                 flight_number: flightInput,
                 pol: polInput,
                 pod: podInput,
+                final_destination: finalDestInput,
+                etd: etdInput,
                 eta: etaInput,
+                atd: atdInput,
                 status: statusInput,
               });
             }}
-            className="grid grid-cols-1 md:grid-cols-4 gap-3 items-end rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
+            className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
           >
             <label className="block font-medium text-[#334155]">
               Freight Mode
@@ -613,12 +911,12 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   <input
                     value={carrierInput}
                     onChange={(e) => setCarrierInput(e.target.value)}
-                    placeholder="Air New Zealand Cargo / DHL"
+                    placeholder="Air New Zealand Cargo"
                     className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                   />
                 </label>
                 <label className="block font-medium text-[#334155]">
-                  Tracking Number / AWB
+                  AWB / Tracking No
                   <input
                     value={trackingInput}
                     onChange={(e) => setTrackingInput(e.target.value)}
@@ -639,29 +937,29 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             ) : (
               <>
                 <label className="block font-medium text-[#334155]">
-                  Vessel Name &amp; Voyage
+                  Shipping Line
                   <input
-                    value={vesselInput}
-                    onChange={(e) => setVesselInput(e.target.value)}
-                    placeholder="Maersk Sealand V.412S"
+                    value={shippingLineInput}
+                    onChange={(e) => setShippingLineInput(e.target.value)}
+                    placeholder="Maersk / MSC / COSCO"
                     className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                   />
                 </label>
                 <label className="block font-medium text-[#334155]">
-                  Vessel IMO (MarineTraffic)
+                  Vessel Name
                   <input
-                    value={vesselImoInput}
-                    onChange={(e) => setVesselImoInput(e.target.value)}
-                    placeholder="9632179"
-                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                    value={vesselInput}
+                    onChange={(e) => setVesselInput(e.target.value)}
+                    placeholder="Maersk Sealand"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                   />
                 </label>
                 <label className="block font-medium text-[#334155]">
-                  Vessel MMSI (Live AIS Map)
+                  Voyage / Booking Ref
                   <input
-                    value={vesselMmsiInput}
-                    onChange={(e) => setVesselMmsiInput(e.target.value)}
-                    placeholder="219022481"
+                    value={voyageInput}
+                    onChange={(e) => setVoyageInput(e.target.value)}
+                    placeholder="V.412S"
                     className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
                   />
                 </label>
@@ -669,7 +967,52 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             )}
 
             <label className="block font-medium text-[#334155]">
-              Origin (POL / Airport)
+              B/L Number
+              <input
+                value={blNoInput}
+                onChange={(e) => setBlNoInput(e.target.value)}
+                placeholder="MAEU90221844"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+              />
+            </label>
+            <label className="block font-medium text-[#334155]">
+              Seal Number
+              <input
+                value={sealNoInput}
+                onChange={(e) => setSealNoInput(e.target.value)}
+                placeholder="SL-88412"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+              />
+            </label>
+            <label className="block font-medium text-[#334155]">
+              Vessel IMO / MMSI
+              <div className="mt-1 flex gap-1">
+                <input
+                  value={vesselImoInput}
+                  onChange={(e) => setVesselImoInput(e.target.value)}
+                  placeholder="IMO"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-mono-tabular"
+                />
+                <input
+                  value={vesselMmsiInput}
+                  onChange={(e) => setVesselMmsiInput(e.target.value)}
+                  placeholder="MMSI"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-mono-tabular"
+                />
+              </div>
+            </label>
+            <label className="block font-medium text-[#334155]">
+              Tracking URL
+              <input
+                value={trackingLinkInput}
+                onChange={(e) => setTrackingLinkInput(e.target.value)}
+                placeholder="https://..."
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+              />
+            </label>
+
+            <label className="block font-medium text-[#334155]">
+              Origin (POL)
               <input
                 value={polInput}
                 onChange={(e) => setPolInput(e.target.value)}
@@ -677,12 +1020,31 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               />
             </label>
             <label className="block font-medium text-[#334155]">
-              Destination (POD / Airport)
+              Destination (POD)
               <input
                 value={podInput}
                 onChange={(e) => setPodInput(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
               />
+            </label>
+            <label className="block font-medium text-[#334155]">
+              ETD / ATD
+              <div className="mt-1 flex gap-1">
+                <input
+                  type="date"
+                  value={etdInput}
+                  onChange={(e) => setEtdInput(e.target.value)}
+                  title="ETD"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] bg-white px-1.5 py-1.5 text-[11px] font-mono-tabular"
+                />
+                <input
+                  type="date"
+                  value={atdInput}
+                  onChange={(e) => setAtdInput(e.target.value)}
+                  title="ATD (Actual Departure)"
+                  className="w-1/2 rounded-lg border border-[#CBD5E1] bg-white px-1.5 py-1.5 text-[11px] font-mono-tabular"
+                />
+              </div>
             </label>
             <label className="block font-medium text-[#334155]">
               ETA
@@ -693,26 +1055,62 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
               />
             </label>
-            <div className="flex gap-2 items-end">
-              <label className="flex-1 block font-medium text-[#334155]">
-                Status
-                <select
-                  value={statusInput}
-                  onChange={(e) => setStatusInput(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+
+            <label className="block font-medium text-[#334155] md:col-span-2">
+              Workflow Status (14 Stages)
+              <select
+                value={statusInput}
+                onChange={(e) => setStatusInput(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold"
+              >
+                {Array.from(new Set([...CONTAINER_WORKFLOW_STATUSES, statusInput])).map((s) => (
+                  <option key={s} value={s}>
+                    {s}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="md:col-span-2 flex flex-wrap gap-2 justify-end">
+              {statusInput !== 'In Transit' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const depDate = atdInput || new Date().toISOString().slice(0, 10);
+                    setStatusInput('In Transit');
+                    setAtdInput(depDate);
+                    onUpdateShipmentMeta(shipment.id, {
+                      freight_mode: freightModeInput,
+                      vessel: vesselInput,
+                      voyage: voyageInput,
+                      vessel_imo: vesselImoInput,
+                      vessel_mmsi: vesselMmsiInput,
+                      shipping_line: shippingLineInput,
+                      booking_ref: bookingRefInput,
+                      bill_of_lading: blNoInput,
+                      seal_no: sealNoInput,
+                      tracking_link: trackingLinkInput,
+                      carrier_name: carrierInput,
+                      tracking_number: trackingInput,
+                      flight_number: flightInput,
+                      pol: polInput,
+                      pod: podInput,
+                      final_destination: finalDestInput,
+                      etd: etdInput,
+                      eta: etaInput,
+                      atd: depDate,
+                      status: 'In Transit',
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
                 >
-                  {['Planned', 'Booked', 'In Transit', 'Arrived', 'Received'].map((s) => (
-                    <option key={s} value={s}>
-                      {s}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <Truck className="h-3.5 w-3.5" /> Mark In Transit
+                </button>
+              )}
               <button
                 type="submit"
-                className="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap"
+                className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
               >
-                Save Tracking
+                Save Tracking &amp; Status
               </button>
             </div>
           </form>
@@ -908,16 +1306,43 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.cbm}</td>
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.gross_kg}</td>
                     <td className="px-3 py-2 text-right font-mono-tabular">{a.net_kg}</td>
-                    {onDeleteAllocation && (
-                      <td className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => onDeleteAllocation(a.id)}
-                          className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
-                          title="Remove allocation to release units back to PO for consolidation"
-                        >
-                          <Trash2 className="h-3 w-3" /> Remove
-                        </button>
+                    {(onDeleteAllocation || onTransferAllocation) && (
+                      <td className="px-3 py-2 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5">
+                          {onTransferAllocation && !lockedForEdits && otherDraftContainers.length > 0 && (
+                            <select
+                              defaultValue=""
+                              onChange={(e) => {
+                                const targetId = e.target.value;
+                                if (!targetId) return;
+                                void onTransferAllocation(a.id, targetId);
+                                e.target.value = '';
+                              }}
+                              title="Transfer this SKU allocation to another draft container"
+                              className="rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px] font-medium text-[#334155]"
+                            >
+                              <option value="">Move to...</option>
+                              {otherDraftContainers.map((dc) => (
+                                <option key={dc.id} value={dc.id}>
+                                  {dc.reference}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          {onDeleteAllocation && !lockedForEdits && (
+                            <button
+                              type="button"
+                              onClick={() => onDeleteAllocation(a.id)}
+                              className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                              title="Remove allocation to release units back to Ready to Ship"
+                            >
+                              <Trash2 className="h-3 w-3" /> Remove
+                            </button>
+                          )}
+                          {lockedForEdits && (
+                            <span className="text-[10px] font-medium text-[#64748B]">Locked ({shipment.status})</span>
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -925,7 +1350,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               })}
               {shipmentAllocations.length === 0 && (
                 <tr>
-                  <td colSpan={onDeleteAllocation ? 11 : 10} className="px-4 py-8 text-center text-[#64748B]">
+                  <td colSpan={onDeleteAllocation || onTransferAllocation ? 11 : 10} className="px-4 py-8 text-center text-[#64748B]">
                     No partial allocations recorded on this shipment yet.
                   </td>
                 </tr>
@@ -933,6 +1358,175 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             </tbody>
           </table>
         </div>
+
+        {/* Goods Receiving & Discrepancy Inspection (Importer Portal) */}
+        {isStaff && shipmentAllocations.length > 0 && onConfirmGoodsReceived && (
+          <div className="rounded-xl border border-[#BFDBFE] bg-blue-50/30 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="h-4 w-4 text-[#1D5CF0]" />
+                <div>
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Goods Receiving &amp; Inspection ({shipment.status === 'Delivered' ? 'Delivered' : 'Confirm Arrival Quantities'})
+                  </h3>
+                  <p className="text-xs text-[#475569]">
+                    Confirm received, damaged, missing, or wrong quantities per SKU. Purchase Orders automatically transition to Completed only when all ordered quantities are received or resolved.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={receivingSaving}
+                onClick={async () => {
+                  setReceivingSaving(true);
+                  try {
+                    const payload: ReceivingLineDraft[] = shipmentAllocations.map((a) => {
+                      const entry = receivingMap[a.id];
+                      return {
+                        allocationId: a.id,
+                        poId: a.po_id,
+                        poLineId: a.po_line_id,
+                        receivedQty: parseNonNegativeQty(entry?.received ?? a.allocated_qty),
+                        damagedQty: parseNonNegativeQty(entry?.damaged ?? '0'),
+                        missingQty: parseNonNegativeQty(entry?.missing ?? '0'),
+                        wrongItemQty: parseNonNegativeQty(entry?.wrong ?? '0'),
+                        notes: entry?.notes || '',
+                      };
+                    });
+                    await onConfirmGoodsReceived(shipment.id, payload);
+                  } finally {
+                    setReceivingSaving(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                {receivingSaving ? 'Saving Receiving...' : 'Confirm Goods Received & Mark Delivered'}
+              </button>
+            </div>
+
+            <div className="overflow-x-auto rounded-lg border border-[#E2E8F0] bg-white">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+                  <tr>
+                    <th className="px-2.5 py-2">PO / SKU</th>
+                    <th className="px-2.5 py-2">Product</th>
+                    <th className="px-2.5 py-2 text-right">Shipped</th>
+                    <th className="px-2.5 py-2 text-right">Received</th>
+                    <th className="px-2.5 py-2 text-right">Damaged</th>
+                    <th className="px-2.5 py-2 text-right">Missing</th>
+                    <th className="px-2.5 py-2 text-right">Wrong</th>
+                    <th className="px-2.5 py-2">Inspection Notes</th>
+                    {onRaiseClaimFromReceiving && <th className="px-2.5 py-2 text-right">Claim</th>}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {shipmentAllocations.map((a) => {
+                    const l = lineById.get(a.po_line_id);
+                    const po = poById.get(a.po_id);
+                    const row = receivingMap[a.id] || {
+                      received: a.received_qty ?? a.allocated_qty,
+                      damaged: a.damaged_qty ?? '0',
+                      missing: a.missing_qty ?? '0',
+                      wrong: a.wrong_item_qty ?? '0',
+                      notes: a.receiving_notes ?? '',
+                    };
+                    const hasIssue =
+                      parseNonNegativeQty(row.damaged) > 0 ||
+                      parseNonNegativeQty(row.missing) > 0 ||
+                      parseNonNegativeQty(row.wrong) > 0;
+                    const updateRow = (patch: Partial<typeof row>) =>
+                      setReceivingMap((prev) => ({ ...prev, [a.id]: { ...row, ...patch } }));
+                    return (
+                      <tr key={a.id}>
+                        <td className="px-2.5 py-2 font-mono-tabular whitespace-nowrap">
+                          <div className="font-semibold text-[#0F172A]">{l?.internal_sku || '—'}</div>
+                          <div className="text-[11px] text-[#64748B]">{po?.reference || a.po_id}</div>
+                        </td>
+                        <td className="px-2.5 py-2">{l?.name || '—'}</td>
+                        <td className="px-2.5 py-2 text-right font-mono-tabular font-semibold">{a.allocated_qty}</td>
+                        <td className="px-2.5 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.received}
+                            onChange={(e) => updateRow({ received: e.target.value })}
+                            className="w-16 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.damaged}
+                            onChange={(e) => updateRow({ damaged: e.target.value })}
+                            className="w-14 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.missing}
+                            onChange={(e) => updateRow({ missing: e.target.value })}
+                            className="w-14 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={row.wrong}
+                            onChange={(e) => updateRow({ wrong: e.target.value })}
+                            className="w-14 rounded border border-[#CBD5E1] px-1.5 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-2.5 py-2">
+                          <input
+                            value={row.notes}
+                            onChange={(e) => updateRow({ notes: e.target.value })}
+                            placeholder="Condition / discrepancy notes..."
+                            className="w-full min-w-[130px] rounded border border-[#CBD5E1] px-2 py-1 text-[11px]"
+                          />
+                        </td>
+                        {onRaiseClaimFromReceiving && (
+                          <td className="px-2.5 py-2 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onRaiseClaimFromReceiving({
+                                  poId: a.po_id,
+                                  supplierId: po?.supplier_id || shipment.supplier_id,
+                                  sku: l?.internal_sku || '',
+                                  productName: l?.name || '',
+                                  damagedQty: parseNonNegativeQty(row.damaged),
+                                  missingQty: parseNonNegativeQty(row.missing),
+                                  wrongQty: parseNonNegativeQty(row.wrong),
+                                  shipmentRef: shipment.reference,
+                                })
+                              }
+                              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                                hasIssue
+                                  ? 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100'
+                                  : 'border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC]'
+                              }`}
+                            >
+                              <ShieldAlert className="h-3 w-3" /> Raise Claim
+                            </button>
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
 
         {/* Linked Custom Documents (Shipment & Allocated POs) */}
         <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2.5">

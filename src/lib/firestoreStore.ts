@@ -2,6 +2,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -9,25 +10,28 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
-  INITIAL_ACTIVITY,
-  INITIAL_ALERTS,
-  INITIAL_ALLOCATIONS,
-  INITIAL_CUSTOM_DOCS,
-  INITIAL_MESSAGES,
-  INITIAL_PAYMENT_INSTALLMENTS,
-  INITIAL_PRICE_HISTORY,
-  INITIAL_PRODUCTS,
-  INITIAL_RECORDS,
-  INITIAL_SUPPLIERS,
-} from './seedData';
+  normalizeSku,
+  skuIndexDocId,
+  upsertSupplierSkuMapping,
+  type CleanupCandidate,
+} from './catalogueEngine';
+import {
+  derivePOHeaderStatus,
+  derivePOLineStatus,
+  getPOLineQuantityBreakdown,
+  parseNonNegativeQty,
+  parsePositiveQty,
+} from './procurementWorkflow';
 import type {
   AccessRequest,
   ActivityEntry,
   AlertItem,
   BaseRole,
   CatalogueProduct,
+  ClaimReplacementRecord,
   CustomDocument,
   FreightQuote,
+  LandedCostSheet,
   MediaAttachment,
   MessageItem,
   PaymentInstallment,
@@ -35,7 +39,10 @@ import type {
   PriceHistoryEntry,
   SFRecord,
   ShipmentAllocation,
+  ShipmentExpense,
+  SkuLandedCostHistoryEntry,
   Supplier,
+  SupplierCreditRecord,
   TeamRole,
   UserProfile,
 } from './types';
@@ -99,7 +106,31 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
   if (rec.details !== undefined) cleaned.details = rec.details.slice(0, 4000);
   if (rec.sf21_source !== undefined) cleaned.sf21_source = rec.sf21_source ? String(rec.sf21_source).slice(0, 80) : rec.sf21_source;
   if (rec.sf21_purchase_order !== undefined) cleaned.sf21_purchase_order = rec.sf21_purchase_order ? String(rec.sf21_purchase_order).slice(0, 128) : rec.sf21_purchase_order;
+  if (rec.catalogue_synced_at !== undefined) cleaned.catalogue_synced_at = String(rec.catalogue_synced_at || '').slice(0, 64);
+  if (rec.is_test_record !== undefined) cleaned.is_test_record = Boolean(rec.is_test_record);
   if (rec.freight_mode !== undefined) cleaned.freight_mode = rec.freight_mode;
+  if (rec.container_type !== undefined) cleaned.container_type = rec.container_type;
+  if (rec.shipping_method !== undefined) cleaned.shipping_method = String(rec.shipping_method || '').slice(0, 64);
+  if (rec.freight_forwarder !== undefined) cleaned.freight_forwarder = String(rec.freight_forwarder || '').slice(0, 140);
+  if (rec.shipping_line !== undefined) cleaned.shipping_line = String(rec.shipping_line || '').slice(0, 140);
+  if (rec.booking_ref !== undefined) cleaned.booking_ref = String(rec.booking_ref || '').slice(0, 120);
+  if (rec.bill_of_lading !== undefined) cleaned.bill_of_lading = String(rec.bill_of_lading || '').slice(0, 120);
+  if (rec.seal_no !== undefined) cleaned.seal_no = String(rec.seal_no || '').slice(0, 80);
+  if (rec.tracking_link !== undefined) cleaned.tracking_link = String(rec.tracking_link || '').slice(0, 500);
+  if (rec.final_destination !== undefined) cleaned.final_destination = String(rec.final_destination || '').slice(0, 160);
+  if (rec.etd !== undefined) cleaned.etd = rec.etd ? String(rec.etd).slice(0, 40) : rec.etd;
+  if (rec.atd !== undefined) cleaned.atd = rec.atd ? String(rec.atd).slice(0, 40) : rec.atd;
+  if (rec.freight_quote_ref !== undefined) cleaned.freight_quote_ref = String(rec.freight_quote_ref || '').slice(0, 120);
+  if (rec.freight_cost !== undefined) cleaned.freight_cost = String(rec.freight_cost || '').slice(0, 32);
+  if (rec.max_cbm !== undefined && Number.isFinite(Number(rec.max_cbm))) cleaned.max_cbm = Number(rec.max_cbm);
+  if (rec.max_kg !== undefined && Number.isFinite(Number(rec.max_kg))) cleaned.max_kg = Number(rec.max_kg);
+  if (rec.multi_supplier_ids !== undefined) {
+    cleaned.multi_supplier_ids = rec.multi_supplier_ids.slice(0, 50).map((s) => String(s).slice(0, 80));
+  }
+  if (rec.packing_verified_by_supplier !== undefined) cleaned.packing_verified_by_supplier = Boolean(rec.packing_verified_by_supplier);
+  if (rec.packing_verified_at !== undefined) cleaned.packing_verified_at = String(rec.packing_verified_at || '').slice(0, 64);
+  if (rec.delivered_at !== undefined) cleaned.delivered_at = String(rec.delivered_at || '').slice(0, 64);
+  if (rec.delivered_by !== undefined) cleaned.delivered_by = String(rec.delivered_by || '').slice(0, 120);
   if (rec.carrier_name !== undefined) cleaned.carrier_name = rec.carrier_name ? String(rec.carrier_name).slice(0, 120) : rec.carrier_name;
   if (rec.tracking_number !== undefined) cleaned.tracking_number = rec.tracking_number ? String(rec.tracking_number).slice(0, 120) : rec.tracking_number;
   if (rec.flight_number !== undefined) cleaned.flight_number = rec.flight_number ? String(rec.flight_number).slice(0, 64) : rec.flight_number;
@@ -122,25 +153,53 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
   if (rec.draft_bl_generated_at !== undefined) cleaned.draft_bl_generated_at = rec.draft_bl_generated_at ? String(rec.draft_bl_generated_at).slice(0, 64) : rec.draft_bl_generated_at;
   if (rec.claim_category !== undefined) cleaned.claim_category = String(rec.claim_category || '').slice(0, 80);
   if (rec.priority !== undefined) cleaned.priority = rec.priority;
+  if (rec.claim_sku !== undefined) cleaned.claim_sku = String(rec.claim_sku || '').slice(0, 80);
+  if (rec.claim_product_name !== undefined) cleaned.claim_product_name = String(rec.claim_product_name || '').slice(0, 200);
   if (rec.claim_attachments !== undefined) {
     cleaned.claim_attachments = rec.claim_attachments.slice(0, 20).map(sanitizeAttachmentForFirestore);
   }
   if (rec.claim_outcome !== undefined) cleaned.claim_outcome = rec.claim_outcome;
   if (rec.claim_outcome_amount !== undefined) cleaned.claim_outcome_amount = String(rec.claim_outcome_amount).slice(0, 32);
+  if (rec.claim_outcome_currency !== undefined) cleaned.claim_outcome_currency = rec.claim_outcome_currency;
   if (rec.claim_outcome_ref !== undefined) cleaned.claim_outcome_ref = rec.claim_outcome_ref.slice(0, 120);
   if (rec.claim_outcome_notes !== undefined) cleaned.claim_outcome_notes = rec.claim_outcome_notes.slice(0, 2000);
   if (rec.claim_outcome_by !== undefined) cleaned.claim_outcome_by = rec.claim_outcome_by.slice(0, 120);
+  if (rec.claim_outcome_by_id !== undefined) cleaned.claim_outcome_by_id = rec.claim_outcome_by_id.slice(0, 128);
   if (rec.claim_outcome_at !== undefined) cleaned.claim_outcome_at = rec.claim_outcome_at.slice(0, 64);
+  if (rec.claim_replacement_po_id !== undefined) {
+    cleaned.claim_replacement_po_id = rec.claim_replacement_po_id ? String(rec.claim_replacement_po_id).slice(0, 128) : null;
+  }
+  if (rec.claim_replacement_shipment_id !== undefined) {
+    cleaned.claim_replacement_shipment_id = rec.claim_replacement_shipment_id
+      ? String(rec.claim_replacement_shipment_id).slice(0, 128)
+      : null;
+  }
+  if (rec.claim_replacement_status !== undefined) cleaned.claim_replacement_status = rec.claim_replacement_status;
+  if (rec.claim_dispute_note !== undefined) cleaned.claim_dispute_note = String(rec.claim_dispute_note || '').slice(0, 2000);
+  if (rec.claim_importer_confirmed_by !== undefined) {
+    cleaned.claim_importer_confirmed_by = String(rec.claim_importer_confirmed_by || '').slice(0, 120);
+  }
+  if (rec.claim_importer_confirmed_at !== undefined) {
+    cleaned.claim_importer_confirmed_at = String(rec.claim_importer_confirmed_at || '').slice(0, 64);
+  }
   if (rec.rfq_lines !== undefined) {
     cleaned.rfq_lines = rec.rfq_lines.slice(0, 250).map((line) =>
       stripUndefined({
         ...line,
         product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
+        supporting_docs: Array.isArray(line.supporting_docs)
+          ? line.supporting_docs.slice(0, 5).map(sanitizeAttachmentForFirestore)
+          : undefined,
       }),
     );
   }
   if (rec.po_lines !== undefined) {
-    cleaned.po_lines = rec.po_lines.slice(0, 500).map((l) => stripUndefined(l));
+    cleaned.po_lines = rec.po_lines.slice(0, 500).map((l) =>
+      stripUndefined({
+        ...l,
+        product_image: l.product_image ? sanitizeAttachmentForFirestore(l.product_image) : null,
+      }),
+    );
   }
   if (rec.containers !== undefined) {
     cleaned.containers = rec.containers.slice(0, 50).map((c) => stripUndefined(c));
@@ -349,28 +408,74 @@ export async function createSupplierInFirestore(supplier: Supplier): Promise<voi
   }
 }
 
-export async function saveProductInFirestore(product: CatalogueProduct, isUpdate: boolean): Promise<void> {
-  const path = `products/${product.id}`;
-  const base = stripUndefined({
+function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, unknown> {
+  const normSku = normalizeSku(product.normalized_sku || product.internal_sku);
+  const supplierIdsSet = new Set<string>();
+  if (product.supplier_id) supplierIdsSet.add(product.supplier_id);
+  for (const sid of product.supplier_ids || []) {
+    if (sid) supplierIdsSet.add(sid);
+  }
+  for (const m of product.supplier_sku_mappings || []) {
+    if (m.supplier_id) supplierIdsSet.add(m.supplier_id);
+  }
+
+  return stripUndefined({
     id: product.id,
-    internal_sku: product.internal_sku.slice(0, 80),
-    supplier_sku: (product.supplier_sku || '').slice(0, 80),
-    name: product.name.slice(0, 200),
+    internal_sku: product.internal_sku.trim().slice(0, 80),
+    normalized_sku: normSku.slice(0, 80),
+    supplier_sku: (product.supplier_sku || '').trim().slice(0, 80),
+    name: product.name.trim().slice(0, 200),
+    category: product.category ? product.category.trim().slice(0, 80) : undefined,
     description: product.description ? product.description.slice(0, 1000) : undefined,
+    specifications: product.specifications ? product.specifications.slice(0, 2000) : undefined,
+    photo: product.photo ? sanitizeAttachmentForFirestore(product.photo) : product.photo === null ? null : undefined,
     supplier_id: product.supplier_id || null,
+    supplier_ids: [...supplierIdsSet].slice(0, 50),
+    supplier_sku_mappings: Array.isArray(product.supplier_sku_mappings)
+      ? product.supplier_sku_mappings.slice(0, 60).map((m) =>
+          stripUndefined({
+            supplier_id: String(m.supplier_id || '').slice(0, 128),
+            supplier_name: String(m.supplier_name || '').slice(0, 160),
+            supplier_sku: String(m.supplier_sku || '').trim().slice(0, 80),
+            introduced_at: String(m.introduced_at || new Date().toISOString()).slice(0, 64),
+            active: Boolean(m.active),
+            last_unit_price: m.last_unit_price ? String(m.last_unit_price).slice(0, 32) : undefined,
+            currency: m.currency,
+            source_ref: m.source_ref ? String(m.source_ref).slice(0, 120) : undefined,
+            confirmed_by: m.confirmed_by ? String(m.confirmed_by).slice(0, 120) : undefined,
+            specs_note: m.specs_note ? String(m.specs_note).slice(0, 500) : undefined,
+            specs_mismatch_pending: Boolean(m.specs_mismatch_pending),
+          }),
+        )
+      : undefined,
     unit: (product.unit || 'pcs').slice(0, 32),
     default_currency: product.default_currency,
     last_unit_price: String(product.last_unit_price || '0').slice(0, 32),
     last_price_source: product.last_price_source?.slice(0, 80),
     last_price_date: product.last_price_date?.slice(0, 40),
+    last_lead_time: product.last_lead_time?.slice(0, 64),
+    moq: product.moq?.slice(0, 64),
     units_per_carton: Math.max(1, Number(product.units_per_carton || 1)),
+    carton_dimensions: product.carton_dimensions?.slice(0, 120),
     carton_cbm: String(product.carton_cbm || '0.0000').slice(0, 32),
     carton_gross_kg: String(product.carton_gross_kg || '0.00').slice(0, 32),
     carton_net_kg: String(product.carton_net_kg || '0.00').slice(0, 32),
-    status: product.status,
+    hs_code: product.hs_code?.slice(0, 40),
+    country_of_origin: product.country_of_origin?.slice(0, 80),
+    creation_source: product.creation_source || 'Manual',
+    purchase_summary: product.purchase_summary ? stripUndefined(product.purchase_summary) : undefined,
+    status: product.status || 'Active',
+    archived_at: product.archived_at ? String(product.archived_at).slice(0, 64) : undefined,
+    archived_by: product.archived_by ? String(product.archived_by).slice(0, 120) : undefined,
     created_at: product.created_at,
     updated_at: product.updated_at,
   });
+}
+
+export async function saveProductInFirestore(product: CatalogueProduct, isUpdate: boolean): Promise<void> {
+  const path = `products/${product.id}`;
+  const base = sanitizeProductForFirestore(product);
+  const skuKey = skuIndexDocId(product.internal_sku);
 
   try {
     if (isUpdate) {
@@ -379,16 +484,95 @@ export async function saveProductInFirestore(product: CatalogueProduct, isUpdate
         ...updateFields,
         updatedAt: serverTimestamp(),
       });
+      if (skuKey) {
+        const idxRef = doc(db, 'sku_index', skuKey);
+        const idxSnap = await getDoc(idxRef);
+        if (!idxSnap.exists()) {
+          await setDoc(idxRef, {
+            id: skuKey,
+            normalized_sku: normalizeSku(product.internal_sku),
+            internal_sku: product.internal_sku.trim().slice(0, 80),
+            product_id: product.id,
+            created_at: product.created_at,
+            updated_at: product.updated_at,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
     } else {
-      await setDoc(doc(db, 'products', product.id), {
-        ...base,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      // Atomic uniqueness check via sku_index so duplicate normalized SKUs cannot be created
+      await runTransaction(db, async (tx) => {
+        if (skuKey) {
+          const idxRef = doc(db, 'sku_index', skuKey);
+          const idxSnap = await tx.get(idxRef);
+          if (idxSnap.exists() && idxSnap.data()?.product_id !== product.id) {
+            throw new Error(
+              `DUPLICATE_SKU: Internal SKU "${normalizeSku(product.internal_sku)}" already exists in the Product Catalogue.`,
+            );
+          }
+          tx.set(idxRef, {
+            id: skuKey,
+            normalized_sku: normalizeSku(product.internal_sku),
+            internal_sku: product.internal_sku.trim().slice(0, 80),
+            product_id: product.id,
+            created_at: product.created_at,
+            updated_at: product.updated_at,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        tx.set(doc(db, 'products', product.id), {
+          ...base,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       });
     }
   } catch (error) {
+    if (error instanceof Error && error.message.startsWith('DUPLICATE_SKU:')) {
+      throw error;
+    }
     handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
   }
+}
+
+export async function archiveOrRestoreProductInFirestore(
+  productId: string,
+  nextStatus: 'Active' | 'Archived',
+  actorName: string,
+): Promise<void> {
+  const path = `products/${productId}`;
+  const now = new Date().toISOString();
+  try {
+    await updateDoc(doc(db, 'products', productId), {
+      status: nextStatus,
+      archived_at: nextStatus === 'Archived' ? now : '',
+      archived_by: nextStatus === 'Archived' ? actorName.slice(0, 120) : '',
+      updated_at: now,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function archiveProductsBatchInFirestore(
+  productIds: string[],
+  nextStatus: 'Active' | 'Archived',
+  actorName: string,
+): Promise<number> {
+  let updated = 0;
+  const CONCURRENCY = 5;
+  for (let i = 0; i < productIds.length; i += CONCURRENCY) {
+    await Promise.all(
+      productIds.slice(i, i + CONCURRENCY).map(async (pid) => {
+        await archiveOrRestoreProductInFirestore(pid, nextStatus, actorName);
+        updated += 1;
+      }),
+    );
+  }
+  return updated;
 }
 
 export async function createPriceHistoryBatch(entries: PriceHistoryEntry[]): Promise<void> {
@@ -407,8 +591,14 @@ export async function createPriceHistoryBatch(entries: PriceHistoryEntry[]): Pro
               internal_sku: e.internal_sku.slice(0, 80),
               supplier_sku: e.supplier_sku?.slice(0, 80),
               supplier_id: e.supplier_id || null,
+              supplier_name: e.supplier_name?.slice(0, 160),
               currency: e.currency,
               unit_price: String(e.unit_price).slice(0, 32),
+              quantity: e.quantity ? String(e.quantity).slice(0, 32) : undefined,
+              po_id: e.po_id || undefined,
+              rfq_ref: e.rfq_ref?.slice(0, 120),
+              container_ref: e.container_ref?.slice(0, 120),
+              confirmed_po: e.confirmed_po,
               source_type: e.source_type,
               source_ref: e.source_ref.slice(0, 120),
               recorded_at: e.recorded_at,
@@ -451,13 +641,23 @@ export async function updateRecordInFirestore(
           product_image: line.product_image
             ? sanitizeAttachmentForFirestore(line.product_image as MediaAttachment)
             : null,
+          supporting_docs: Array.isArray(line.supporting_docs)
+            ? (line.supporting_docs as MediaAttachment[]).slice(0, 5).map(sanitizeAttachmentForFirestore)
+            : undefined,
         }),
       );
   }
   if (Array.isArray(cleanedPatch.po_lines)) {
     cleanedPatch.po_lines = (cleanedPatch.po_lines as Array<Record<string, unknown>>)
       .slice(0, 500)
-      .map((line) => stripUndefined(line));
+      .map((line) =>
+        stripUndefined({
+          ...line,
+          product_image: line.product_image
+            ? sanitizeAttachmentForFirestore(line.product_image as MediaAttachment)
+            : null,
+        }),
+      );
   }
   if (Array.isArray(cleanedPatch.claim_attachments)) {
     cleanedPatch.claim_attachments = (cleanedPatch.claim_attachments as MediaAttachment[])
@@ -560,6 +760,462 @@ export async function consolidateFreightBatchInFirestore(
       }),
     );
   }
+}
+
+export interface AtomicAllocateReadyItemsParams {
+  newShipment: SFRecord | null;
+  targetShipmentId: string;
+  allocations: Array<ShipmentAllocation & { supplier_id: string }>;
+  existingAllocations: ShipmentAllocation[];
+  actorSide: 'importer' | 'supplier';
+  resetTargetConfirmation?: boolean;
+  mergedMultiSupplierIds?: string[];
+}
+
+/**
+ * Atomic Firestore transaction for moving ready-to-ship PO items into a new or existing container.
+ * Re-reads live PO and Shipment documents inside the transaction to prevent:
+ *  - concurrent double-allocation or over-allocation above ready/ordered quantities
+ *  - shipping items still in production (ready_qty <= 0)
+ *  - silently mutating confirmed container contents without resetting confirmation
+ */
+export async function allocateReadyItemsTransactionInFirestore(
+  params: AtomicAllocateReadyItemsParams,
+): Promise<{ updatedPoIds: string[]; confirmationReset: boolean }> {
+  const {
+    newShipment,
+    targetShipmentId,
+    allocations,
+    existingAllocations,
+    actorSide,
+    resetTargetConfirmation,
+    mergedMultiSupplierIds,
+  } = params;
+
+  if (allocations.length === 0) {
+    return { updatedPoIds: [], confirmationReset: false };
+  }
+
+  for (const a of allocations) {
+    if (parsePositiveQty(a.allocated_qty) <= 0) {
+      throw new Error('Allocation quantity must be greater than zero.');
+    }
+  }
+
+  const affectedPoIds = Array.from(new Set(allocations.map((a) => a.po_id)));
+  const now = new Date().toISOString();
+  let confirmationReset = false;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      // 1. Read live target shipment (if adding to existing) and all affected POs
+      const targetShipmentRef = doc(db, 'records', targetShipmentId);
+      const targetShipmentSnap = newShipment ? null : await tx.get(targetShipmentRef);
+      if (!newShipment && (!targetShipmentSnap || !targetShipmentSnap.exists())) {
+        throw new Error('Selected target container no longer exists. Please refresh and try again.');
+      }
+
+      const livePoSnaps = await Promise.all(
+        affectedPoIds.map(async (poId) => {
+          const ref = doc(db, 'records', poId);
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            throw new Error(`Purchase Order (${poId}) was not found.`);
+          }
+          return { ref, po: snap.data() as SFRecord };
+        }),
+      );
+
+      // 2. Validate ready quantities per PO line against live PO docs + current allocations
+      const requestedByLine = new Map<string, number>();
+      for (const a of allocations) {
+        requestedByLine.set(a.po_line_id, (requestedByLine.get(a.po_line_id) || 0) + parsePositiveQty(a.allocated_qty));
+      }
+
+      const combinedAllocations: ShipmentAllocation[] = [...existingAllocations, ...allocations];
+
+      const shipmentMap = new Map<string, SFRecord>();
+      if (newShipment) {
+        shipmentMap.set(newShipment.id, newShipment);
+      } else if (targetShipmentSnap?.exists()) {
+        shipmentMap.set(targetShipmentId, targetShipmentSnap.data() as SFRecord);
+      }
+
+      for (const { po } of livePoSnaps) {
+        for (const line of po.po_lines || []) {
+          const reqQty = requestedByLine.get(line.id) || 0;
+          if (reqQty <= 0) continue;
+          const breakdown = getPOLineQuantityBreakdown(line, existingAllocations, shipmentMap);
+          if (breakdown.availableToConsolidate <= 0) {
+            throw new Error(
+              `Item ${line.internal_sku} (${line.name}) has 0 ready-to-ship units available in ${po.reference}. Mark units Ready to Ship before allocating.`,
+            );
+          }
+          if (reqQty > breakdown.availableToConsolidate + 1e-6) {
+            throw new Error(
+              `Cannot allocate ${reqQty} units of ${line.internal_sku} (${po.reference}): only ${breakdown.availableToConsolidate} ready units remain unallocated.`,
+            );
+          }
+        }
+      }
+
+      // 3. Create or update the target Shipment
+      if (newShipment) {
+        tx.set(targetShipmentRef, {
+          ...sanitizeRecordForFirestore(newShipment),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else if (targetShipmentSnap) {
+        const liveShipment = targetShipmentSnap.data() as SFRecord;
+        const wasConfirmed = Boolean(liveShipment.importer_confirmed || liveShipment.supplier_confirmed);
+        const shipPatch: Record<string, unknown> = {
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        };
+        if (mergedMultiSupplierIds && mergedMultiSupplierIds.length > 0) {
+          shipPatch.multi_supplier_ids = mergedMultiSupplierIds.slice(0, 50);
+        }
+        if (wasConfirmed || resetTargetConfirmation) {
+          confirmationReset = wasConfirmed;
+          shipPatch.status = 'Draft';
+          shipPatch.progress = 20;
+          if (actorSide === 'supplier') {
+            shipPatch.importer_confirmed = false;
+            shipPatch.importer_confirmed_by = '';
+            shipPatch.importer_confirmed_at = '';
+            shipPatch.supplier_confirmed = false;
+            shipPatch.supplier_confirmed_by = '';
+            shipPatch.supplier_confirmed_at = '';
+          } else {
+            shipPatch.importer_confirmed = false;
+            shipPatch.importer_confirmed_by = '';
+            shipPatch.importer_confirmed_at = '';
+            shipPatch.supplier_confirmed = false;
+            shipPatch.supplier_confirmed_by = '';
+            shipPatch.supplier_confirmed_at = '';
+          }
+        }
+        tx.update(targetShipmentRef, stripUndefined(shipPatch));
+      }
+
+      // 4. Write every new ShipmentAllocation
+      for (const alloc of allocations) {
+        tx.set(
+          doc(db, 'allocations', alloc.id),
+          stripUndefined({
+            id: alloc.id,
+            shipment_id: alloc.shipment_id,
+            supplier_id: alloc.supplier_id,
+            freight_mode: alloc.freight_mode || 'Container',
+            container_id: alloc.container_id || null,
+            po_id: alloc.po_id,
+            po_line_id: alloc.po_line_id,
+            allocated_qty: String(alloc.allocated_qty),
+            cartons: Number(alloc.cartons || 0),
+            cbm: String(alloc.cbm),
+            gross_kg: String(alloc.gross_kg),
+            net_kg: String(alloc.net_kg),
+            created_by: alloc.created_by.slice(0, 120),
+            created_at: alloc.created_at,
+            createdAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 5. Recalculate affected PO line statuses & PO header status atomically
+      for (const { ref, po } of livePoSnaps) {
+        const nextLines = (po.po_lines || []).map((line) => {
+          if (!requestedByLine.has(line.id)) return line;
+          const lineWithMoved = { ...line, moved_to_shipments: true };
+          const nextBreakdown = getPOLineQuantityBreakdown(lineWithMoved, combinedAllocations, shipmentMap);
+          return stripUndefined({
+            ...lineWithMoved,
+            production_status: nextBreakdown.effectiveStatus,
+            product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
+          });
+        }) as SFRecord['po_lines'];
+        const derived = derivePOHeaderStatus(
+          { ...po, po_lines: nextLines },
+          combinedAllocations,
+          shipmentMap,
+        );
+        tx.update(
+          ref,
+          stripUndefined({
+            po_lines: nextLines,
+            status: derived.status,
+            progress: derived.progress,
+            updated_at: now,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+    });
+  } catch (error) {
+    if (error instanceof Error && !String(error.message).toLowerCase().includes('permission')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `records/${targetShipmentId}`);
+  }
+
+  return { updatedPoIds: affectedPoIds, confirmationReset };
+}
+
+export async function transferAllocationInFirestore(params: {
+  allocationId: string;
+  targetShipmentId: string;
+  targetContainerId: string | null;
+  targetFreightMode: ShipmentAllocation['freight_mode'];
+  resetSourceShipmentId?: string | null;
+  resetTargetShipmentId?: string | null;
+  targetMultiSupplierIds?: string[];
+}): Promise<void> {
+  const {
+    allocationId,
+    targetShipmentId,
+    targetContainerId,
+    targetFreightMode,
+    resetSourceShipmentId,
+    resetTargetShipmentId,
+    targetMultiSupplierIds,
+  } = params;
+  const now = new Date().toISOString();
+  const batch = writeBatch(db);
+
+  batch.update(
+    doc(db, 'allocations', allocationId),
+    stripUndefined({
+      shipment_id: targetShipmentId,
+      container_id: targetContainerId,
+      freight_mode: targetFreightMode || 'Container',
+    }),
+  );
+
+  if (resetSourceShipmentId) {
+    batch.update(doc(db, 'records', resetSourceShipmentId), {
+      status: 'Draft',
+      progress: 20,
+      importer_confirmed: false,
+      importer_confirmed_by: '',
+      importer_confirmed_at: '',
+      supplier_confirmed: false,
+      supplier_confirmed_by: '',
+      supplier_confirmed_at: '',
+      updated_at: now,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  if (resetTargetShipmentId || (targetMultiSupplierIds && targetMultiSupplierIds.length > 0)) {
+    const targetPatch: Record<string, unknown> = {
+      updated_at: now,
+      updatedAt: serverTimestamp(),
+    };
+    if (targetMultiSupplierIds && targetMultiSupplierIds.length > 0) {
+      targetPatch.multi_supplier_ids = targetMultiSupplierIds.slice(0, 50);
+    }
+    if (resetTargetShipmentId) {
+      targetPatch.status = 'Draft';
+      targetPatch.progress = 20;
+      targetPatch.importer_confirmed = false;
+      targetPatch.importer_confirmed_by = '';
+      targetPatch.importer_confirmed_at = '';
+      targetPatch.supplier_confirmed = false;
+      targetPatch.supplier_confirmed_by = '';
+      targetPatch.supplier_confirmed_at = '';
+    }
+    batch.update(doc(db, 'records', targetShipmentId), stripUndefined(targetPatch));
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `allocations/${allocationId}`);
+  }
+}
+
+export interface ReceivingLineInput {
+  allocationId: string;
+  poId: string;
+  poLineId: string;
+  receivedQty: number;
+  damagedQty: number;
+  missingQty: number;
+  wrongItemQty: number;
+  notes: string;
+}
+
+export async function recordShipmentReceivingBatchInFirestore(params: {
+  shipmentId: string;
+  receiverName: string;
+  receivingLines: ReceivingLineInput[];
+  affectedPOs: SFRecord[];
+  allAllocations: ShipmentAllocation[];
+  alert: AlertItem & { supplier_id: string };
+  activity: ActivityEntry & { supplier_id: string };
+}): Promise<{ completedPoRefs: string[]; updatedPoRefs: string[] }> {
+  const { shipmentId, receiverName, receivingLines, affectedPOs, allAllocations, alert, activity } = params;
+  const now = new Date().toISOString();
+  const batch = writeBatch(db);
+  const completedPoRefs: string[] = [];
+  const updatedPoRefs: string[] = [];
+
+  // 1. Update each allocation with receiving details
+  const receivingByAllocId = new Map(receivingLines.map((r) => [r.allocationId, r]));
+  const updatedAllAllocations: ShipmentAllocation[] = allAllocations.map((a) => {
+    const rec = receivingByAllocId.get(a.id);
+    if (!rec) return a;
+    return {
+      ...a,
+      received_qty: String(parseNonNegativeQty(rec.receivedQty)),
+      damaged_qty: String(parseNonNegativeQty(rec.damagedQty)),
+      missing_qty: String(parseNonNegativeQty(rec.missingQty)),
+      wrong_item_qty: String(parseNonNegativeQty(rec.wrongItemQty)),
+      receiving_notes: rec.notes.slice(0, 600),
+      received_by: receiverName.slice(0, 120),
+      received_at: now,
+    };
+  });
+
+  for (const r of receivingLines) {
+    batch.update(
+      doc(db, 'allocations', r.allocationId),
+      stripUndefined({
+        received_qty: String(parseNonNegativeQty(r.receivedQty)),
+        damaged_qty: String(parseNonNegativeQty(r.damagedQty)),
+        missing_qty: String(parseNonNegativeQty(r.missingQty)),
+        wrong_item_qty: String(parseNonNegativeQty(r.wrongItemQty)),
+        receiving_notes: r.notes.slice(0, 600),
+        received_by: receiverName.slice(0, 120),
+        received_at: now,
+      }),
+    );
+  }
+
+  // 2. Update Shipment to Delivered
+  batch.update(doc(db, 'records', shipmentId), {
+    status: 'Delivered',
+    progress: 100,
+    delivered_at: now,
+    delivered_by: receiverName.slice(0, 120),
+    updated_at: now,
+    updatedAt: serverTimestamp(),
+  });
+
+  // 3. Recompute each affected PO's cumulative received/discrepancy quantities and status
+  const deliveredShipmentMap = new Map<string, SFRecord>([
+    [
+      shipmentId,
+      {
+        id: shipmentId,
+        kind: 'Shipment',
+        reference: shipmentId,
+        title: shipmentId,
+        supplier_id: alert.supplier_id || '',
+        status: 'Delivered',
+        currency: 'USD',
+        progress: 100,
+        amount: '0',
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+  ]);
+  for (const po of affectedPOs) {
+    const nextLines = (po.po_lines || []).map((line) => {
+      const lineAllocs = updatedAllAllocations.filter((a) => a.po_line_id === line.id);
+      const totalReceived = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.received_qty), 0);
+      const totalDamaged = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.damaged_qty), 0);
+      const totalMissing = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.missing_qty), 0);
+      const totalWrong = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.wrong_item_qty), 0);
+      const touched = receivingLines.some((r) => r.poLineId === line.id);
+      if (!touched) return line;
+
+      const updatedLine = {
+        ...line,
+        received_qty: String(totalReceived),
+        damaged_qty: String(totalDamaged),
+        missing_qty: String(totalMissing),
+        wrong_item_qty: String(totalWrong),
+        received_at: now,
+        received_by: receiverName.slice(0, 120),
+        product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
+      };
+      const breakdown = getPOLineQuantityBreakdown(updatedLine, updatedAllAllocations, deliveredShipmentMap);
+      return stripUndefined({
+        ...updatedLine,
+        production_status: breakdown.effectiveStatus,
+      });
+    }) as SFRecord['po_lines'];
+
+    const derived = derivePOHeaderStatus(
+      { ...po, po_lines: nextLines },
+      updatedAllAllocations,
+      deliveredShipmentMap,
+    );
+    if (derived.status === 'Completed') {
+      completedPoRefs.push(po.reference);
+    } else {
+      updatedPoRefs.push(po.reference);
+    }
+
+    batch.update(
+      doc(db, 'records', po.id),
+      stripUndefined({
+        po_lines: nextLines,
+        status: derived.status,
+        progress: derived.progress,
+        updated_at: now,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  // 4. Alert + Activity
+  batch.set(doc(db, 'alerts', alert.id), {
+    id: alert.id,
+    record_id: alert.record_id,
+    supplier_id: alert.supplier_id || '',
+    user_id: alert.user_id,
+    body: alert.body.slice(0, 500),
+    seen: Boolean(alert.seen),
+    created_at: alert.created_at,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(
+    doc(db, 'activity', activity.id),
+    stripUndefined({
+      id: activity.id,
+      happened_at: activity.happened_at,
+      actor_id: activity.actor_id,
+      actor_name: activity.actor_name.slice(0, 120),
+      actor_role: activity.actor_role.slice(0, 80),
+      actor_company: activity.actor_company?.slice(0, 160),
+      actor_country: activity.actor_country?.slice(0, 80),
+      actor_timezone: activity.actor_timezone?.slice(0, 80),
+      actor_local_datetime: activity.actor_local_datetime?.slice(0, 80),
+      supplier_id: activity.supplier_id || '',
+      entity_type: activity.entity_type,
+      entity_id: activity.entity_id,
+      entity_ref: (activity.entity_ref || '').slice(0, 160),
+      action: activity.action.slice(0, 80),
+      previous_status: activity.previous_status?.slice(0, 64),
+      new_status: activity.new_status?.slice(0, 64),
+      quantity_change: activity.quantity_change?.slice(0, 120),
+      summary: activity.summary.slice(0, 1000),
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `records/${shipmentId}`);
+  }
+
+  return { completedPoRefs, updatedPoRefs };
 }
 
 export async function createCustomDocInFirestore(entry: CustomDocument): Promise<void> {
@@ -776,6 +1432,7 @@ export async function createActivityInFirestore(entry: ActivityEntry & { supplie
         actor_id: entry.actor_id,
         actor_name: entry.actor_name.slice(0, 120),
         actor_role: entry.actor_role.slice(0, 80),
+        actor_company: entry.actor_company?.slice(0, 160),
         actor_country: entry.actor_country?.slice(0, 80),
         actor_timezone: entry.actor_timezone?.slice(0, 80),
         actor_local_datetime: entry.actor_local_datetime?.slice(0, 80),
@@ -784,6 +1441,9 @@ export async function createActivityInFirestore(entry: ActivityEntry & { supplie
         entity_id: entry.entity_id,
         entity_ref: (entry.entity_ref || '').slice(0, 160),
         action: entry.action.slice(0, 80),
+        previous_status: entry.previous_status?.slice(0, 64),
+        new_status: entry.new_status?.slice(0, 64),
+        quantity_change: entry.quantity_change?.slice(0, 120),
         summary: entry.summary.slice(0, 1000),
         createdAt: serverTimestamp(),
       }),
@@ -849,206 +1509,909 @@ export async function updateFreightQuoteInFirestore(
 }
 
 // =============================================================================
-// ADMIN TEST DATA SEEDER (PERSISTS INITIAL V2.2 TEST RECORDS TO FIRESTORE)
+// ATOMIC CLAIM OUTCOME & WORKFLOW OPERATIONS (WRITE BATCH)
 // =============================================================================
 
-export interface SeedExistingIds {
-  suppliers: Set<string>;
-  products: Set<string>;
-  priceHistory: Set<string>;
-  records: Set<string>;
-  allocations: Set<string>;
-  customDocs: Set<string>;
-  paymentInstallments: Set<string>;
-  alerts: Set<string>;
-  messages: Set<string>;
-  activity: Set<string>;
+export interface SubmitClaimOutcomeBatchParams {
+  claimId: string;
+  claimPatch: Record<string, unknown>;
+  creditRecord?: SupplierCreditRecord | null;
+  replacementRecord?: ClaimReplacementRecord | null;
+  supersedeCreditId?: string | null;
+  cancelReplacementId?: string | null;
+  alert: AlertItem & { supplier_id: string };
+  activity: ActivityEntry & { supplier_id: string };
 }
 
-async function commitSeedChunk(
-  stepPath: string,
-  ops: Array<{ collection: string; id: string; data: Record<string, unknown> }>,
-  concurrency: number,
-): Promise<number> {
-  if (ops.length === 0) return 0;
-  let committed = 0;
-  // Execute individual setDoc calls in bounded parallel waves rather than a single
-  // writeBatch so every document gets its own 1,000-expression and 10-lookup rule budget.
-  for (let i = 0; i < ops.length; i += concurrency) {
-    const slice = ops.slice(i, i + concurrency);
-    const results = await Promise.all(
-      slice.map(async (op) => {
-        const ref = doc(db, op.collection, op.id);
+/**
+ * Atomically persists a supplier's final claim outcome across:
+ *   1. records/{claimId}
+ *   2. supplier_credits/cred-{claimId} (for Credit Added) OR claim_replacements/repl-{claimId} (for Replacement Issued)
+ *   3. alerts/{alertId} (importer notification)
+ *   4. activity/{activityId} (immutable audit log)
+ * Using deterministic IDs prevents duplicate credit/replacement records on re-submission.
+ */
+export async function submitClaimOutcomeBatchInFirestore(
+  params: SubmitClaimOutcomeBatchParams,
+): Promise<void> {
+  const {
+    claimId,
+    claimPatch,
+    creditRecord,
+    replacementRecord,
+    supersedeCreditId,
+    cancelReplacementId,
+    alert,
+    activity,
+  } = params;
+
+  const creditRef = creditRecord
+    ? doc(db, 'supplier_credits', creditRecord.id)
+    : supersedeCreditId
+    ? doc(db, 'supplier_credits', supersedeCreditId)
+    : null;
+  const replacementRef = replacementRecord
+    ? doc(db, 'claim_replacements', replacementRecord.id)
+    : cancelReplacementId
+    ? doc(db, 'claim_replacements', cancelReplacementId)
+    : null;
+
+  // Check existence first so we use batch.set (create) for new docs and batch.update (preserving createdAt) for updates.
+  const [creditSnap, replacementSnap] = await Promise.all([
+    creditRef ? getDoc(creditRef).catch(() => null) : Promise.resolve(null),
+    replacementRef ? getDoc(replacementRef).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const batch = writeBatch(db);
+
+  // 1. Update Claim record
+  batch.update(
+    doc(db, 'records', claimId),
+    stripUndefined({
+      ...claimPatch,
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  // 2a. Upsert Supplier Credit record (deterministic ID prevents duplicates)
+  if (creditRecord && creditRef) {
+    const cleanCredit = stripUndefined({
+      id: creditRecord.id,
+      claim_id: creditRecord.claim_id,
+      claim_ref: creditRecord.claim_ref.slice(0, 120),
+      supplier_id: creditRecord.supplier_id,
+      po_id: creditRecord.po_id ? creditRecord.po_id.slice(0, 128) : null,
+      po_ref: (creditRecord.po_ref || '').slice(0, 120),
+      internal_sku: (creditRecord.internal_sku || '').slice(0, 80),
+      product_name: (creditRecord.product_name || '').slice(0, 200),
+      currency: creditRecord.currency,
+      amount: String(creditRecord.amount).slice(0, 32),
+      credit_ref: (creditRecord.credit_ref || '').slice(0, 120),
+      notes: (creditRecord.notes || '').slice(0, 2000),
+      status: creditRecord.status,
+      submitted_by: creditRecord.submitted_by.slice(0, 120),
+      submitted_by_id: creditRecord.submitted_by_id.slice(0, 128),
+      submitted_at: creditRecord.submitted_at.slice(0, 64),
+      updated_at: creditRecord.updated_at.slice(0, 64),
+    });
+
+    if (creditSnap?.exists()) {
+      const { id: _id, claim_id: _cid, supplier_id: _sid, ...mutableCreditPatch } = cleanCredit;
+      batch.update(creditRef, {
+        ...mutableCreditPatch,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(creditRef, {
+        ...cleanCredit,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } else if (supersedeCreditId && creditRef && creditSnap?.exists()) {
+    batch.update(creditRef, {
+      status: 'Superseded',
+      updated_at: String(claimPatch.updated_at || new Date().toISOString()).slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 2b. Upsert Claim Replacement record (deterministic ID prevents duplicates; never affects PO payable)
+  if (replacementRecord && replacementRef) {
+    const cleanRepl = stripUndefined({
+      id: replacementRecord.id,
+      claim_id: replacementRecord.claim_id,
+      claim_ref: replacementRecord.claim_ref.slice(0, 120),
+      supplier_id: replacementRecord.supplier_id,
+      internal_sku: replacementRecord.internal_sku.slice(0, 80),
+      product_name: replacementRecord.product_name.slice(0, 200),
+      quantity: Math.max(1, Math.round(Number(replacementRecord.quantity || 1))),
+      linked_po_id: replacementRecord.linked_po_id ? replacementRecord.linked_po_id.slice(0, 128) : null,
+      linked_po_ref: (replacementRecord.linked_po_ref || '').slice(0, 120),
+      linked_shipment_id: replacementRecord.linked_shipment_id
+        ? replacementRecord.linked_shipment_id.slice(0, 128)
+        : null,
+      shipment_ref: replacementRecord.shipment_ref.slice(0, 120),
+      status: replacementRecord.status,
+      affects_po_payable: false,
+      notes: (replacementRecord.notes || '').slice(0, 2000),
+      submitted_by: replacementRecord.submitted_by.slice(0, 120),
+      submitted_by_id: replacementRecord.submitted_by_id.slice(0, 128),
+      submitted_at: replacementRecord.submitted_at.slice(0, 64),
+      updated_at: replacementRecord.updated_at.slice(0, 64),
+    });
+
+    if (replacementSnap?.exists()) {
+      const { id: _id, claim_id: _cid, supplier_id: _sid, ...mutableReplPatch } = cleanRepl;
+      batch.update(replacementRef, {
+        ...mutableReplPatch,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.set(replacementRef, {
+        ...cleanRepl,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } else if (cancelReplacementId && replacementRef && replacementSnap?.exists()) {
+    batch.update(replacementRef, {
+      status: 'Cancelled',
+      updated_at: String(claimPatch.updated_at || new Date().toISOString()).slice(0, 64),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  // 3. Create Alert notification for Importer
+  batch.set(doc(db, 'alerts', alert.id), {
+    id: alert.id,
+    record_id: alert.record_id,
+    supplier_id: alert.supplier_id || '',
+    user_id: alert.user_id,
+    body: alert.body.slice(0, 500),
+    seen: Boolean(alert.seen),
+    created_at: alert.created_at,
+    createdAt: serverTimestamp(),
+  });
+
+  // 4. Create Immutable Activity Log audit record
+  batch.set(
+    doc(db, 'activity', activity.id),
+    stripUndefined({
+      id: activity.id,
+      happened_at: activity.happened_at,
+      actor_id: activity.actor_id,
+      actor_name: activity.actor_name.slice(0, 120),
+      actor_role: activity.actor_role.slice(0, 80),
+      actor_country: activity.actor_country?.slice(0, 80),
+      actor_timezone: activity.actor_timezone?.slice(0, 80),
+      actor_local_datetime: activity.actor_local_datetime?.slice(0, 80),
+      supplier_id: activity.supplier_id || '',
+      entity_type: activity.entity_type,
+      entity_id: activity.entity_id,
+      entity_ref: (activity.entity_ref || '').slice(0, 160),
+      action: activity.action.slice(0, 80),
+      summary: activity.summary.slice(0, 1000),
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `records/${claimId}`);
+  }
+}
+
+export interface UpdateClaimWorkflowBatchParams {
+  claimId: string;
+  claimPatch: Record<string, unknown>;
+  creditIdToUpdate?: string | null;
+  creditPatch?: Record<string, unknown> | null;
+  replacementIdToUpdate?: string | null;
+  replacementPatch?: Record<string, unknown> | null;
+  alert?: (AlertItem & { supplier_id: string }) | null;
+  activity: ActivityEntry & { supplier_id: string };
+}
+
+/**
+ * Atomically commits Importer confirmation/resolution, Dispute/Reopen, status transition,
+ * or Replacement-to-Shipment allocation in a single Firestore WriteBatch.
+ */
+export async function updateClaimWorkflowBatchInFirestore(
+  params: UpdateClaimWorkflowBatchParams,
+): Promise<void> {
+  const {
+    claimId,
+    claimPatch,
+    creditIdToUpdate,
+    creditPatch,
+    replacementIdToUpdate,
+    replacementPatch,
+    alert,
+    activity,
+  } = params;
+
+  const creditRef = creditIdToUpdate ? doc(db, 'supplier_credits', creditIdToUpdate) : null;
+  const replRef = replacementIdToUpdate ? doc(db, 'claim_replacements', replacementIdToUpdate) : null;
+
+  const [creditSnap, replSnap] = await Promise.all([
+    creditRef && creditPatch ? getDoc(creditRef).catch(() => null) : Promise.resolve(null),
+    replRef && replacementPatch ? getDoc(replRef).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const batch = writeBatch(db);
+
+  batch.update(
+    doc(db, 'records', claimId),
+    stripUndefined({
+      ...claimPatch,
+      updatedAt: serverTimestamp(),
+    }),
+  );
+
+  if (creditRef && creditPatch && creditSnap?.exists()) {
+    batch.update(
+      creditRef,
+      stripUndefined({
+        ...creditPatch,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  if (replRef && replacementPatch && replSnap?.exists()) {
+    batch.update(
+      replRef,
+      stripUndefined({
+        ...replacementPatch,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  }
+
+  if (alert) {
+    batch.set(doc(db, 'alerts', alert.id), {
+      id: alert.id,
+      record_id: alert.record_id,
+      supplier_id: alert.supplier_id || '',
+      user_id: alert.user_id,
+      body: alert.body.slice(0, 500),
+      seen: Boolean(alert.seen),
+      created_at: alert.created_at,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  batch.set(
+    doc(db, 'activity', activity.id),
+    stripUndefined({
+      id: activity.id,
+      happened_at: activity.happened_at,
+      actor_id: activity.actor_id,
+      actor_name: activity.actor_name.slice(0, 120),
+      actor_role: activity.actor_role.slice(0, 80),
+      actor_country: activity.actor_country?.slice(0, 80),
+      actor_timezone: activity.actor_timezone?.slice(0, 80),
+      actor_local_datetime: activity.actor_local_datetime?.slice(0, 80),
+      supplier_id: activity.supplier_id || '',
+      entity_type: activity.entity_type,
+      entity_id: activity.entity_id,
+      entity_ref: (activity.entity_ref || '').slice(0, 160),
+      action: activity.action.slice(0, 80),
+      summary: activity.summary.slice(0, 1000),
+      createdAt: serverTimestamp(),
+    }),
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `records/${claimId}`);
+  }
+}
+
+// =============================================================================
+// LANDED COST CALCULATOR (IMPORTER PORTAL ONLY — STRICTLY CONFIDENTIAL)
+// =============================================================================
+
+export async function saveLandedCostSheetInFirestore(sheet: LandedCostSheet): Promise<void> {
+  const path = `landed_cost_sheets/${sheet.id}`;
+  const ref = doc(db, 'landed_cost_sheets', sheet.id);
+  const existingSnap = await getDoc(ref).catch(() => null);
+  const base = stripUndefined({
+    id: sheet.id,
+    shipment_id: sheet.shipment_id,
+    shipment_ref: sheet.shipment_ref.slice(0, 120),
+    status: sheet.status,
+    quantity_basis: sheet.quantity_basis,
+    estimated_fx_rates: sheet.estimated_fx_rates || { NZD: 1 },
+    final_fx_rates: sheet.final_fx_rates || { NZD: 1 },
+    po_fx_overrides: sheet.po_fx_overrides,
+    applied_credit_ids: sheet.applied_credit_ids ? sheet.applied_credit_ids.slice(0, 100) : undefined,
+    selling_price_targets: sheet.selling_price_targets,
+    notes: sheet.notes !== undefined ? sheet.notes.slice(0, 2000) : undefined,
+    finalised_at: sheet.finalised_at?.slice(0, 64),
+    finalised_by: sheet.finalised_by?.slice(0, 120),
+    finalised_revision: sheet.finalised_revision,
+    finalised_snapshot: sheet.finalised_snapshot,
+    updated_by: sheet.updated_by.slice(0, 120),
+    updated_at: sheet.updated_at.slice(0, 64),
+  });
+
+  try {
+    if (existingSnap?.exists()) {
+      await updateDoc(ref, {
+        ...base,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, existingSnap?.exists() ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function saveShipmentExpenseInFirestore(
+  expense: ShipmentExpense,
+  isUpdate: boolean,
+): Promise<void> {
+  const path = `shipment_expenses/${expense.id}`;
+  const ref = doc(db, 'shipment_expenses', expense.id);
+  const base = stripUndefined({
+    id: expense.id,
+    shipment_id: expense.shipment_id,
+    shipment_ref: expense.shipment_ref.slice(0, 120),
+    stage: expense.stage,
+    category: expense.category.slice(0, 80),
+    custom_category: expense.custom_category ? expense.custom_category.slice(0, 80) : undefined,
+    description: (expense.description || '').slice(0, 400),
+    invoice_ref: expense.invoice_ref ? expense.invoice_ref.slice(0, 120) : undefined,
+    invoice_date: expense.invoice_date ? expense.invoice_date.slice(0, 40) : undefined,
+    currency: (expense.currency || 'NZD').toUpperCase().slice(0, 16),
+    amount: String(expense.amount || '0.00').slice(0, 32),
+    exchange_rate: String(expense.exchange_rate || '1').slice(0, 32),
+    nzd_amount: String(expense.nzd_amount || '0.00').slice(0, 32),
+    gst_amount: String(expense.gst_amount || '0.00').slice(0, 32),
+    recoverable_gst: String(expense.recoverable_gst || '0.00').slice(0, 32),
+    non_recoverable_gst: String(expense.non_recoverable_gst || '0.00').slice(0, 32),
+    allocation_method: expense.allocation_method,
+    specific_sku_ids: expense.specific_sku_ids ? expense.specific_sku_ids.slice(0, 200) : undefined,
+    custom_percentages: expense.custom_percentages,
+    manual_allocations: expense.manual_allocations,
+    payment_status: expense.payment_status,
+    invoice_attachment: expense.invoice_attachment
+      ? sanitizeAttachmentForFirestore(expense.invoice_attachment)
+      : null,
+    notes: expense.notes ? expense.notes.slice(0, 1000) : undefined,
+    created_by: expense.created_by.slice(0, 120),
+    created_at: expense.created_at.slice(0, 64),
+    updated_at: expense.updated_at.slice(0, 64),
+  });
+
+  try {
+    if (isUpdate) {
+      const { id: _id, created_at: _c, created_by: _cb, ...updateFields } = base;
+      await updateDoc(ref, {
+        ...updateFields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...base,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function deleteShipmentExpenseInFirestore(expenseId: string): Promise<void> {
+  const path = `shipment_expenses/${expenseId}`;
+  try {
+    await deleteDoc(doc(db, 'shipment_expenses', expenseId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function finaliseLandedCostBatchInFirestore(params: {
+  sheet: LandedCostSheet;
+  historyEntries: SkuLandedCostHistoryEntry[];
+  activity: ActivityEntry;
+}): Promise<void> {
+  const { sheet, historyEntries, activity } = params;
+  await saveLandedCostSheetInFirestore(sheet);
+
+  // Write immutable SKU cost history records in bounded parallel chunks
+  const CONCURRENCY = 5;
+  for (let i = 0; i < historyEntries.length; i += CONCURRENCY) {
+    await Promise.all(
+      historyEntries.slice(i, i + CONCURRENCY).map(async (entry) => {
+        const path = `sku_landed_cost_history/${entry.id}`;
         try {
-          const existingSnap = await getDoc(ref);
-          if (existingSnap.exists()) return 0;
-          await setDoc(ref, op.data);
-          return 1;
+          await setDoc(
+            doc(db, 'sku_landed_cost_history', entry.id),
+            stripUndefined({
+              id: entry.id,
+              shipment_id: entry.shipment_id,
+              shipment_ref: entry.shipment_ref.slice(0, 120),
+              container_no: (entry.container_no || '').slice(0, 120),
+              po_id: entry.po_id,
+              po_reference: entry.po_reference.slice(0, 120),
+              supplier_id: entry.supplier_id,
+              supplier_name: entry.supplier_name.slice(0, 160),
+              internal_sku: entry.internal_sku.slice(0, 80),
+              supplier_sku: (entry.supplier_sku || '').slice(0, 80),
+              product_name: entry.product_name.slice(0, 200),
+              quantity_basis: entry.quantity_basis,
+              applicable_qty: Number(entry.applicable_qty || 0),
+              original_currency: entry.original_currency.slice(0, 16),
+              original_unit_price: String(entry.original_unit_price).slice(0, 32),
+              exchange_rate: String(entry.exchange_rate).slice(0, 32),
+              purchase_unit_cost_nzd: String(entry.purchase_unit_cost_nzd).slice(0, 32),
+              freight_per_unit_nzd: String(entry.freight_per_unit_nzd).slice(0, 32),
+              duty_per_unit_nzd: String(entry.duty_per_unit_nzd).slice(0, 32),
+              insurance_per_unit_nzd: String(entry.insurance_per_unit_nzd).slice(0, 32),
+              clearance_per_unit_nzd: String(entry.clearance_per_unit_nzd).slice(0, 32),
+              transport_per_unit_nzd: String(entry.transport_per_unit_nzd).slice(0, 32),
+              other_per_unit_nzd: String(entry.other_per_unit_nzd).slice(0, 32),
+              estimated_landed_unit_cost_nzd: String(entry.estimated_landed_unit_cost_nzd).slice(0, 32),
+              final_landed_unit_cost_nzd: String(entry.final_landed_unit_cost_nzd).slice(0, 32),
+              total_landed_cost_nzd: String(entry.total_landed_cost_nzd).slice(0, 32),
+              previous_landed_unit_cost_nzd: entry.previous_landed_unit_cost_nzd?.slice(0, 32),
+              cost_diff_pct: entry.cost_diff_pct?.slice(0, 32),
+              recorded_at: entry.recorded_at.slice(0, 64),
+              recorded_by: entry.recorded_by.slice(0, 120),
+              createdAt: serverTimestamp(),
+            }),
+          );
         } catch (error) {
-          handleFirestoreError(error, OperationType.CREATE, `${stepPath}/${op.id}`);
+          handleFirestoreError(error, OperationType.CREATE, path);
         }
       }),
     );
-    for (const n of results) committed += n;
   }
-  return committed;
+
+  // Write importer-scoped activity entry (supplier_id = '' so suppliers never see landed cost logs)
+  try {
+    await setDoc(
+      doc(db, 'activity', activity.id),
+      stripUndefined({
+        id: activity.id,
+        happened_at: activity.happened_at,
+        actor_id: activity.actor_id,
+        actor_name: activity.actor_name.slice(0, 120),
+        actor_role: activity.actor_role.slice(0, 80),
+        actor_company: activity.actor_company?.slice(0, 160),
+        actor_country: activity.actor_country?.slice(0, 80),
+        actor_timezone: activity.actor_timezone?.slice(0, 80),
+        actor_local_datetime: activity.actor_local_datetime?.slice(0, 80),
+        supplier_id: '',
+        entity_type: 'LandedCost',
+        entity_id: activity.entity_id,
+        entity_ref: (activity.entity_ref || '').slice(0, 160),
+        action: activity.action.slice(0, 80),
+        previous_status: activity.previous_status?.slice(0, 64),
+        new_status: activity.new_status?.slice(0, 64),
+        summary: activity.summary.slice(0, 1000),
+        createdAt: serverTimestamp(),
+      }),
+    );
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `activity/${activity.id}`);
+  }
 }
 
-export async function seedSampleTestDataToFirestore(existing?: SeedExistingIds): Promise<number> {
-  const recordSupplierMap = new Map<string, string>(
-    INITIAL_RECORDS.map((r) => [r.id, r.supplier_id]),
+// =============================================================================
+// ADMIN TEST DATA SEEDER (PERSISTS INITIAL V2.2 TEST RECORDS TO FIRESTORE)
+// =============================================================================
+
+// =============================================================================
+// V2.3 ATOMIC CONFIRMED-PO -> MASTER PRODUCT CATALOGUE SYNC
+// =============================================================================
+
+export interface SyncConfirmedPoResult {
+  createdSkus: string[];
+  updatedSkus: string[];
+  flaggedSpecMismatchSkus: string[];
+  linkedLineProductIds: Record<string, string>;
+}
+
+/**
+ * Atomically registers new internal SKUs and updates existing master products
+ * when a Purchase Order is Confirmed. Uses Firestore `runTransaction` on
+ * `/sku_index/{skuKey}`, `/products/{productId}`, and deterministic
+ * `/price_history/ph-cpo-{poId}-{lineId}` so repeat runs never duplicate
+ * catalogue products or purchase history entries.
+ */
+export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
+  po: SFRecord;
+  supplierName: string;
+  actorName: string;
+  existingCatalogue: CatalogueProduct[];
+}): Promise<SyncConfirmedPoResult> {
+  const { po, supplierName, actorName, existingCatalogue } = params;
+  const lines = po.po_lines || [];
+  const createdSkus: string[] = [];
+  const updatedSkus: string[] = [];
+  const flaggedSpecMismatchSkus: string[] = [];
+  const linkedLineProductIds: Record<string, string> = {};
+  const now = new Date().toISOString();
+
+  // Map existing catalogue by normalized SKU for legacy products created before sku_index existed
+  const existingByNorm = new Map<string, CatalogueProduct>();
+  for (const p of existingCatalogue) {
+    const k = normalizeSku(p.normalized_sku || p.internal_sku);
+    if (k && !existingByNorm.has(k)) existingByNorm.set(k, p);
+  }
+
+  for (const line of lines) {
+    const normSku = normalizeSku(line.internal_sku);
+    if (!normSku) continue;
+    const skuKey = skuIndexDocId(normSku);
+    const idxRef = doc(db, 'sku_index', skuKey);
+    const fallbackExisting = existingByNorm.get(normSku);
+    const deterministicProdId = `prod-${skuKey}`;
+    const safeLineSuffix = line.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    const safePoSuffix = po.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+    const phId = `ph-cpo-${safePoSuffix}-${safeLineSuffix}`;
+    const phRef = doc(db, 'price_history', phId);
+
+    try {
+      const outcome = await runTransaction(db, async (tx) => {
+        const idxSnap = await tx.get(idxRef);
+        const phSnap = await tx.get(phRef);
+
+        let targetProductId =
+          (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
+          line.product_id ||
+          fallbackExisting?.id ||
+          deterministicProdId;
+
+        let prodRef = doc(db, 'products', targetProductId);
+        let prodSnap = await tx.get(prodRef);
+
+        if (!prodSnap.exists() && fallbackExisting && fallbackExisting.id !== targetProductId) {
+          targetProductId = fallbackExisting.id;
+          prodRef = doc(db, 'products', targetProductId);
+          prodSnap = await tx.get(prodRef);
+        }
+
+        const unitPriceStr = String(line.unit_price || '0.00');
+        const numericPrice = Number(unitPriceStr);
+        const numericQty = Math.max(0, Number(line.quantity || 0));
+
+        if (!prodSnap.exists()) {
+          // Create brand-new Master Catalogue Product automatically from Confirmed PO
+          const initialMappings = line.supplier_sku?.trim()
+            ? [
+                {
+                  supplier_id: po.supplier_id,
+                  supplier_name: supplierName || po.supplier_id,
+                  supplier_sku: line.supplier_sku.trim(),
+                  introduced_at: now,
+                  active: true,
+                  last_unit_price: unitPriceStr,
+                  currency: po.currency,
+                  source_ref: po.reference,
+                  confirmed_by: actorName,
+                  specs_note: line.specifications || undefined,
+                  specs_mismatch_pending: false,
+                },
+              ]
+            : [];
+
+          const newProduct: CatalogueProduct = {
+            id: targetProductId,
+            internal_sku: normSku,
+            normalized_sku: normSku,
+            supplier_sku: (line.supplier_sku || '').trim(),
+            name: (line.name || normSku).trim(),
+            specifications: line.specifications || undefined,
+            photo: line.product_image || null,
+            supplier_id: po.supplier_id || null,
+            supplier_ids: po.supplier_id ? [po.supplier_id] : [],
+            supplier_sku_mappings: initialMappings,
+            unit: line.unit || 'pcs',
+            default_currency: po.currency,
+            last_unit_price: unitPriceStr,
+            last_price_source: po.reference,
+            last_price_date: now.slice(0, 10),
+            last_lead_time: line.lead_time || undefined,
+            moq: line.moq || undefined,
+            units_per_carton: Math.max(1, Number(line.units_per_carton || 1)),
+            carton_dimensions: line.carton_dimensions || undefined,
+            carton_cbm: String(line.carton_cbm || '0.0000'),
+            carton_gross_kg: String(line.carton_gross_kg || '0.00'),
+            carton_net_kg: String(line.carton_net_kg || '0.00'),
+            hs_code: line.hs_code || undefined,
+            country_of_origin: line.country_of_origin || undefined,
+            creation_source: 'Confirmed PO',
+            purchase_summary: {
+              first_purchase_date: now,
+              latest_purchase_date: now,
+              first_purchase_price: unitPriceStr,
+              latest_purchase_price: unitPriceStr,
+              lowest_purchase_price: unitPriceStr,
+              average_purchase_price: unitPriceStr,
+              weighted_average_purchase_price: unitPriceStr,
+              purchase_currency: po.currency,
+              total_purchased_qty: numericQty,
+              confirmed_po_count: 1,
+              last_supplier_id: po.supplier_id,
+              last_supplier_name: supplierName || po.supplier_id,
+              last_supplier_sku: (line.supplier_sku || '').trim(),
+              last_po_ref: po.reference,
+              last_rfq_ref: line.source_rfq_ref || undefined,
+            },
+            status: 'Active',
+            created_at: now,
+            updated_at: now,
+          };
+
+          tx.set(idxRef, {
+            id: skuKey,
+            normalized_sku: normSku,
+            internal_sku: normSku,
+            product_id: targetProductId,
+            created_at: now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(prodRef, {
+            ...sanitizeProductForFirestore(newProduct),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+            tx.set(
+              phRef,
+              stripUndefined({
+                id: phId,
+                product_id: targetProductId,
+                internal_sku: normSku,
+                supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
+                supplier_id: po.supplier_id || null,
+                supplier_name: (supplierName || po.supplier_id).slice(0, 160),
+                currency: po.currency,
+                unit_price: unitPriceStr.slice(0, 32),
+                quantity: String(numericQty).slice(0, 32),
+                po_id: po.id,
+                rfq_ref: line.source_rfq_ref?.slice(0, 120),
+                confirmed_po: true,
+                source_type: 'PO',
+                source_ref: po.reference.slice(0, 120),
+                recorded_at: now,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          }
+          return { mode: 'created' as const, productId: targetProductId, specsMismatch: false };
+        }
+
+        // Existing product -> preserve internal_sku, append/update multi-supplier SKU history & purchase summary
+        const existingProd = prodSnap.data() as CatalogueProduct;
+        const currentMappings = Array.isArray(existingProd.supplier_sku_mappings)
+          ? [...existingProd.supplier_sku_mappings]
+          : existingProd.supplier_id && existingProd.supplier_sku
+          ? [
+              {
+                supplier_id: existingProd.supplier_id,
+                supplier_name: existingProd.supplier_id,
+                supplier_sku: existingProd.supplier_sku,
+                introduced_at: existingProd.created_at || now,
+                active: true,
+                last_unit_price: existingProd.last_unit_price,
+                currency: existingProd.default_currency,
+                source_ref: existingProd.last_price_source || 'Catalogue',
+              },
+            ]
+          : [];
+
+        const mapResult = upsertSupplierSkuMapping({
+          existingMappings: currentMappings,
+          supplierId: po.supplier_id,
+          supplierName: supplierName || po.supplier_id,
+          supplierSku: line.supplier_sku || existingProd.supplier_sku || '',
+          unitPrice: unitPriceStr,
+          currency: po.currency,
+          sourceRef: po.reference,
+          confirmedBy: actorName,
+          existingProductName: existingProd.name,
+          incomingProductName: line.name,
+          existingSpecs: existingProd.specifications || existingProd.description,
+          incomingSpecs: line.specifications,
+          nowIso: now,
+        });
+
+        const nextSupplierIds = Array.from(
+          new Set([
+            ...(existingProd.supplier_ids || []),
+            ...(existingProd.supplier_id ? [existingProd.supplier_id] : []),
+            ...(po.supplier_id ? [po.supplier_id] : []),
+          ]),
+        ).slice(0, 50);
+
+        const prevSummary = existingProd.purchase_summary || {};
+        const prevLatestPrice = prevSummary.latest_purchase_price || existingProd.last_unit_price;
+        const isNewPurchaseEvent = !phSnap.exists();
+        const nextTotalQty = isNewPurchaseEvent
+          ? Number(prevSummary.total_purchased_qty || 0) + numericQty
+          : Number(prevSummary.total_purchased_qty || numericQty);
+
+        const mergedProduct: CatalogueProduct = {
+          ...existingProd,
+          id: targetProductId,
+          internal_sku: existingProd.internal_sku, // NEVER overwrite existing internal_sku
+          normalized_sku: normalizeSku(existingProd.internal_sku),
+          supplier_sku:
+            existingProd.supplier_id === po.supplier_id && line.supplier_sku?.trim()
+              ? line.supplier_sku.trim()
+              : existingProd.supplier_sku || (line.supplier_sku || '').trim(),
+          supplier_id: existingProd.supplier_id || po.supplier_id || null,
+          supplier_ids: nextSupplierIds,
+          supplier_sku_mappings: mapResult.mappings,
+          photo: existingProd.photo || line.product_image || null,
+          specifications: existingProd.specifications || line.specifications,
+          carton_dimensions: existingProd.carton_dimensions || line.carton_dimensions,
+          hs_code: existingProd.hs_code || line.hs_code,
+          country_of_origin: existingProd.country_of_origin || line.country_of_origin,
+          last_lead_time: line.lead_time || existingProd.last_lead_time,
+          moq: line.moq || existingProd.moq,
+          last_unit_price: Number.isFinite(numericPrice) && numericPrice > 0 ? unitPriceStr : existingProd.last_unit_price,
+          default_currency: po.currency || existingProd.default_currency,
+          last_price_source: po.reference,
+          last_price_date: now.slice(0, 10),
+          purchase_summary: {
+            ...prevSummary,
+            first_purchase_date: prevSummary.first_purchase_date || now,
+            latest_purchase_date: now,
+            first_purchase_price: prevSummary.first_purchase_price || unitPriceStr,
+            previous_purchase_price: isNewPurchaseEvent ? prevLatestPrice : prevSummary.previous_purchase_price,
+            latest_purchase_price: unitPriceStr,
+            purchase_currency: po.currency,
+            total_purchased_qty: nextTotalQty,
+            confirmed_po_count: isNewPurchaseEvent
+              ? Number(prevSummary.confirmed_po_count || 0) + 1
+              : Math.max(1, Number(prevSummary.confirmed_po_count || 1)),
+            last_supplier_id: po.supplier_id,
+            last_supplier_name: supplierName || po.supplier_id,
+            last_supplier_sku: (line.supplier_sku || '').trim(),
+            last_po_ref: po.reference,
+            last_rfq_ref: line.source_rfq_ref || prevSummary.last_rfq_ref,
+          },
+          updated_at: now,
+        };
+
+        const sanitized = sanitizeProductForFirestore(mergedProduct);
+        const { id: _id, created_at: _c, ...updateFields } = sanitized;
+
+        if (!idxSnap.exists()) {
+          tx.set(idxRef, {
+            id: skuKey,
+            normalized_sku: normSku,
+            internal_sku: existingProd.internal_sku,
+            product_id: targetProductId,
+            created_at: existingProd.created_at || now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        tx.update(prodRef, {
+          ...updateFields,
+          updatedAt: serverTimestamp(),
+        });
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          tx.set(
+            phRef,
+            stripUndefined({
+              id: phId,
+              product_id: targetProductId,
+              internal_sku: normSku,
+              supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
+              supplier_id: po.supplier_id || null,
+              supplier_name: (supplierName || po.supplier_id).slice(0, 160),
+              currency: po.currency,
+              unit_price: unitPriceStr.slice(0, 32),
+              quantity: String(numericQty).slice(0, 32),
+              po_id: po.id,
+              rfq_ref: line.source_rfq_ref?.slice(0, 120),
+              confirmed_po: true,
+              source_type: 'PO',
+              source_ref: po.reference.slice(0, 120),
+              recorded_at: now,
+              createdAt: serverTimestamp(),
+            }),
+          );
+        }
+        return { mode: 'updated' as const, productId: targetProductId, specsMismatch: mapResult.specsMismatch };
+      });
+
+      linkedLineProductIds[line.id] = outcome.productId;
+      if (outcome.mode === 'created') createdSkus.push(normSku);
+      else updatedSkus.push(normSku);
+      if (outcome.specsMismatch) flaggedSpecMismatchSkus.push(normSku);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `products/sync_${normSku}`);
+    }
+  }
+
+  // Link resolved product_ids back to the PO lines and mark catalogue_synced_at
+  const updatedLines = lines.map((l) =>
+    linkedLineProductIds[l.id] ? { ...l, product_id: linkedLineProductIds[l.id] } : l,
   );
+  await updateRecordInFirestore(po.id, {
+    po_lines: updatedLines,
+    catalogue_synced_at: now,
+    updated_at: now,
+  });
 
-  let totalInserted = 0;
-
-  // Commit in strict parent-before-child order with small batches (<= 4-5 docs each)
-  // so every writeBatch stays well below Firestore's 20 security-rule lookup limit.
-
-  // 1. Suppliers (parents for products and operational records)
-  const supplierOps = INITIAL_SUPPLIERS
-    .filter((s) => !existing?.suppliers.has(s.id))
-    .map((s) => ({
-      collection: 'suppliers',
-      id: s.id,
-      data: {
-        id: s.id,
-        name: s.name,
-        country: s.country,
-        email: s.email,
-        updated_at: s.updated_at || new Date().toISOString(),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/suppliers', supplierOps, 5);
-
-  // 2. Master Products (references suppliers)
-  const productOps = INITIAL_PRODUCTS
-    .filter((p) => !existing?.products.has(p.id))
-    .map((p) => ({
-      collection: 'products',
-      id: p.id,
-      data: stripUndefined({
-        ...p,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/products', productOps, 5);
-
-  // 3. Price History
-  const priceHistoryOps = INITIAL_PRICE_HISTORY
-    .filter((ph) => !existing?.priceHistory.has(ph.id))
-    .map((ph) => ({
-      collection: 'price_history',
-      id: ph.id,
-      data: stripUndefined({
-        ...ph,
-        createdAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/price_history', priceHistoryOps, 5);
-
-  // 4. Operational Records (RFQs, POs, Shipments, Payments, Claims — references suppliers)
-  const recordOps = INITIAL_RECORDS
-    .filter((rec) => !existing?.records.has(rec.id))
-    .map((rec) => ({
-      collection: 'records',
-      id: rec.id,
-      data: {
-        ...sanitizeRecordForFirestore(rec),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      },
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/records', recordOps, 5);
-
-  // 5. Shipment Allocations (2 existsAfter checks each -> max 4 per batch)
-  const allocationOps = INITIAL_ALLOCATIONS
-    .filter((alloc) => !existing?.allocations.has(alloc.id))
-    .map((alloc) => {
-      const supId =
-        recordSupplierMap.get(alloc.shipment_id) ||
-        recordSupplierMap.get(alloc.po_id) ||
-        'sup-pacific-rim';
-      return {
-        collection: 'allocations',
-        id: alloc.id,
-        data: stripUndefined({
-          ...alloc,
-          supplier_id: supId,
-          createdAt: serverTimestamp(),
-        }),
-      };
-    });
-  totalInserted += await commitSeedChunk('seed_test_data/allocations', allocationOps, 4);
-
-  // 6. Customs Documents & Payment Installments (references records)
-  const customDocOps = INITIAL_CUSTOM_DOCS
-    .filter((d) => !existing?.customDocs.has(d.id))
-    .map((d) => ({
-      collection: 'custom_docs',
-      id: d.id,
-      data: stripUndefined({
-        ...d,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/custom_docs', customDocOps, 5);
-
-  const paymentInstallmentOps = INITIAL_PAYMENT_INSTALLMENTS
-    .filter((pi) => !existing?.paymentInstallments.has(pi.id))
-    .map((pi) => ({
-      collection: 'payment_installments',
-      id: pi.id,
-      data: stripUndefined({
-        ...pi,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/payment_installments', paymentInstallmentOps, 5);
-
-  // 7. Alerts, Messages & Activity Log
-  const alertOps = INITIAL_ALERTS
-    .filter((al) => !existing?.alerts.has(al.id))
-    .map((al) => ({
-      collection: 'alerts',
-      id: al.id,
-      data: {
-        ...al,
-        supplier_id: recordSupplierMap.get(al.record_id) || '',
-        createdAt: serverTimestamp(),
-      },
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/alerts', alertOps, 5);
-
-  const messageOps = INITIAL_MESSAGES
-    .filter((msg) => !existing?.messages.has(msg.id))
-    .map((msg) => ({
-      collection: 'messages',
-      id: msg.id,
-      data: stripUndefined({
-        ...msg,
-        supplier_id: recordSupplierMap.get(msg.record_id) || 'sup-pacific-rim',
-        createdAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/messages', messageOps, 5);
-
-  const activityOps = INITIAL_ACTIVITY
-    .filter((act) => !existing?.activity.has(act.id))
-    .map((act) => ({
-      collection: 'activity',
-      id: act.id,
-      data: stripUndefined({
-        ...act,
-        supplier_id: recordSupplierMap.get(act.entity_id) || '',
-        createdAt: serverTimestamp(),
-      }),
-    }));
-  totalInserted += await commitSeedChunk('seed_test_data/activity', activityOps, 5);
-
-  return totalInserted;
+  return { createdSkus, updatedSkus, flaggedSpecMismatchSkus, linkedLineProductIds };
 }
+
+// =============================================================================
+// V2.3 ADMIN-ONLY AUDITED TEST / DUMMY DATA CLEANUP
+// =============================================================================
+
+const CLEANUP_DELETE_ORDER: CleanupCandidate['collection'][] = [
+  'allocations',
+  'custom_docs',
+  'payment_installments',
+  'shipment_expenses',
+  'sku_landed_cost_history',
+  'landed_cost_sheets',
+  'supplier_credits',
+  'claim_replacements',
+  'freight_quotes',
+  'alerts',
+  'messages',
+  'activity',
+  'price_history',
+  'records',
+];
+
+/**
+ * Permanently deletes ONLY the administrator-confirmed test/demonstration records
+ * in strict child-before-parent referential order. Never touches `profiles`,
+ * `access_requests`, `suppliers`, `products`, `sku_index`, or protected security audit logs.
+ */
+export async function executeAdminTestDataCleanupInFirestore(
+  candidates: CleanupCandidate[],
+): Promise<{ deletedCount: number; deletedByCollection: Record<string, number> }> {
+  const deletedByCollection: Record<string, number> = {};
+  let deletedCount = 0;
+
+  for (const colName of CLEANUP_DELETE_ORDER) {
+    const items = candidates.filter((c) => c.collection === colName);
+    if (items.length === 0) continue;
+
+    const CONCURRENCY = 5;
+    for (let i = 0; i < items.length; i += CONCURRENCY) {
+      await Promise.all(
+        items.slice(i, i + CONCURRENCY).map(async (item) => {
+          const path = `${item.collection}/${item.id}`;
+          try {
+            await deleteDoc(doc(db, item.collection, item.id));
+            deletedCount += 1;
+            deletedByCollection[item.collection] = (deletedByCollection[item.collection] || 0) + 1;
+          } catch (error) {
+            handleFirestoreError(error, OperationType.DELETE, path);
+          }
+        }),
+      );
+    }
+  }
+
+  return { deletedCount, deletedByCollection };
+}
+

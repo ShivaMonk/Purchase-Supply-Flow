@@ -1,6 +1,6 @@
 {
-  "name": "SupplyFlow V2.2 — Global Waves Limited",
-  "description": "SupplyFlow V2.2 procurement, master product catalogue, multi-RFQ consolidation, partial shipment allocation, and trade document platform for Global Waves Limited.",
+  "name": "SupplyFlow – Global Waves Limited",
+  "description": "SupplyFlow – Global Waves Limited procurement, master product catalogue, multi-RFQ consolidation, partial shipment allocation, and trade document platform.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
