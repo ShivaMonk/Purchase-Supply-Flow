@@ -38,13 +38,14 @@ import {
 import {
   CONTAINER_WORKFLOW_STATUSES,
   calculateContainerUtilisation,
+  getPOLineQuantityBreakdown,
   groupShipmentAllocationsForInvoices,
-  isShipmentInDraftPlanning,
+  isShipmentEligibleForAllocation,
   isShipmentLockedForEdits,
   parseNonNegativeQty,
   parsePositiveQty,
 } from '../lib/procurementWorkflow';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   ContainerRecord,
   CustomDocument,
@@ -82,7 +83,9 @@ interface ShipmentModalProps {
   onClose: () => void;
   onOpenCustomDoc?: (docId: string, recordId: string) => void;
   onViewAllCustomDocs?: (recordId: string) => void;
-  onAddAllocation: (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => void;
+  onAddAllocation: (
+    alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'> & { id?: string },
+  ) => Promise<void> | void;
   onDeleteAllocation?: (allocationId: string) => void;
   onTransferAllocation?: (allocationId: string, targetShipmentId: string) => Promise<void> | void;
   onAddContainer: (container: Omit<ContainerRecord, 'id'>) => void;
@@ -139,7 +142,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   isStaff,
   canShip,
   canConfirm,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   onClose,
   onOpenCustomDoc,
   onViewAllCustomDocs,
@@ -217,7 +220,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   );
 
   const otherDraftContainers = useMemo(
-    () => allDraftShipments.filter((s) => s.id !== shipment.id && isShipmentInDraftPlanning(s)),
+    () => allDraftShipments.filter((s) => s.id !== shipment.id && isShipmentEligibleForAllocation(s)),
     [allDraftShipments, shipment.id],
   );
 
@@ -256,17 +259,57 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
     [shipmentAllocations, lineById],
   );
 
+  // Shipment cargo totals computed directly from saved allocations (identical in both portals)
+  const shipmentTotals = useMemo(() => {
+    let totalUnits = 0;
+    let totalCartons = 0;
+    let totalGrossKg = 0;
+    let totalNetKg = 0;
+    let totalCbm = 0;
+    for (const a of shipmentAllocations) {
+      totalUnits += parsePositiveQty(a.allocated_qty);
+      totalCartons += Number(a.cartons || 0);
+      totalGrossKg += parseNonNegativeQty(a.gross_kg);
+      totalNetKg += parseNonNegativeQty(a.net_kg);
+      totalCbm += parseNonNegativeQty(a.cbm);
+    }
+    return { totalUnits, totalCartons, totalGrossKg, totalNetKg, totalCbm };
+  }, [shipmentAllocations]);
+
+  // Eligible ready-to-ship PO lines for this booking's supplier
+  const eligibleReadyLines = useMemo(() => {
+    const allowedSupplierIds = new Set<string>(
+      [shipment.supplier_id, ...(isStaff ? shipment.multi_supplier_ids || [] : [])].filter(Boolean),
+    );
+    return supplierPOs
+      .filter((po) => allowedSupplierIds.size === 0 || allowedSupplierIds.has(po.supplier_id))
+      .flatMap((po) =>
+        (po.po_lines || []).map((line) => {
+          const breakdown = getPOLineQuantityBreakdown(line, allocations);
+          return { po, line, breakdown };
+        }),
+      )
+      .filter((item) => item.breakdown.remainingReadyQty > 0);
+  }, [supplierPOs, shipment.supplier_id, shipment.multi_supplier_ids, isStaff, allocations]);
+
   const [selectedContainerId, setSelectedContainerId] = useState(containers[0]?.id || '');
-  const [selectedLineId, setSelectedLineId] = useState(allPOLines[0]?.id || '');
-  const [allocQty, setAllocQty] = useState('60');
+  const [selectedLineId, setSelectedLineId] = useState(eligibleReadyLines[0]?.line.id || allPOLines[0]?.id || '');
+  const [allocQty, setAllocQty] = useState(() =>
+    eligibleReadyLines[0] ? String(eligibleReadyLines[0].breakdown.remainingReadyQty) : '',
+  );
   const [allocError, setAllocError] = useState('');
+  const [allocSaving, setAllocSaving] = useState(false);
+  const [inlineAllocId, setInlineAllocId] = useState(
+    () => `alloc-in-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  );
   const [newContainerNo, setNewContainerNo] = useState('');
   const [newContainerSize, setNewContainerSize] = useState('40HC (High Cube)');
 
-  const selectedLine = lineById.get(selectedLineId);
-  const remainingForSelected = selectedLine
-    ? Math.max(0, Number(selectedLine.quantity) - (allocatedTotalByLine.get(selectedLine.id) || 0))
-    : 0;
+  const selectedReadyEntry =
+    eligibleReadyLines.find((e) => e.line.id === selectedLineId) || eligibleReadyLines[0] || null;
+  const selectedLine = selectedReadyEntry?.line || lineById.get(selectedLineId);
+  const selectedBreakdown = selectedReadyEntry?.breakdown || (selectedLine ? getPOLineQuantityBreakdown(selectedLine, allocations) : null);
+  const remainingForSelected = selectedBreakdown ? selectedBreakdown.remainingReadyQty : 0;
 
   const bothConfirmed = Boolean(shipment.importer_confirmed && shipment.supplier_confirmed);
 
@@ -312,20 +355,25 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
       };
     });
 
-  const handleAllocateSubmit = (e: React.FormEvent) => {
+  const handleAllocateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (allocSaving) return;
     setAllocError('');
     if (!selectedLine || (!isAirFreight && !selectedContainerId)) {
-      setAllocError(isAirFreight ? 'Select a PO product line.' : 'Select a container and PO product line.');
+      setAllocError(isAirFreight ? 'Select a Ready to Ship PO line.' : 'Select a container and a Ready to Ship PO line.');
       return;
     }
     const qty = Number(allocQty);
     if (!Number.isFinite(qty) || qty <= 0) {
-      setAllocError('Quantity must be greater than zero.');
+      setAllocError('Allocation quantity must be greater than zero.');
       return;
     }
-    if (qty > remainingForSelected) {
-      setAllocError(`Over-allocation blocked: only ${remainingForSelected} ${selectedLine.unit} remaining on ${selectedLine.internal_sku}.`);
+    if (qty > remainingForSelected + 1e-6) {
+      setAllocError(
+        `Over-allocation blocked: only ${remainingForSelected} ${selectedLine.unit} available to allocate on ${selectedLine.internal_sku} (Ready: ${
+          selectedBreakdown?.readyQty ?? 0
+        }, Already Allocated: ${selectedBreakdown?.allocatedQty ?? 0}).`,
+      );
       return;
     }
     const m = calculateLineMetrics({
@@ -336,18 +384,35 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
       carton_gross_kg: selectedLine.carton_gross_kg,
       carton_net_kg: selectedLine.carton_net_kg,
     });
-    onAddAllocation({
-      shipment_id: shipment.id,
-      freight_mode: freightModeInput,
-      container_id: isAirFreight ? null : selectedContainerId,
-      po_id: selectedLine.po_id,
-      po_line_id: selectedLine.id,
-      allocated_qty: String(qty),
-      cartons: m.cartons,
-      cbm: m.cbmText,
-      gross_kg: m.grossKgText,
-      net_kg: m.netKgText,
-    });
+    const sourcePo = poById.get(selectedLine.po_id);
+    setAllocSaving(true);
+    try {
+      await onAddAllocation({
+        id: inlineAllocId,
+        shipment_id: shipment.id,
+        supplier_id: sourcePo?.supplier_id || shipment.supplier_id,
+        freight_mode: freightModeInput,
+        container_id: isAirFreight ? null : selectedContainerId,
+        po_id: selectedLine.po_id,
+        po_line_id: selectedLine.id,
+        allocated_qty: String(qty),
+        cartons: m.cartons,
+        cbm: m.cbmText,
+        gross_kg: m.grossKgText,
+        net_kg: m.netKgText,
+      });
+      setInlineAllocId(`alloc-in-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+      const nextRem = Math.max(0, remainingForSelected - qty);
+      setAllocQty(nextRem > 0 ? String(nextRem) : '');
+    } catch (err) {
+      setAllocError(
+        err instanceof Error
+          ? err.message
+          : 'Step failed (Save Allocation): Unable to save allocation. Your selection remains open to retry.',
+      );
+    } finally {
+      setAllocSaving(false);
+    }
   };
 
   const handleDownloadDraftBL = async () => {
@@ -1116,105 +1181,182 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
           </form>
         )}
 
-        {/* Container Capacity & Utilization Summary */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {containers.map((c) => {
-            const cAllocs = shipmentAllocations.filter((a) => a.container_id === c.id);
-            const usedCbm = cAllocs.reduce((s, a) => s + Number(a.cbm), 0);
-            const usedKg = cAllocs.reduce((s, a) => s + Number(a.gross_kg), 0);
-            const totalCtns = cAllocs.reduce((s, a) => s + a.cartons, 0);
-            const pctCbm = Math.min(100, Math.round((usedCbm / c.max_cbm) * 100));
-            return (
-              <div key={c.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono-tabular font-bold text-[#0F172A]">{c.container_no}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs text-[#475569]">{c.size}</span>
-                    <a
-                      href={getMarineTrafficContainerUrl(c.container_no)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF]"
-                    >
-                      MarineTraffic <ExternalLink className="h-3 w-3" />
-                    </a>
+        {/* Per-Container Totals (Sea Freight) */}
+        {!isAirFreight && containers.length > 0 && (
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                Per-Container Totals ({containers.length} {containers.length === 1 ? 'Container' : 'Containers'})
+              </h3>
+              <span className="text-xs font-mono-tabular text-[#64748B]">
+                Shipment Totals: {shipmentTotals.totalUnits.toLocaleString()} units · {shipmentTotals.totalCartons} ctns ·{' '}
+                {shipmentTotals.totalGrossKg.toFixed(2)} kg GW · {shipmentTotals.totalCbm.toFixed(4)} CBM
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {containers.map((c) => {
+                const cAllocs = shipmentAllocations.filter((a) => a.container_id === c.id);
+                const totalUnits = cAllocs.reduce((s, a) => s + parsePositiveQty(a.allocated_qty), 0);
+                const usedCbm = cAllocs.reduce((s, a) => s + parseNonNegativeQty(a.cbm), 0);
+                const usedKg = cAllocs.reduce((s, a) => s + parseNonNegativeQty(a.gross_kg), 0);
+                const usedNetKg = cAllocs.reduce((s, a) => s + parseNonNegativeQty(a.net_kg), 0);
+                const totalCtns = cAllocs.reduce((s, a) => s + Number(a.cartons || 0), 0);
+                const pctCbm = Math.min(100, Math.round((usedCbm / (c.max_cbm || 67.5)) * 100));
+                const pctKg = Math.min(100, Math.round((usedKg / (c.max_kg || 26500)) * 100));
+                return (
+                  <div key={c.id} className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <span className="font-mono-tabular font-bold text-[#0F172A]">{c.container_no}</span>
+                        <span className="ml-2 text-xs text-[#475569]">{c.size}</span>
+                        {c.seal_no && <span className="ml-2 text-[11px] font-mono-tabular text-[#64748B]">Seal {c.seal_no}</span>}
+                      </div>
+                      <a
+                        href={getMarineTrafficContainerUrl(c.container_no)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-white px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF]"
+                      >
+                        MarineTraffic <ExternalLink className="h-3 w-3" />
+                      </a>
+                    </div>
+                    <div className="grid grid-cols-5 gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-[11px] font-mono-tabular">
+                      <div>
+                        <div className="text-[#64748B]">Lines</div>
+                        <div className="font-bold text-[#0F172A]">{cAllocs.length}</div>
+                      </div>
+                      <div>
+                        <div className="text-[#64748B]">Units</div>
+                        <div className="font-bold text-[#0F172A]">{totalUnits.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[#64748B]">Cartons</div>
+                        <div className="font-bold text-[#0F172A]">{totalCtns.toLocaleString()}</div>
+                      </div>
+                      <div>
+                        <div className="text-[#64748B]">Gross kg</div>
+                        <div className="font-bold text-[#0F172A]">{usedKg.toFixed(2)}</div>
+                      </div>
+                      <div>
+                        <div className="text-[#64748B]">CBM</div>
+                        <div className="font-bold text-[#1D5CF0]">{usedCbm.toFixed(4)}</div>
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-[#475569] font-mono-tabular">
+                      Vol: {usedCbm.toFixed(4)} / {c.max_cbm} CBM ({pctCbm}%) · GW: {usedKg.toFixed(2)} / {c.max_kg} kg ({pctKg}%) · NW: {usedNetKg.toFixed(2)} kg
+                    </div>
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                      <div className="h-full bg-[#1D5CF0]" style={{ width: `${pctCbm}%` }} />
+                    </div>
                   </div>
-                </div>
-                <div className="text-xs text-[#475569] font-mono-tabular">
-                  {totalCtns} ctns · {usedCbm.toFixed(4)} / {c.max_cbm} CBM ({pctCbm}%) · {usedKg.toFixed(2)} / {c.max_kg} kg
-                  {c.seal_no ? ` · Seal ${c.seal_no}` : ''}
-                </div>
-                <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
-                  <div className="h-full bg-[#1D5CF0]" style={{ width: `${pctCbm}%` }} />
-                </div>
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
-        {isStaff && canShip && (
+        {canShip && !lockedForEdits && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
             <form
               onSubmit={handleAllocateSubmit}
               className={`${isAirFreight ? 'lg:col-span-3' : 'lg:col-span-2'} rounded-xl border border-[#E2E8F0] p-4 space-y-3`}
             >
-              <h3 className="text-sm font-semibold text-[#0F172A]">
-                {isAirFreight ? 'Allocate Partial PO Quantity to Air Freight' : 'Allocate Partial PO Quantity to Container'}
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                {!isAirFreight && (
-                  <label className="block text-xs font-medium text-[#334155]">
-                    Container
-                    <select
-                      value={selectedContainerId}
-                      onChange={(e) => setSelectedContainerId(e.target.value)}
-                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
-                    >
-                      {containers.map((c) => (
-                        <option key={c.id} value={c.id}>
-                          {c.container_no} ({c.size})
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-                <label className="block text-xs font-medium text-[#334155]">
-                  PO Product Line
-                  <select
-                    value={selectedLineId}
-                    onChange={(e) => setSelectedLineId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
-                  >
-                    {allPOLines.slice(0, 60).map((l) => {
-                      const rem = Math.max(0, Number(l.quantity) - (allocatedTotalByLine.get(l.id) || 0));
-                      const poRef = poById.get(l.po_id)?.reference || '';
-                      return (
-                        <option key={l.id} value={l.id}>
-                          {poRef} · {l.internal_sku} (Rem: {rem} {l.unit})
-                        </option>
-                      );
-                    })}
-                  </select>
-                </label>
-                <label className="block text-xs font-medium text-[#334155]">
-                  Allocate Qty (Max {remainingForSelected})
-                  <input
-                    type="number"
-                    min="0.0001"
-                    step="any"
-                    value={allocQty}
-                    onChange={(e) => setAllocQty(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
-                  />
-                </label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  {isAirFreight ? 'Add Ready PO Line to Booked Air Freight' : 'Add Ready PO Line to Booked Sea Container'}
+                </h3>
+                <span className="text-[11px] text-[#64748B]">Status remains {shipment.status} until departure</span>
               </div>
-              {allocError && <p className="text-xs font-medium text-red-600">{allocError}</p>}
-              <button
-                type="submit"
-                className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
-              >
-                {isAirFreight ? 'Allocate to Air Freight' : 'Allocate to Container'}
-              </button>
+              {eligibleReadyLines.length === 0 ? (
+                <p className="text-xs text-[#64748B]">
+                  No unallocated Ready to Ship PO lines are available for this supplier. Mark PO lines Ready to Ship first.
+                </p>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                    {!isAirFreight && (
+                      <label className="block text-xs font-medium text-[#334155]">
+                        Container
+                        <select
+                          value={selectedContainerId}
+                          onChange={(e) => {
+                            setSelectedContainerId(e.target.value);
+                            setInlineAllocId(`alloc-in-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+                            setAllocError('');
+                          }}
+                          className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
+                        >
+                          {containers.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {c.container_no} ({c.size})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <label className="block text-xs font-medium text-[#334155]">
+                      Ready PO Product Line
+                      <select
+                        value={selectedReadyEntry?.line.id || ''}
+                        onChange={(e) => {
+                          const nextId = e.target.value;
+                          setSelectedLineId(nextId);
+                          const match = eligibleReadyLines.find((item) => item.line.id === nextId);
+                          if (match) setAllocQty(String(match.breakdown.remainingReadyQty));
+                          setInlineAllocId(`alloc-in-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+                          setAllocError('');
+                        }}
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
+                      >
+                        {eligibleReadyLines.slice(0, 80).map(({ po, line, breakdown }) => (
+                          <option key={line.id} value={line.id}>
+                            {po.reference} · {line.internal_sku} (Ready: {breakdown.readyQty}, Alloc: {breakdown.allocatedQty}, Avail: {breakdown.remainingReadyQty} {line.unit})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="block text-xs font-medium text-[#334155]">
+                      Allocate Qty (Available: {remainingForSelected})
+                      <input
+                        type="number"
+                        min="0.0001"
+                        max={remainingForSelected}
+                        step="any"
+                        value={allocQty}
+                        onChange={(e) => {
+                          setAllocQty(e.target.value);
+                          setInlineAllocId(`alloc-in-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+                          setAllocError('');
+                        }}
+                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
+                      />
+                    </label>
+                  </div>
+                  {selectedBreakdown && (
+                    <div className="flex flex-wrap gap-4 text-[11px] font-mono-tabular text-[#475569]">
+                      <span>Ready Quantity: <b>{selectedBreakdown.readyQty}</b></span>
+                      <span>Already Allocated: <b>{selectedBreakdown.allocatedQty}</b></span>
+                      <span className="text-emerald-700">Available to Allocate: <b>{selectedBreakdown.remainingReadyQty}</b></span>
+                    </div>
+                  )}
+                  {allocError && (
+                    <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                      {allocError}
+                    </div>
+                  )}
+                  <button
+                    type="submit"
+                    disabled={allocSaving || remainingForSelected <= 0}
+                    className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
+                  >
+                    {allocSaving
+                      ? 'Saving Allocation...'
+                      : isAirFreight
+                      ? 'Add to Booked Air Shipment'
+                      : 'Add to Booked Container'}
+                  </button>
+                </>
+              )}
             </form>
 
             {!isAirFreight && (
@@ -1233,130 +1375,158 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 }}
                 className="rounded-xl border border-[#E2E8F0] p-4 space-y-3"
               >
-              <h3 className="text-sm font-semibold text-[#0F172A]">Add Container</h3>
-              <label className="block text-xs font-medium text-[#334155]">
-                Container No
-                <input
-                  required
-                  value={newContainerNo}
-                  onChange={(e) => setNewContainerNo(e.target.value)}
-                  placeholder="MSKU9012345"
-                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
-                />
-              </label>
-              <label className="block text-xs font-medium text-[#334155]">
-                Size / Type
-                <select
-                  value={newContainerSize}
-                  onChange={(e) => setNewContainerSize(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
+                <h3 className="text-sm font-semibold text-[#0F172A]">Add Container</h3>
+                <label className="block text-xs font-medium text-[#334155]">
+                  Container No
+                  <input
+                    required
+                    value={newContainerNo}
+                    onChange={(e) => setNewContainerNo(e.target.value)}
+                    placeholder="MSKU9012345"
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs font-mono-tabular"
+                  />
+                </label>
+                <label className="block text-xs font-medium text-[#334155]">
+                  Size / Type
+                  <select
+                    value={newContainerSize}
+                    onChange={(e) => setNewContainerSize(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-2 text-xs"
+                  >
+                    <option>40HC (High Cube)</option>
+                    <option>40GP (Standard)</option>
+                    <option>20GP (Standard)</option>
+                  </select>
+                </label>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
                 >
-                  <option>40HC (High Cube)</option>
-                  <option>40GP (Standard)</option>
-                  <option>20GP (Standard)</option>
-                </select>
-              </label>
-              <button
-                type="submit"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
-              >
-                <PackagePlus className="h-3.5 w-3.5" /> Add Container
-              </button>
-            </form>
+                  <PackagePlus className="h-3.5 w-3.5" /> Add Container
+                </button>
+              </form>
             )}
           </div>
         )}
 
-        {/* Allocated Lines Table */}
-        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
-              <tr>
-                <th className="px-3 py-2.5">{isAirFreight ? 'Air Waybill / Mode' : 'Container'}</th>
-                <th className="px-3 py-2.5">PO Ref</th>
-                <th className="px-3 py-2.5">Internal SKU</th>
-                <th className="px-3 py-2.5">Supplier SKU</th>
-                <th className="px-3 py-2.5">Product</th>
-                <th className="px-3 py-2.5 text-right">Allocated Qty</th>
-                <th className="px-3 py-2.5 text-right">Cartons</th>
-                <th className="px-3 py-2.5 text-right">CBM</th>
-                <th className="px-3 py-2.5 text-right">Gross kg</th>
-                <th className="px-3 py-2.5 text-right">Net kg</th>
-                {onDeleteAllocation && <th className="px-3 py-2.5 text-right">Action</th>}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-[#F1F5F9]">
-              {shipmentAllocations.map((a) => {
-                const l = lineById.get(a.po_line_id);
-                const po = poById.get(a.po_id);
-                const cnt = a.container_id ? containerById.get(a.container_id) : undefined;
-                return (
-                  <tr key={a.id} className="hover:bg-[#F8FAFC]">
-                    <td className="px-3 py-2 font-mono-tabular font-semibold">
-                      {cnt?.container_no || (a.freight_mode === 'Air Freight' || isAirFreight ? trackingInput || 'Air Freight' : a.container_id || '—')}
-                    </td>
-                    <td className="px-3 py-2 font-mono-tabular">{po?.reference || a.po_id}</td>
-                    <td className="px-3 py-2 font-mono-tabular font-semibold">{l?.internal_sku || '—'}</td>
-                    <td className="px-3 py-2 font-mono-tabular text-[#475569]">{l?.supplier_sku || '—'}</td>
-                    <td className="px-3 py-2">{l?.name || '—'}</td>
-                    <td className="px-3 py-2 text-right font-mono-tabular">
-                      {a.allocated_qty} {l?.unit || ''}
-                    </td>
-                    <td className="px-3 py-2 text-right font-mono-tabular">{a.cartons}</td>
-                    <td className="px-3 py-2 text-right font-mono-tabular">{a.cbm}</td>
-                    <td className="px-3 py-2 text-right font-mono-tabular">{a.gross_kg}</td>
-                    <td className="px-3 py-2 text-right font-mono-tabular">{a.net_kg}</td>
-                    {(onDeleteAllocation || onTransferAllocation) && (
-                      <td className="px-3 py-2 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          {onTransferAllocation && !lockedForEdits && otherDraftContainers.length > 0 && (
-                            <select
-                              defaultValue=""
-                              onChange={(e) => {
-                                const targetId = e.target.value;
-                                if (!targetId) return;
-                                void onTransferAllocation(a.id, targetId);
-                                e.target.value = '';
-                              }}
-                              title="Transfer this SKU allocation to another draft container"
-                              className="rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px] font-medium text-[#334155]"
-                            >
-                              <option value="">Move to...</option>
-                              {otherDraftContainers.map((dc) => (
-                                <option key={dc.id} value={dc.id}>
-                                  {dc.reference}
-                                </option>
-                              ))}
-                            </select>
-                          )}
-                          {onDeleteAllocation && !lockedForEdits && (
-                            <button
-                              type="button"
-                              onClick={() => onDeleteAllocation(a.id)}
-                              className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
-                              title="Remove allocation to release units back to Ready to Ship"
-                            >
-                              <Trash2 className="h-3 w-3" /> Remove
-                            </button>
-                          )}
-                          {lockedForEdits && (
-                            <span className="text-[10px] font-medium text-[#64748B]">Locked ({shipment.status})</span>
-                          )}
-                        </div>
-                      </td>
-                    )}
-                  </tr>
-                );
-              })}
-              {shipmentAllocations.length === 0 && (
+        {/* Shipment Cargo Contents Table (Identical in Importer and Supplier Portals) */}
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-[#0F172A]">
+              Shipment Cargo Contents ({shipmentAllocations.length} {shipmentAllocations.length === 1 ? 'item' : 'items'})
+            </h3>
+            <span className="text-xs font-mono-tabular text-[#475569]">
+              Total: <b>{shipmentTotals.totalUnits.toLocaleString()}</b> units ·{' '}
+              <b>{shipmentTotals.totalCartons.toLocaleString()}</b> cartons ·{' '}
+              <b>{shipmentTotals.totalGrossKg.toFixed(2)} kg</b> GW ·{' '}
+              <b>{shipmentTotals.totalCbm.toFixed(4)} CBM</b>
+            </span>
+          </div>
+          <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
                 <tr>
-                  <td colSpan={onDeleteAllocation || onTransferAllocation ? 11 : 10} className="px-4 py-8 text-center text-[#64748B]">
-                    No partial allocations recorded on this shipment yet.
-                  </td>
+                  <th className="px-3 py-2.5">{isAirFreight ? 'Air Waybill / Mode' : 'Container'}</th>
+                  <th className="px-3 py-2.5">PO Ref</th>
+                  <th className="px-3 py-2.5">Internal SKU</th>
+                  <th className="px-3 py-2.5">Supplier SKU</th>
+                  <th className="px-3 py-2.5">Product</th>
+                  <th className="px-3 py-2.5 text-right">Allocated Qty</th>
+                  <th className="px-3 py-2.5 text-right">Cartons</th>
+                  <th className="px-3 py-2.5 text-right">Gross Weight (kg)</th>
+                  <th className="px-3 py-2.5 text-right">Net Weight (kg)</th>
+                  <th className="px-3 py-2.5 text-right">CBM</th>
+                  {(onDeleteAllocation || onTransferAllocation) && <th className="px-3 py-2.5 text-right">Action</th>}
                 </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F9]">
+                {shipmentAllocations.map((a) => {
+                  const l = lineById.get(a.po_line_id);
+                  const po = poById.get(a.po_id);
+                  const cnt = a.container_id ? containerById.get(a.container_id) : undefined;
+                  return (
+                    <tr key={a.id} className="hover:bg-[#F8FAFC]">
+                      <td className="px-3 py-2 font-mono-tabular font-semibold">
+                        {cnt?.container_no || (a.freight_mode === 'Air Freight' || isAirFreight ? trackingInput || 'Air Freight' : a.container_id || '—')}
+                      </td>
+                      <td className="px-3 py-2 font-mono-tabular font-semibold">{po?.reference || a.po_id}</td>
+                      <td className="px-3 py-2 font-mono-tabular font-semibold">{l?.internal_sku || '—'}</td>
+                      <td className="px-3 py-2 font-mono-tabular text-[#475569]">{l?.supplier_sku || '—'}</td>
+                      <td className="px-3 py-2">{l?.name || '—'}</td>
+                      <td className="px-3 py-2 text-right font-mono-tabular font-semibold text-[#0F172A]">
+                        {a.allocated_qty} {l?.unit || ''}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-tabular">{a.cartons}</td>
+                      <td className="px-3 py-2 text-right font-mono-tabular">{Number(a.gross_kg || 0).toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right font-mono-tabular">{Number(a.net_kg || 0).toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right font-mono-tabular">{Number(a.cbm || 0).toFixed(4)}</td>
+                      {(onDeleteAllocation || onTransferAllocation) && (
+                        <td className="px-3 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1.5">
+                            {onTransferAllocation && !lockedForEdits && otherDraftContainers.length > 0 && (
+                              <select
+                                defaultValue=""
+                                onChange={(e) => {
+                                  const targetId = e.target.value;
+                                  if (!targetId) return;
+                                  void onTransferAllocation(a.id, targetId);
+                                  e.target.value = '';
+                                }}
+                                title="Transfer this SKU allocation to another booked shipment"
+                                className="rounded border border-[#CBD5E1] bg-white px-1.5 py-1 text-[11px] font-medium text-[#334155]"
+                              >
+                                <option value="">Move to...</option>
+                                {otherDraftContainers.map((dc) => (
+                                  <option key={dc.id} value={dc.id}>
+                                    {dc.reference}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            {onDeleteAllocation && !lockedForEdits && (
+                              <button
+                                type="button"
+                                onClick={() => onDeleteAllocation(a.id)}
+                                className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-1 text-[11px] font-medium text-red-700 hover:bg-red-100 cursor-pointer"
+                                title="Remove allocation to release units back to Ready to Ship"
+                              >
+                                <Trash2 className="h-3 w-3" /> Remove
+                              </button>
+                            )}
+                            {lockedForEdits && (
+                              <span className="text-[10px] font-medium text-[#64748B]">Locked ({shipment.status})</span>
+                            )}
+                          </div>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
+                {shipmentAllocations.length === 0 && (
+                  <tr>
+                    <td colSpan={onDeleteAllocation || onTransferAllocation ? 11 : 10} className="px-4 py-8 text-center text-[#64748B]">
+                      No PO items allocated to this booked shipment yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              {shipmentAllocations.length > 0 && (
+                <tfoot className="bg-[#F8FAFC] border-t-2 border-[#CBD5E1] font-mono-tabular font-bold text-[#0F172A]">
+                  <tr>
+                    <td colSpan={5} className="px-3 py-2.5 text-left font-sans text-xs uppercase tracking-wide text-[#334155]">
+                      Shipment Totals ({shipmentAllocations.length} {shipmentAllocations.length === 1 ? 'line' : 'lines'})
+                    </td>
+                    <td className="px-3 py-2.5 text-right">{shipmentTotals.totalUnits.toLocaleString()}</td>
+                    <td className="px-3 py-2.5 text-right">{shipmentTotals.totalCartons.toLocaleString()}</td>
+                    <td className="px-3 py-2.5 text-right">{shipmentTotals.totalGrossKg.toFixed(2)} kg</td>
+                    <td className="px-3 py-2.5 text-right">{shipmentTotals.totalNetKg.toFixed(2)} kg</td>
+                    <td className="px-3 py-2.5 text-right text-[#1D5CF0]">{shipmentTotals.totalCbm.toFixed(4)} CBM</td>
+                    {(onDeleteAllocation || onTransferAllocation) && <td className="px-3 py-2.5" />}
+                  </tr>
+                </tfoot>
               )}
-            </tbody>
-          </table>
+            </table>
+          </div>
         </div>
 
         {/* Goods Receiving & Discrepancy Inspection (Importer Portal) */}

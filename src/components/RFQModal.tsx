@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Clock, FileUp, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
+import { AlertTriangle, Check, Clock, Download, Expand, FileUp, ImageOff, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
 import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
 import {
   buildRfqAutoPopulateFromProduct,
@@ -166,13 +166,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
 
   const [uploadingPhotoIdx, setUploadingPhotoIdx] = useState<number | null>(null);
   const [uploadingDocIdx, setUploadingDocIdx] = useState<number | null>(null);
+  const [previewPhoto, setPreviewPhoto] = useState<{ label: string; photo: MediaAttachment } | null>(null);
+  const [photoUnavailableByLineId, setPhotoUnavailableByLineId] = useState<Record<string, boolean>>({});
+  const [downloadingPhotoLineId, setDownloadingPhotoLineId] = useState<string | null>(null);
 
   const handleProductImageUpload = async (index: number, file: File | undefined) => {
     setImageError('');
     if (!file) return;
     setUploadingPhotoIdx(index);
     try {
-      const uploaded = await uploadFileChunked(file, undefined, { jpegPngOnly: true });
+      const uploaded = await uploadFileChunked(file, undefined, {
+        jpegPngOnly: true,
+        supplierId: supplierId || rfq?.supplier_id || null,
+        recordId: rfq?.id || null,
+        scope: 'rfq',
+      });
       const attachment: MediaAttachment = {
         id: `rfq-img-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: uploaded.filename,
@@ -181,6 +189,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         size_bytes: uploaded.size_bytes,
         url: uploaded.url,
       };
+      const lineId = lines[index]?.id;
+      if (lineId) {
+        setPhotoUnavailableByLineId((prev) => ({ ...prev, [lineId]: false }));
+      }
       updateLine(index, { product_image: attachment });
     } catch (err) {
       setImageError(err instanceof Error ? err.message : `Could not upload "${file.name}".`);
@@ -194,7 +206,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     if (!file) return;
     setUploadingDocIdx(index);
     try {
-      const uploaded = await uploadFileChunked(file);
+      const uploaded = await uploadFileChunked(file, undefined, {
+        supplierId: supplierId || rfq?.supplier_id || null,
+        recordId: rfq?.id || null,
+        scope: 'rfq',
+      });
       const attachment: MediaAttachment = {
         id: `rfq-doc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         name: uploaded.filename,
@@ -209,6 +225,22 @@ export const RFQModal: React.FC<RFQModalProps> = ({
       setImageError(err instanceof Error ? err.message : `Could not upload "${file.name}".`);
     } finally {
       setUploadingDocIdx(null);
+    }
+  };
+
+  const handleDownloadLinePhoto = async (lineId: string, photo: MediaAttachment) => {
+    setImageError('');
+    setDownloadingPhotoLineId(lineId);
+    try {
+      await triggerAuthorizedDownload(photo.url, photo.name, { recordId: rfq?.id || null });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Image unavailable — ask the importer to re-upload.';
+      if (msg.toLowerCase().includes('unavailable') || msg.toLowerCase().includes('missing')) {
+        setPhotoUnavailableByLineId((prev) => ({ ...prev, [lineId]: true }));
+      }
+      setImageError(msg);
+    } finally {
+      setDownloadingPhotoLineId(null);
     }
   };
 
@@ -1138,38 +1170,94 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                     </label>
                   </div>
 
-                  {/* Product Image (JPEG / PNG) Upload & Preview */}
+                  {/* Product Image (JPEG / PNG) Upload, Full-Size Preview & Download */}
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-slate-50/70 px-3 py-2">
-                    <div className="flex items-center gap-3">
-                      {line.product_image?.url ? (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (line.product_image?.url) {
-                              void triggerAuthorizedDownload(line.product_image.url, line.product_image.name);
+                    <div className="flex items-center gap-3 min-w-0">
+                      {line.product_image ? (
+                        line.product_image.url && !photoUnavailableByLineId[line.id] ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewPhoto({
+                                label: line.description || line.internal_sku || 'Product photo',
+                                photo: line.product_image!,
+                              })
                             }
-                          }}
-                          className="shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden cursor-pointer"
-                          title={`Download ${line.product_image.name}`}
-                        >
-                          <AuthorizedImage
-                            url={line.product_image.url}
-                            alt={line.description || line.internal_sku || 'Product photo'}
-                            className="h-14 w-14 object-cover"
-                          />
-                        </button>
+                            className="group relative shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden cursor-pointer hover:border-[#1D5CF0]"
+                            title={`Click to view full-size preview of ${line.product_image.name}`}
+                          >
+                            <AuthorizedImage
+                              url={line.product_image.url}
+                              recordId={rfq?.id || null}
+                              alt={line.description || line.internal_sku || 'Product photo'}
+                              className="h-14 w-14 object-cover"
+                              onAvailabilityChange={(ok) => {
+                                if (!ok) {
+                                  setPhotoUnavailableByLineId((prev) =>
+                                    prev[line.id] ? prev : { ...prev, [line.id]: true },
+                                  );
+                                }
+                              }}
+                              fallback={
+                                <div className="h-14 w-14 flex items-center justify-center bg-amber-50 text-amber-600">
+                                  <ImageOff className="h-5 w-5" />
+                                </div>
+                              }
+                            />
+                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/0 group-hover:bg-slate-900/35 transition-colors">
+                              <Expand className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
+                            </span>
+                          </button>
+                        ) : (
+                          <div className="h-14 w-14 shrink-0 rounded-lg border border-amber-200 bg-amber-50 flex items-center justify-center text-amber-600">
+                            <ImageOff className="h-5 w-5" />
+                          </div>
+                        )
                       ) : (
                         <div className="h-14 w-14 shrink-0 rounded-lg border border-dashed border-[#CBD5E1] bg-white flex items-center justify-center text-slate-400">
                           <ImagePlus className="h-5 w-5" />
                         </div>
                       )}
-                      <div className="text-xs">
+                      <div className="text-xs min-w-0">
                         <div className="font-medium text-[#0F172A]">
                           New Product Photo (JPEG / PNG · up to 50 MB)
                         </div>
                         {line.product_image ? (
-                          <div className="text-[#475569] font-mono-tabular mt-0.5">
-                            {line.product_image.name} · {formatFileSize(line.product_image.size_bytes)}
+                          <div className="mt-0.5 space-y-1">
+                            <div className="text-[#475569] font-mono-tabular truncate">
+                              {line.product_image.name} · {formatFileSize(line.product_image.size_bytes)}
+                            </div>
+                            {(!line.product_image.url || photoUnavailableByLineId[line.id]) ? (
+                              <div className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                                <AlertTriangle className="h-3 w-3 shrink-0" />
+                                <span>Image unavailable — ask the importer to re-upload</span>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPreviewPhoto({
+                                      label: line.description || line.internal_sku || 'Product photo',
+                                      photo: line.product_image!,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
+                                >
+                                  <Expand className="h-3 w-3 text-[#1D5CF0]" />
+                                  Preview
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={downloadingPhotoLineId === line.id}
+                                  onClick={() => void handleDownloadLinePhoto(line.id, line.product_image!)}
+                                  className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0] hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  {downloadingPhotoLineId === line.id ? 'Downloading...' : 'Download Image'}
+                                </button>
+                              </div>
+                            )}
                           </div>
                         ) : (
                           <div className="text-[#64748B] mt-0.5">
@@ -1221,8 +1309,11 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         {requestEditable && line.product_image && (
                           <button
                             type="button"
-                            onClick={() => updateLine(idx, { product_image: null })}
-                            className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50"
+                            onClick={() => {
+                              setPhotoUnavailableByLineId((prev) => ({ ...prev, [line.id]: false }));
+                              updateLine(idx, { product_image: null });
+                            }}
+                            className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
                           >
                             Remove
                           </button>
@@ -1235,9 +1326,18 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                           <button
                             key={d.id}
                             type="button"
-                            onClick={() => d.url && void triggerAuthorizedDownload(d.url, d.name)}
+                            onClick={() => {
+                              if (!d.url) {
+                                setImageError('Attachment unavailable — ask the uploader to re-upload.');
+                                return;
+                              }
+                              void triggerAuthorizedDownload(d.url, d.name, { recordId: rfq?.id || null }).catch((err) => {
+                                setImageError(err instanceof Error ? err.message : 'Download failed.');
+                              });
+                            }}
                             className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1D5CF0] hover:bg-blue-50 cursor-pointer"
                           >
+                            <Download className="h-3 w-3" />
                             {d.name} ({formatFileSize(d.size_bytes)})
                           </button>
                         ))}
@@ -1298,6 +1398,65 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           </div>
         </form>
       </div>
+
+      {/* Full-Size Product Photo Preview Lightbox */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="max-h-[92vh] w-full max-w-4xl overflow-hidden rounded-xl border border-slate-700 bg-white shadow-2xl flex flex-col"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3">
+              <div className="min-w-0">
+                <div className="text-sm font-bold text-[#0F172A] truncate">{previewPhoto.label}</div>
+                <div className="text-xs font-mono-tabular text-[#64748B] truncate">
+                  {previewPhoto.photo.name} · {formatFileSize(previewPhoto.photo.size_bytes)}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void triggerAuthorizedDownload(previewPhoto.photo.url, previewPhoto.photo.name, {
+                      recordId: rfq?.id || null,
+                    }).catch((err) => {
+                      setImageError(err instanceof Error ? err.message : 'Download failed.');
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Download Image
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPhoto(null)}
+                  className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                  aria-label="Close full-size preview"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto bg-slate-100 p-4 flex items-center justify-center">
+              <AuthorizedImage
+                url={previewPhoto.photo.url}
+                recordId={rfq?.id || null}
+                alt={previewPhoto.photo.name}
+                className="max-h-[74vh] max-w-full rounded-lg object-contain bg-white shadow-sm"
+                fallback={
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-6 py-8 text-center text-sm font-medium text-amber-900">
+                    Image unavailable — ask the importer to re-upload
+                  </div>
+                }
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

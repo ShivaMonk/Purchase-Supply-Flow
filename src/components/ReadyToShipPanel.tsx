@@ -3,7 +3,7 @@ import { Layers, PackageCheck, Plus, Search, Ship } from 'lucide-react';
 import { calculateFreightConsolidationSummary } from '../lib/calculations';
 import {
   getReadyToShipItems,
-  isShipmentInDraftPlanning,
+  isShipmentEligibleForAllocation,
   parsePositiveQty,
   type ReadyToShipItem,
 } from '../lib/procurementWorkflow';
@@ -17,11 +17,9 @@ interface ReadyToShipPanelProps {
   suppliers: Supplier[];
   isStaff: boolean;
   canManageShipments: boolean;
-  onCreateNewContainerWithItems: (
-    items: Array<{ po: SFRecord; lineId: string; qty: string }>,
-  ) => void;
-  onAddItemsToDraftContainer: (
-    shipment: SFRecord,
+  onCreateBooking: () => void;
+  onAddItemsToBookedShipment: (
+    shipment: SFRecord | null,
     items: Array<{ po: SFRecord; lineId: string; qty: string }>,
   ) => void;
   onOpenPO: (po: SFRecord) => void;
@@ -34,8 +32,8 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
   suppliers,
   isStaff,
   canManageShipments,
-  onCreateNewContainerWithItems,
-  onAddItemsToDraftContainer,
+  onCreateBooking,
+  onAddItemsToBookedShipment,
   onOpenPO,
 }) => {
   const [search, setSearch] = useState('');
@@ -43,7 +41,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
   const [poFilter, setPoFilter] = useState('ALL');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
-  const [targetDraftId, setTargetDraftId] = useState('');
+  const [targetBookingId, setTargetBookingId] = useState('');
 
   const supplierMap = useMemo(() => new Map(suppliers.map((s) => [s.id, s])), [suppliers]);
 
@@ -52,8 +50,8 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
     [purchaseOrders, allocations],
   );
 
-  const draftContainers = useMemo(
-    () => shipments.filter((s) => s.kind === 'Shipment' && isShipmentInDraftPlanning(s)),
+  const bookedShipments = useMemo(
+    () => shipments.filter((s) => s.kind === 'Shipment' && isShipmentEligibleForAllocation(s)),
     [shipments],
   );
 
@@ -123,7 +121,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
       qty: String(qty),
     }));
 
-  const selectedDraft = draftContainers.find((s) => s.id === targetDraftId) || draftContainers[0];
+  const selectedBooking = bookedShipments.find((s) => s.id === targetBookingId) || bookedShipments[0] || null;
 
   return (
     <div className="space-y-4">
@@ -131,55 +129,48 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
         <div>
           <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
             <PackageCheck className="h-4 w-4 text-[#1D5CF0]" />
-            Ready to Ship · Awaiting Container Consolidation ({readyItems.length} SKU lines)
+            Ready to Ship · Awaiting Shipment Allocation ({readyItems.length} SKU lines)
           </h3>
           <p className="text-xs text-[#475569] mt-0.5">
-            Only SKU quantities marked Ready to Ship appear here. Products still in production remain on their Purchase Orders and cannot be allocated.
+            Select Ready to Ship PO lines and add them to an existing Booked sea container or air freight shipment. Partial allocations are supported.
           </p>
         </div>
 
         {canManageShipments && (
           <div className="flex flex-wrap items-center gap-2">
+            {bookedShipments.length > 0 && (
+              <select
+                value={selectedBooking?.id || ''}
+                onChange={(e) => setTargetBookingId(e.target.value)}
+                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-mono-tabular text-[#0F172A]"
+              >
+                {bookedShipments.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.reference} ({c.freight_mode === 'Air Freight' ? 'Air Freight' : c.container_type || 'Sea Container'}) [{c.status}]
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
-              onClick={() =>
-                onCreateNewContainerWithItems(
-                  selectedEntries.length > 0 ? buildPayload(selectedEntries) : [],
-                )
-              }
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+              disabled={selectedEntries.length === 0}
+              onClick={() => {
+                if (selectedEntries.length === 0) return;
+                onAddItemsToBookedShipment(selectedBooking, buildPayload(selectedEntries));
+                setSelectedIds(new Set());
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
             >
-              <Plus className="h-3.5 w-3.5" />
-              + New Container {selectedEntries.length > 0 ? `(${selectedEntries.length} selected)` : ''}
+              <Layers className="h-3.5 w-3.5" />
+              Add to Booked Shipment {selectedEntries.length > 0 ? `(${selectedEntries.length})` : ''}
             </button>
-
-            {draftContainers.length > 0 && (
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={selectedDraft?.id || ''}
-                  onChange={(e) => setTargetDraftId(e.target.value)}
-                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-mono-tabular text-[#0F172A]"
-                >
-                  {draftContainers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.reference} ({c.container_type || c.freight_mode || '40ft HQ'})
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  disabled={selectedEntries.length === 0 || !selectedDraft}
-                  onClick={() => {
-                    if (!selectedDraft || selectedEntries.length === 0) return;
-                    onAddItemsToDraftContainer(selectedDraft, buildPayload(selectedEntries));
-                    setSelectedIds(new Set());
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
-                >
-                  <Layers className="h-3.5 w-3.5" /> Add to Draft Container
-                </button>
-              </div>
-            )}
+            <button
+              type="button"
+              onClick={onCreateBooking}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
+            >
+              <Plus className="h-3.5 w-3.5" /> Create Booking
+            </button>
           </div>
         )}
       </div>
@@ -260,11 +251,11 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
               {isStaff && <th className="px-3 py-2.5">Supplier</th>}
               <th className="px-3 py-2.5">Internal / Supplier SKU</th>
               <th className="px-3 py-2.5">Product</th>
-              <th className="px-3 py-2.5 text-right">Ordered / Ready</th>
-              <th className="px-3 py-2.5 text-right">Alloc / Avail</th>
+              <th className="px-3 py-2.5 text-right">Ready Qty</th>
+              <th className="px-3 py-2.5 text-right">Already Allocated</th>
+              <th className="px-3 py-2.5 text-right">Available to Allocate</th>
               <th className="px-3 py-2.5 text-right">Allocate Qty</th>
               <th className="px-3 py-2.5 text-right">Ctns · CBM · GW</th>
-              <th className="px-3 py-2.5">Ready Date</th>
               <th className="px-3 py-2.5">Status</th>
             </tr>
           </thead>
@@ -318,13 +309,14 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
                       </div>
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap">
-                    <div className="text-[#0F172A]">{item.orderedQty} ord</div>
-                    <div className="text-emerald-700 font-semibold">{item.readyQty} ready</div>
+                  <td className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap text-[#0F172A] font-semibold">
+                    {item.readyQty} {item.line.unit}
                   </td>
-                  <td className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap">
-                    <div className="text-[#475569]">{item.allocatedQty} alloc</div>
-                    <div className="text-[#1D5CF0] font-semibold">{item.remainingReadyQty} avail</div>
+                  <td className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap text-[#475569]">
+                    {item.allocatedQty} {item.line.unit}
+                  </td>
+                  <td className="px-3 py-2.5 text-right font-mono-tabular whitespace-nowrap text-emerald-700 font-semibold">
+                    {item.remainingReadyQty} {item.line.unit}
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     <input
@@ -348,9 +340,6 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
                       {Number(item.availableCbm || 0).toFixed(4)} CBM · {Number(item.availableGrossKg || 0).toFixed(2)} kg
                     </div>
                   </td>
-                  <td className="px-3 py-2.5 font-mono-tabular text-[#475569] whitespace-nowrap">
-                    {item.readyDate || 'Ready'}
-                  </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
                     <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
                       <Ship className="h-3 w-3" /> {item.productionStatus}
@@ -362,7 +351,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
             {filteredItems.length === 0 && (
               <tr>
                 <td colSpan={isStaff ? 11 : 10} className="px-4 py-10 text-center text-[#64748B]">
-                  No ready-to-ship SKU quantities awaiting consolidation. Suppliers can mark finished PO lines as <strong>Ready to Ship</strong> in Purchase Orders to send them here.
+                  No ready-to-ship SKU quantities awaiting allocation. Mark finished PO lines as <strong>Ready to Ship</strong> in Purchase Orders to allocate them to a booked shipment.
                 </td>
               </tr>
             )}

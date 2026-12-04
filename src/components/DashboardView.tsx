@@ -25,13 +25,17 @@ import {
   computeProcurementDashboardMetrics,
   type ShipmentsWorkflowTab,
 } from '../lib/procurementWorkflow';
+import { buildRemainingTasks, type RemainingTaskItem } from '../lib/remainingTasks';
+import { formatCalendarDate } from '../lib/timezone';
 import type {
   ActivityEntry,
   AlertItem,
   CatalogueProduct,
+  ClaimReplacementRecord,
   CustomDocument,
   LandedCostSheet,
   PaymentInstallment,
+  PermissionKey,
   SFRecord,
   ShipmentAllocation,
   Supplier,
@@ -58,6 +62,9 @@ export type DashboardTargetPage =
 interface DashboardViewProps {
   isStaff: boolean;
   isImporterAdmin: boolean;
+  permissions?: PermissionKey[];
+  activeSupplierId?: string | null;
+  viewerTimezone?: string;
   canCreateRfq: boolean;
   canApprove: boolean;
   orgTitle: string;
@@ -68,6 +75,7 @@ interface DashboardViewProps {
   allocations: ShipmentAllocation[];
   customDocs: CustomDocument[];
   paymentInstallments: PaymentInstallment[];
+  claimReplacements?: ClaimReplacementRecord[];
   activity: ActivityEntry[];
   alerts: AlertItem[];
   onNavigate: (page: DashboardTargetPage) => void;
@@ -77,6 +85,8 @@ interface DashboardViewProps {
   onOpenRFQ: (rfq: SFRecord) => void;
   onOpenPO: (poId: string) => void;
   onOpenShipment: (shipmentId: string) => void;
+  onOpenCustomDoc?: (docId?: string, recordId?: string) => void;
+  onOpenClaim?: (claimId: string) => void;
   onPreviewSupplier?: () => void;
 }
 
@@ -88,30 +98,9 @@ function formatCompactMoney(value: number): string {
   return `$${value.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 }
 
-function formatRelativeTime(iso?: string): string {
-  if (!iso) return 'Just now';
-  const ts = Date.parse(iso);
-  if (Number.isNaN(ts)) return 'Recent';
-  const diffMs = Math.max(0, Date.now() - ts);
-  const mins = Math.floor(diffMs / 60_000);
-  if (mins < 1) return 'Just now';
-  if (mins < 60) return `${mins}m ago`;
-  const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  const days = Math.floor(hrs / 24);
-  if (days < 30) return `${days}d ago`;
-  return new Date(ts).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
-}
-
 function formatDisplayEta(eta?: string): string {
   if (!eta) return 'TBD';
-  const parsed = Date.parse(eta);
-  if (Number.isNaN(parsed)) return eta;
-  return new Date(parsed).toLocaleDateString('en-GB', {
-    day: '2-digit',
-    month: 'short',
-    year: 'numeric',
-  });
+  return formatCalendarDate(eta);
 }
 
 function shipmentStatusStyle(status: string): string {
@@ -132,6 +121,9 @@ function shipmentStatusStyle(status: string): string {
 export function DashboardView({
   isStaff,
   isImporterAdmin,
+  permissions = [],
+  activeSupplierId = null,
+  viewerTimezone,
   canCreateRfq,
   canApprove,
   orgTitle,
@@ -142,8 +134,7 @@ export function DashboardView({
   allocations,
   customDocs,
   paymentInstallments,
-  activity,
-  alerts,
+  claimReplacements = [],
   onNavigate,
   onOpenShipmentsTab,
   onNewRFQ,
@@ -151,6 +142,8 @@ export function DashboardView({
   onOpenRFQ,
   onOpenPO,
   onOpenShipment,
+  onOpenCustomDoc,
+  onOpenClaim,
   onPreviewSupplier,
 }: DashboardViewProps) {
   const [dateRange, setDateRange] = useState<DateRangeKey>('all');
@@ -423,57 +416,66 @@ export function DashboardView({
     return items.slice(0, 4);
   }, [openClaims, customsPendingDocs, openRFQs, atRiskPOs, records, suppliers, isStaff]);
 
-  // 5. Recent Activities Timeline
-  const timelineItems = useMemo(() => {
-    const fromActivity = activity.slice(0, 5).map((a) => {
-      const act = (a.action || '').toUpperCase();
-      let dotColor = 'bg-blue-600';
-      let badgeText = '';
-      let badgeTone = '';
-      if (act.includes('CLAIM') || act.includes('CORRECTION') || act.includes('DECLINED')) {
-        dotColor = 'bg-rose-500';
-        badgeText = act.includes('CLAIM') ? '(High Priority)' : '(Action Needed)';
-        badgeTone = 'text-rose-600 font-medium';
-      } else if (act.includes('PAYMENT') || act.includes('APPROVED') || act.includes('CONFIRM')) {
-        dotColor = 'bg-emerald-500';
-      } else if (act.includes('RFQ') || act.includes('QUOTE')) {
-        dotColor = 'bg-blue-500';
-      }
+  // 5. Remaining Tasks (live pending workflow records, permission & supplier scoped)
+  const remainingTasks = useMemo<RemainingTaskItem[]>(
+    () =>
+      buildRemainingTasks({
+        isStaff,
+        isImporterAdmin,
+        permissions,
+        activeSupplierId,
+        records,
+        allocations,
+        customDocs,
+        paymentInstallments,
+        claimReplacements,
+        suppliers,
+        viewerTimezone,
+      }),
+    [
+      isStaff,
+      isImporterAdmin,
+      permissions,
+      activeSupplierId,
+      records,
+      allocations,
+      customDocs,
+      paymentInstallments,
+      claimReplacements,
+      suppliers,
+      viewerTimezone,
+    ],
+  );
 
-      const linkedRecord = records.find((r) => r.id === a.entity_id);
-      return {
-        id: a.id,
-        ref: a.entity_ref || a.entity_type,
-        summary: a.summary,
-        badgeText,
-        badgeTone,
-        timeAgo: formatRelativeTime(a.happened_at),
-        dotColor,
-        onClick: () => {
-          if (linkedRecord?.kind === 'PO') onOpenPO(linkedRecord.id);
-          else if (linkedRecord?.kind === 'RFQ') onOpenRFQ(linkedRecord);
-          else if (linkedRecord?.kind === 'Shipment') onOpenShipment(linkedRecord.id);
-          else if (a.entity_type === 'Claim') onNavigate('Claims');
-          else if (a.entity_type === 'Payment') onNavigate('Payments');
-          else if (a.entity_type === 'Document') onNavigate('Custom Docs');
-          else onNavigate('Activity History');
-        },
-      };
-    });
-
-    if (fromActivity.length > 0) return fromActivity;
-
-    return alerts.slice(0, 5).map((al) => ({
-      id: al.id,
-      ref: records.find((r) => r.id === al.record_id)?.reference || 'Update',
-      summary: al.body,
-      badgeText: '',
-      badgeTone: '',
-      timeAgo: formatRelativeTime(al.created_at),
-      dotColor: 'bg-blue-600',
-      onClick: () => onNavigate('Alerts'),
-    }));
-  }, [activity, alerts, records]);
+  const handleOpenTask = (task: RemainingTaskItem) => {
+    const t = task.target;
+    if (t.type === 'rfq') {
+      onOpenRFQ(t.record);
+      return;
+    }
+    if (t.type === 'po') {
+      onOpenPO(t.recordId);
+      return;
+    }
+    if (t.type === 'shipment') {
+      if (t.tab && onOpenShipmentsTab) onOpenShipmentsTab(t.tab);
+      onOpenShipment(t.recordId);
+      return;
+    }
+    if (t.type === 'custom_doc') {
+      if (onOpenCustomDoc) onOpenCustomDoc(t.docId, t.recordId);
+      else onNavigate('Custom Docs');
+      return;
+    }
+    if (t.type === 'payment') {
+      onNavigate('Payments');
+      return;
+    }
+    if (t.type === 'claim') {
+      if (onOpenClaim) onOpenClaim(t.recordId);
+      else onNavigate('Claims');
+    }
+  };
 
   // 6. Import Value & Volume (Last 6 Months Combo Chart from real POs & Allocations)
   const monthlySeries = useMemo(() => {
@@ -1076,55 +1078,73 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Col 2: Recent Activities */}
+        {/* Col 2: Remaining Tasks */}
         <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col">
           <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
             <div className="flex items-center gap-2">
-              <Clock className="h-4 w-4 text-[#1D5CF0]" />
-              <h2 className="text-[15px] font-bold text-[#0F172A]">Recent Activities</h2>
+              <ClipboardList className="h-4 w-4 text-[#1D5CF0]" />
+              <h2 className="text-[15px] font-bold text-[#0F172A]">
+                Remaining Tasks{' '}
+                <span className="font-mono-tabular text-[#1D5CF0]">({remainingTasks.length})</span>
+              </h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('Activity History')}
-              className="text-xs font-semibold text-[#1D5CF0] hover:underline cursor-pointer"
+              className="text-xs font-semibold text-slate-500 hover:text-[#1D5CF0] hover:underline cursor-pointer"
             >
-              View All
+              Activity Log
             </button>
           </div>
 
-          <div className="relative mt-3.5 space-y-3.5 flex-1">
-            {timelineItems.length > 1 && (
-              <div
-                aria-hidden="true"
-                className="absolute left-[5px] top-2 bottom-2 w-px bg-slate-200"
-              />
-            )}
-            {timelineItems.map((ev) => (
+          <div className="divide-y divide-slate-100 flex-1 mt-1 max-h-[340px] overflow-y-auto pr-0.5">
+            {remainingTasks.map((task) => (
               <button
-                key={ev.id}
+                key={task.id}
                 type="button"
-                onClick={ev.onClick}
-                className="relative w-full flex items-start justify-between gap-3 pl-5 text-left group cursor-pointer"
+                onClick={() => handleOpenTask(task)}
+                className="w-full flex items-start justify-between gap-2.5 py-2.5 px-1.5 -mx-1.5 rounded-lg text-left hover:bg-slate-50/90 transition-colors group cursor-pointer"
               >
-                <span
-                  aria-hidden="true"
-                  className={`absolute left-0 top-1.5 h-2.5 w-2.5 rounded-full ring-4 ring-white ${ev.dotColor}`}
-                />
-                <div className="min-w-0 text-xs leading-relaxed">
-                  <span className="font-mono-tabular font-bold text-[#1D5CF0] group-hover:underline mr-1.5">
-                    {ev.ref}
-                  </span>
-                  <span className="text-slate-700">{ev.summary}</span>
-                  {ev.badgeText && <span className={`ml-1 ${ev.badgeTone}`}>{ev.badgeText}</span>}
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="font-mono-tabular text-xs font-bold text-[#1D5CF0] group-hover:underline">
+                      {task.recordRef}
+                    </span>
+                    {task.isOverdue ? (
+                      <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
+                        Overdue
+                      </span>
+                    ) : task.isBlocking ? (
+                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                        Blocking
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="text-xs font-semibold text-[#0F172A] leading-snug">
+                    {task.action}
+                  </div>
+                  <div className="text-[11px] text-slate-500 truncate">
+                    {task.supplierName ? `${task.supplierName} · ` : ''}
+                    {task.detail}
+                  </div>
                 </div>
-                <span className="text-[11px] font-mono-tabular text-slate-400 whitespace-nowrap shrink-0 pt-0.5">
-                  {ev.timeAgo}
-                </span>
+                <div className="flex flex-col items-end gap-1 shrink-0 pt-0.5">
+                  {task.dueDate && (
+                    <span
+                      className={`font-mono-tabular text-[11px] whitespace-nowrap ${
+                        task.isOverdue ? 'font-bold text-rose-600' : 'text-slate-500'
+                      }`}
+                    >
+                      Due {formatCalendarDate(task.dueDate)}
+                    </span>
+                  )}
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-[#1D5CF0]" />
+                </div>
               </button>
             ))}
-            {timelineItems.length === 0 && (
-              <div className="py-10 text-center text-xs text-slate-400">
-                Recent workflow actions will appear here.
+            {remainingTasks.length === 0 && (
+              <div className="py-10 text-center text-xs font-medium text-slate-400">
+                No remaining tasks
               </div>
             )}
           </div>

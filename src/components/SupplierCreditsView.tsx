@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { buildEffectiveSupplierCredits } from '../lib/claimOutcome';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   CurrencyCode,
   MediaAttachment,
@@ -104,7 +104,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   installments,
   isStaff,
   canWritePayment,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   onApplyCreditPayment,
   onNavigateToClaims,
   onNavigateToPayments,

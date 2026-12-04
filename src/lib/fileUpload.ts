@@ -1,305 +1,415 @@
-import { useEffect, useState } from 'react';
 import { auth } from './firebase';
 import type { MediaAttachment } from './types';
 
-export const MAX_DOC_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB
-export const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
-const UPLOAD_CHUNK_BYTES = 4 * 1024 * 1024; // 4 MB chunks (safe under Cloud Run 32 MB request limit)
+export const MAX_NON_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
+export const MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
+const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks
 
-const VIDEO_EXTS = new Set(['mp4', 'webm', 'mov', 'm4v', 'avi', 'mkv', 'ogv', '3gp', 'mpeg', 'mpg']);
-const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp', 'avif']);
-const BLOCKED_EXTS = new Set([
-  'html',
-  'htm',
-  'xhtml',
-  'svg',
-  'js',
-  'mjs',
-  'cjs',
-  'jsx',
-  'ts',
-  'tsx',
-  'xml',
-  'exe',
-  'bat',
-  'cmd',
-  'sh',
-  'msi',
-  'dll',
-  'ps1',
-  'php',
-  'jsp',
+export interface UploadFileOptions {
+  jpegPngOnly?: boolean;
+  allowAllFileTypes?: boolean;
+  supplierId?: string | null;
+  recordId?: string | null;
+  scope?: 'rfq' | 'po' | 'custom_doc' | 'claim' | 'payment' | 'general';
+}
+
+const BLOCKED_EXTS_GENERAL = new Set([
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.svg',
+  '.svgz',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.jsx',
+  '.ts',
+  '.tsx',
+  '.php',
+  '.asp',
+  '.aspx',
+  '.jsp',
+  '.sh',
+  '.bash',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.exe',
+  '.dll',
+  '.msi',
+  '.scr',
+  '.com',
+  '.jar',
+  '.xml',
+  '.xsl',
+  '.xslt',
+  '.swf',
 ]);
 
-const API_UPLOAD_PREFIX = '/api/uploads/';
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export interface UploadedFileResult {
-  fileId: string;
-  url: string;
-  signedUrl: string;
-  filename: string;
-  mime_type: string;
-  size_bytes: number;
-  kind: MediaAttachment['kind'];
-}
-
 export function formatFileSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
-  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(bytes >= 10 * 1024 * 1024 ? 1 : 2)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function detectFileKind(file: File): MediaAttachment['kind'] {
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  const mime = (file.type || '').toLowerCase();
-  if (mime.startsWith('video/') || VIDEO_EXTS.has(ext)) return 'video';
-  if (mime.startsWith('image/') || IMAGE_EXTS.has(ext)) return 'image';
-  return 'file';
+export function isVideoMime(mimeType: string, filename = ''): boolean {
+  const m = (mimeType || '').toLowerCase();
+  if (m.startsWith('video/')) return true;
+  return /\.(mp4|webm|mov|m4v|avi|mkv)$/i.test(filename);
 }
 
-export function validateUploadFile(file: File, opts?: { jpegPngOnly?: boolean }): string | null {
-  const ext = file.name.split('.').pop()?.toLowerCase() || '';
-  const mime = (file.type || '').toLowerCase();
-
-  if (BLOCKED_EXTS.has(ext) || mime === 'text/html' || mime === 'image/svg+xml') {
-    return `"${file.name}" cannot be uploaded for security reasons.`;
+export function isSafePreviewableMime(mimeType: string, filename = ''): boolean {
+  const m = (mimeType || '').toLowerCase().trim();
+  if (
+    m === 'image/jpeg' ||
+    m === 'image/png' ||
+    m === 'image/webp' ||
+    m === 'image/gif' ||
+    m === 'application/pdf' ||
+    m === 'video/mp4' ||
+    m === 'video/webm' ||
+    m === 'video/quicktime' ||
+    m === 'video/x-m4v'
+  ) {
+    return true;
   }
+  const lower = filename.toLowerCase();
+  return (
+    !m &&
+    (lower.endsWith('.jpg') ||
+      lower.endsWith('.jpeg') ||
+      lower.endsWith('.png') ||
+      lower.endsWith('.webp') ||
+      lower.endsWith('.gif') ||
+      lower.endsWith('.pdf') ||
+      lower.endsWith('.mp4') ||
+      lower.endsWith('.webm'))
+  );
+}
 
-  if (opts?.jpegPngOnly) {
-    const isJpegOrPng =
-      mime === 'image/jpeg' || mime === 'image/png' || ['jpg', 'jpeg', 'png'].includes(ext);
-    if (!isJpegOrPng) {
-      return `"${file.name}" is not supported. Upload a JPEG (.jpg/.jpeg) or PNG (.png) image file.`;
+export function validateFileForUpload(file: File, options?: UploadFileOptions): string | null {
+  const lowerName = (file.name || '').toLowerCase();
+  const extMatch = /\.[^.]+$/.exec(lowerName);
+  const ext = extMatch ? extMatch[0] : '';
+  const mime = (file.type || 'application/octet-stream').toLowerCase();
+
+  if (options?.jpegPngOnly) {
+    const okMime = mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
+    const okExt = ext === '.jpg' || ext === '.jpeg' || ext === '.png' || ext === '.webp';
+    if (!okMime && !okExt) {
+      return `Only JPEG or PNG product photos are allowed (${file.name}).`;
+    }
+  } else if (!options?.allowAllFileTypes) {
+    if (BLOCKED_EXTS_GENERAL.has(ext) || mime === 'text/html' || mime === 'image/svg+xml' || mime.includes('javascript')) {
+      return `Unsupported or unsafe file type (${file.name}).`;
     }
   }
 
-  const kind = detectFileKind(file);
-  const maxBytes = kind === 'video' ? MAX_VIDEO_BYTES : MAX_DOC_IMAGE_BYTES;
-  if (file.size <= 0) {
-    return `"${file.name}" is empty.`;
-  }
-  if (file.size > maxBytes) {
-    const limitLabel = kind === 'video' ? '500 MB' : '50 MB';
-    return `"${file.name}" (${formatFileSize(file.size)}) exceeds the ${limitLabel} limit for ${
-      kind === 'video' ? 'videos' : 'documents and images'
-    }.`;
+  const isVideo = isVideoMime(mime, file.name);
+  const limit = isVideo ? MAX_VIDEO_UPLOAD_BYTES : MAX_NON_VIDEO_UPLOAD_BYTES;
+  if (file.size > limit) {
+    return isVideo
+      ? `"${file.name}" (${formatFileSize(file.size)}) exceeds the 500 MB video upload limit.`
+      : `"${file.name}" (${formatFileSize(file.size)}) exceeds the 50 MB file upload limit.`;
   }
   return null;
 }
 
-// Client-side signed token cache (fileId -> { token, expiresAtMs })
-const signedTokenCache = new Map<string, { token: string; expiresAtMs: number }>();
-
-export function extractUploadFileId(rawUrl?: string | null): string | null {
-  if (!rawUrl || typeof rawUrl !== 'string') return null;
-  if (!rawUrl.startsWith(API_UPLOAD_PREFIX)) return null;
-  const withoutPrefix = rawUrl.slice(API_UPLOAD_PREFIX.length);
-  const idPart = withoutPrefix.split('?')[0].split('#')[0].trim();
-  return UUID_RE.test(idPart) ? idPart : null;
+export interface UploadedFileResult {
+  fileId: string;
+  url: string;
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
 }
 
-async function getAuthHeaders(): Promise<Record<string, string>> {
+async function getBearerHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
-    throw new Error('Please sign in before uploading or viewing files.');
+    throw new Error('You must be signed in to upload or access files.');
   }
-  const idToken = await user.getIdToken();
-  return { Authorization: `Bearer ${idToken}` };
+  const token = await user.getIdToken();
+  return { Authorization: `Bearer ${token}` };
 }
 
-export async function uploadFileChunked(
+export async function uploadFileToServer(
   file: File,
-  onProgress?: (percent: number) => void,
-  opts?: { jpegPngOnly?: boolean },
+  onProgress?: (pct: number) => void,
+  options?: UploadFileOptions,
 ): Promise<UploadedFileResult> {
-  const validationError = validateUploadFile(file, opts);
-  if (validationError) {
-    throw new Error(validationError);
-  }
+  const err = validateFileForUpload(file, options);
+  if (err) throw new Error(err);
 
-  const authHeaders = await getAuthHeaders();
+  const authHeaders = await getBearerHeaders();
   const mimeType = file.type || 'application/octet-stream';
 
   const initResp = await fetch('/api/uploads/init', {
     method: 'POST',
-    headers: {
-      ...authHeaders,
-      'Content-Type': 'application/json',
-    },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({
       filename: file.name,
       mimeType,
-      sizeBytes: file.size,
+      totalSize: file.size,
+      supplierId: options?.supplierId || undefined,
+      recordId: options?.recordId || undefined,
+      scope: options?.scope || 'general',
+      allowAllTypes: Boolean(options?.allowAllFileTypes),
     }),
   });
-
   if (!initResp.ok) {
-    const errBody = (await initResp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || `Failed to start upload for ${file.name}.`);
+    const body = await initResp.json().catch(() => ({}));
+    throw new Error(body.error || `Failed to start upload (${initResp.status})`);
   }
+  const { uploadId, chunkSize } = (await initResp.json()) as {
+    uploadId: string;
+    fileId: string;
+    chunkSize?: number;
+  };
+  const step = Math.max(256 * 1024, Math.min(chunkSize || DEFAULT_CHUNK_BYTES, DEFAULT_CHUNK_BYTES));
 
-  const { fileId } = (await initResp.json()) as { fileId: string };
-  const totalChunks = Math.max(1, Math.ceil(file.size / UPLOAD_CHUNK_BYTES));
-  onProgress?.(2);
-
-  for (let index = 0; index < totalChunks; index += 1) {
-    const start = index * UPLOAD_CHUNK_BYTES;
-    const end = Math.min(file.size, start + UPLOAD_CHUNK_BYTES);
-    const slice = file.slice(start, end);
-
-    const chunkResp = await fetch(`/api/uploads/${fileId}/chunk?index=${index}`, {
-      method: 'PUT',
-      headers: {
-        ...authHeaders,
-        'Content-Type': 'application/octet-stream',
-      },
-      body: slice,
+  let offset = 0;
+  onProgress?.(0);
+  while (offset < file.size) {
+    const slice = file.slice(offset, Math.min(offset + step, file.size));
+    const buf = await slice.arrayBuffer();
+    const chunkResp = await fetch(`/api/uploads/chunk/${encodeURIComponent(uploadId)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...authHeaders },
+      body: buf,
     });
-
     if (!chunkResp.ok) {
-      const errBody = (await chunkResp.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errBody.error || `Upload interrupted on ${file.name}.`);
+      const body = await chunkResp.json().catch(() => ({}));
+      throw new Error(body.error || `Chunk upload failed (${chunkResp.status})`);
     }
-
-    const pct = Math.min(95, Math.round(((index + 1) / totalChunks) * 95));
-    onProgress?.(pct);
+    offset += buf.byteLength;
+    onProgress?.(Math.min(99, Math.round((offset / Math.max(1, file.size)) * 100)));
   }
 
-  const completeResp = await fetch(`/api/uploads/${fileId}/complete`, {
+  const completeResp = await fetch(`/api/uploads/complete/${encodeURIComponent(uploadId)}`, {
     method: 'POST',
-    headers: authHeaders,
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
+    body: '{}',
   });
-
   if (!completeResp.ok) {
-    const errBody = (await completeResp.json().catch(() => ({}))) as { error?: string };
-    throw new Error(errBody.error || `Could not finalize upload for ${file.name}.`);
-  }
-
-  const result = (await completeResp.json()) as UploadedFileResult & { token?: string };
-  if (result.token) {
-    signedTokenCache.set(result.fileId, {
-      token: result.token,
-      expiresAtMs: Date.now() + 5 * 60 * 60 * 1000,
-    });
+    const body = await completeResp.json().catch(() => ({}));
+    throw new Error(body.error || `Failed to complete upload (${completeResp.status})`);
   }
   onProgress?.(100);
-  return result;
+  return (await completeResp.json()) as UploadedFileResult;
+}
+
+export async function uploadFileChunked(
+  file: File,
+  onProgress?: (pct: number) => void,
+  options?: UploadFileOptions,
+): Promise<{
+  fileId: string;
+  url: string;
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  kind: 'image' | 'video' | 'file';
+}> {
+  const res = await uploadFileToServer(file, onProgress, options);
+  const mime = (res.mimeType || '').toLowerCase();
+  const kind: 'image' | 'video' | 'file' = mime.startsWith('image/')
+    ? 'image'
+    : isVideoMime(mime, res.filename)
+    ? 'video'
+    : 'file';
+  return {
+    fileId: res.fileId,
+    url: res.url,
+    filename: res.filename,
+    mime_type: res.mimeType,
+    size_bytes: res.sizeBytes,
+    kind,
+  };
 }
 
 export async function uploadFilesAsMediaAttachments(
   files: File[],
-  onProgress?: (label: string, percent: number) => void,
+  onProgress?: (label: string) => void,
   idPrefix = 'att',
+  options?: UploadFileOptions,
 ): Promise<MediaAttachment[]> {
-  const out: MediaAttachment[] = [];
-  for (let i = 0; i < files.length; i += 1) {
-    const file = files[i];
-    const uploaded = await uploadFileChunked(file, (pct) => {
-      const overall = Math.round(((i + pct / 100) / files.length) * 100);
-      onProgress?.(`${file.name} (${pct}%)`, overall);
-    });
-    out.push({
-      id: `${idPrefix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+  const results: MediaAttachment[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    const uploaded = await uploadFileToServer(
+      f,
+      (pct) => onProgress?.(`${f.name} (${pct}%)`),
+      options,
+    );
+    const mime = uploaded.mimeType.toLowerCase();
+    const kind: MediaAttachment['kind'] = mime.startsWith('image/')
+      ? 'image'
+      : isVideoMime(mime, uploaded.filename)
+      ? 'video'
+      : 'file';
+    results.push({
+      id: `${idPrefix}-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
       name: uploaded.filename,
-      mime_type: uploaded.mime_type,
-      kind: uploaded.kind,
-      size_bytes: uploaded.size_bytes,
+      mime_type: uploaded.mimeType,
+      kind,
+      size_bytes: uploaded.sizeBytes,
       url: uploaded.url,
     });
   }
-  return out;
+  return results;
 }
 
-export async function resolveAuthorizedFileUrl(
+// =============================================================================
+// SIGNED MEDIA URL CACHE & AUTHORIZED DOWNLOADS
+// =============================================================================
+
+interface CachedSignedUrl {
+  signedUrl: string;
+  expiresAt: number;
+}
+
+const signedUrlCache = new Map<string, CachedSignedUrl>();
+const API_UPLOAD_PATH_RE = /^\/api\/uploads\/([0-9a-f-]{36})$/i;
+
+export function extractUploadedFileId(url?: string | null): string | null {
+  if (!url) return null;
+  const clean = url.split('?')[0];
+  const m = API_UPLOAD_PATH_RE.exec(clean);
+  return m ? m[1] : null;
+}
+
+export interface AuthorizedMediaResolution {
+  url: string | null;
+  status: 'ok' | 'missing' | 'denied' | 'error';
+}
+
+export async function resolveAuthorizedMediaUrl(
   rawUrl?: string | null,
-  options?: { download?: boolean },
-): Promise<string> {
-  if (!rawUrl) return '';
-  const fileId = extractUploadFileId(rawUrl);
-  if (!fileId) return rawUrl;
-
-  const now = Date.now();
-  let token = signedTokenCache.get(fileId)?.expiresAtMs && signedTokenCache.get(fileId)!.expiresAtMs > now
-    ? signedTokenCache.get(fileId)!.token
-    : '';
-
-  if (!token) {
-    const authHeaders = await getAuthHeaders();
-    const resp = await fetch('/api/uploads/sign', {
-      method: 'POST',
-      headers: {
-        ...authHeaders,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({ fileIds: [fileId] }),
-    });
-    if (!resp.ok) {
-      return rawUrl;
-    }
-    const data = (await resp.json()) as { tokens?: Record<string, string>; ttlSeconds?: number };
-    token = data.tokens?.[fileId] || '';
-    if (token) {
-      const ttlMs = Math.max(60, (data.ttlSeconds || 3600) - 300) * 1000;
-      signedTokenCache.set(fileId, { token, expiresAtMs: now + ttlMs });
-    }
+  options?: { recordId?: string | null; download?: boolean },
+): Promise<AuthorizedMediaResolution> {
+  if (!rawUrl || !rawUrl.trim()) {
+    return { url: null, status: 'missing' };
+  }
+  const fileId = extractUploadedFileId(rawUrl);
+  if (!fileId) {
+    // Legacy data: URL or external safe URL
+    return { url: rawUrl, status: 'ok' };
   }
 
-  if (!token) return rawUrl;
-  const dlParam = options?.download ? '&download=1' : '';
-  return `/api/uploads/${fileId}?token=${encodeURIComponent(token)}${dlParam}`;
-}
+  const cacheKey = `${fileId}:${options?.download ? 'dl' : 'view'}:${options?.recordId || ''}`;
+  const cached = signedUrlCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 30_000) {
+    return { url: cached.signedUrl, status: 'ok' };
+  }
 
-export async function triggerAuthorizedDownload(rawUrl: string, filename: string): Promise<void> {
-  const resolved = await resolveAuthorizedFileUrl(rawUrl, { download: true });
-  const a = document.createElement('a');
-  a.href = resolved;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-}
-
-export function useAuthorizedUrl(rawUrl?: string | null): string {
-  const [resolved, setResolved] = useState<string>(() => {
-    if (!rawUrl) return '';
-    const fileId = extractUploadFileId(rawUrl);
-    if (!fileId) return rawUrl;
-    const cached = signedTokenCache.get(fileId);
-    if (cached && cached.expiresAtMs > Date.now()) {
-      return `/api/uploads/${fileId}?token=${encodeURIComponent(cached.token)}`;
+  try {
+    const authHeaders = await getBearerHeaders();
+    const resp = await fetch('/api/uploads/sign', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({
+        fileIds: [fileId],
+        recordId: options?.recordId || undefined,
+        download: Boolean(options?.download),
+      }),
+    });
+    if (resp.status === 401 || resp.status === 403) {
+      return { url: null, status: 'denied' };
     }
-    return '';
+    if (!resp.ok) {
+      return { url: null, status: 'error' };
+    }
+    const data = (await resp.json()) as {
+      urls?: Record<string, string>;
+      missing?: string[];
+      denied?: string[];
+      expiresAt?: number;
+    };
+    const signed = data.urls?.[fileId];
+    if (signed) {
+      signedUrlCache.set(cacheKey, {
+        signedUrl: signed,
+        expiresAt: data.expiresAt || Date.now() + 10 * 60 * 1000,
+      });
+      return { url: signed, status: 'ok' };
+    }
+    if (data.denied?.includes(fileId)) {
+      return { url: null, status: 'denied' };
+    }
+    return { url: null, status: 'missing' };
+  } catch {
+    return { url: null, status: 'error' };
+  }
+}
+
+export async function getAuthorizedMediaUrl(
+  rawUrl?: string | null,
+  options?: { recordId?: string | null; download?: boolean },
+): Promise<string | null> {
+  const res = await resolveAuthorizedMediaUrl(rawUrl, options);
+  return res.url;
+}
+
+/**
+ * Downloads an authenticated attachment with its exact original filename.
+ * Throws a clear error if the stored file is missing or unauthorized.
+ */
+export async function triggerAuthorizedDownload(
+  rawUrl: string | undefined | null,
+  filename: string,
+  options?: { recordId?: string | null },
+): Promise<void> {
+  if (!rawUrl || !rawUrl.trim()) {
+    throw new Error('File unavailable — the original file is missing.');
+  }
+
+  const safeFilename = filename || 'attachment';
+  const fileId = extractUploadedFileId(rawUrl);
+
+  if (!fileId) {
+    // data: URL or direct blob URL
+    const a = document.createElement('a');
+    a.href = rawUrl;
+    a.download = safeFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return;
+  }
+
+  const resolved = await resolveAuthorizedMediaUrl(rawUrl, {
+    recordId: options?.recordId,
+    download: true,
   });
 
-  useEffect(() => {
-    let cancelled = false;
-    if (!rawUrl) {
-      setResolved('');
-      return;
+  if (!resolved.url) {
+    if (resolved.status === 'denied') {
+      throw new Error('You do not have permission to download this private attachment.');
     }
-    const fileId = extractUploadFileId(rawUrl);
-    if (!fileId) {
-      setResolved(rawUrl);
-      return;
-    }
-    const cached = signedTokenCache.get(fileId);
-    if (cached && cached.expiresAtMs > Date.now()) {
-      setResolved(`/api/uploads/${fileId}?token=${encodeURIComponent(cached.token)}`);
-      return;
-    }
-    void resolveAuthorizedFileUrl(rawUrl)
-      .then((url) => {
-        if (!cancelled) setResolved(url);
-      })
-      .catch(() => {
-        if (!cancelled) setResolved('');
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [rawUrl]);
+    throw new Error('File unavailable — ask the importer to re-upload.');
+  }
 
-  return resolved;
+  const resp = await fetch(resolved.url, { credentials: 'same-origin' });
+  if (resp.status === 404) {
+    throw new Error('File unavailable — ask the importer to re-upload.');
+  }
+  if (resp.status === 401 || resp.status === 403) {
+    throw new Error('You do not have permission to download this private attachment.');
+  }
+  if (!resp.ok) {
+    throw new Error(`Download failed (HTTP ${resp.status}).`);
+  }
+
+  const blob = await resp.blob();
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = safeFilename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+  }
 }

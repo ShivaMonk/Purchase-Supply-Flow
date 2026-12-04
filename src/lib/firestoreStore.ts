@@ -19,6 +19,7 @@ import {
   derivePOHeaderStatus,
   derivePOLineStatus,
   getPOLineQuantityBreakdown,
+  isShipmentEligibleForAllocation,
   parseNonNegativeQty,
   parsePositiveQty,
 } from './procurementWorkflow';
@@ -934,10 +935,40 @@ export async function createAllocationInFirestore(alloc: ShipmentAllocation & { 
   }
 }
 
-export async function deleteAllocationInFirestore(allocationId: string): Promise<void> {
+export async function deleteAllocationInFirestore(
+  allocationId: string,
+  poId?: string | null,
+  poLineId?: string | null,
+): Promise<void> {
   const path = `allocations/${allocationId}`;
   try {
-    await deleteDoc(doc(db, 'allocations', allocationId));
+    if (poId && poLineId) {
+      await runTransaction(db, async (tx) => {
+        const poRef = doc(db, 'records', poId);
+        const poSnap = await tx.get(poRef);
+        tx.delete(doc(db, 'allocations', allocationId));
+        if (poSnap.exists()) {
+          const livePo = poSnap.data() as SFRecord;
+          const nextLines = (livePo.po_lines || []).map((line) => {
+            if (line.id !== poLineId) return line;
+            const nextMap: Record<string, number> = { ...(line.allocated_by_id || {}) };
+            delete nextMap[allocationId];
+            return stripUndefined({
+              ...line,
+              allocated_by_id: nextMap,
+              product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
+            });
+          });
+          tx.update(poRef, {
+            po_lines: nextLines,
+            updated_at: new Date().toISOString(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      });
+    } else {
+      await deleteDoc(doc(db, 'allocations', allocationId));
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
@@ -994,204 +1025,399 @@ export async function consolidateFreightBatchInFirestore(
   }
 }
 
+function extractFirestoreErrorCode(error: unknown): string {
+  if (error && typeof error === 'object' && 'code' in error && typeof (error as { code?: unknown }).code === 'string') {
+    return (error as { code: string }).code;
+  }
+  const msg = error instanceof Error ? error.message : String(error);
+  if (msg.toLowerCase().includes('permission')) return 'permission-denied';
+  return 'unknown';
+}
+
+/**
+ * Dedicated, retry-safe shipment booking creation.
+ * Runs in its own single-document Firestore write (dedicated 1,000-expression / 10-lookup rule budget)
+ * and checks for an existing document with the same deterministic ID before writing so retries never
+ * create duplicate bookings or draft containers.
+ */
+export async function createShipmentBookingInFirestore(params: {
+  shipment: SFRecord;
+  actorSide: 'importer' | 'supplier';
+  actorSupplierId?: string | null;
+  existingRecordIds?: Set<string>;
+}): Promise<{ shipmentId: string; alreadyExisted: boolean }> {
+  const { shipment, actorSide, actorSupplierId, existingRecordIds } = params;
+  const path = `records/${shipment.id}`;
+
+  if (actorSide === 'supplier') {
+    if (!actorSupplierId) {
+      throw new Error('Step failed (Create Booking): Your supplier profile is missing a linked supplier company ID.');
+    }
+    if (shipment.supplier_id !== actorSupplierId) {
+      throw new Error('Step failed (Create Booking): Suppliers can only book shipments for their own company.');
+    }
+  }
+
+  const cleanShipment: SFRecord =
+    actorSide === 'supplier' && actorSupplierId
+      ? {
+          ...shipment,
+          supplier_id: actorSupplierId,
+          multi_supplier_ids: [actorSupplierId],
+          status: shipment.status === 'Draft' ? 'Draft' : 'Booked',
+        }
+      : shipment;
+
+  // Idempotent guard: if this deterministic booking ID is already in live state, skip re-creating it
+  if (existingRecordIds?.has(cleanShipment.id)) {
+    return { shipmentId: cleanShipment.id, alreadyExisted: true };
+  }
+
+  const ref = doc(db, 'records', cleanShipment.id);
+  try {
+    await setDoc(ref, {
+      ...sanitizeRecordForFirestore(cleanShipment),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return { shipmentId: cleanShipment.id, alreadyExisted: false };
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    const rawMsg = error instanceof Error ? error.message : String(error);
+    if (code === 'permission-denied' || rawMsg.toLowerCase().includes('permission')) {
+      throw new Error(
+        `Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}. Verify your account has shipping permission and the booking belongs to your company.`,
+      );
+    }
+    throw new Error(`Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}`);
+  }
+}
+
 export interface AtomicAllocateReadyItemsParams {
   newShipment: SFRecord | null;
   targetShipmentId: string;
   allocations: Array<ShipmentAllocation & { supplier_id: string }>;
   existingAllocations: ShipmentAllocation[];
+  existingRecordIds?: Set<string>;
   actorSide: 'importer' | 'supplier';
+  actorSupplierId?: string | null;
   resetTargetConfirmation?: boolean;
   mergedMultiSupplierIds?: string[];
 }
 
 /**
- * Atomic Firestore transaction for moving ready-to-ship PO items into a new or existing container.
- * Re-reads live PO and Shipment documents inside the transaction to prevent:
- *  - concurrent double-allocation or over-allocation above ready/ordered quantities
- *  - shipping items still in production (ready_qty <= 0)
- *  - silently mutating confirmed container contents without resetting confirmation
+ * Conflict-safe, retry-safe atomic Firestore allocation transaction.
+ *
+ * Key guarantees:
+ * 1. If a new shipment is also requested, creates it FIRST via createShipmentBookingInFirestore
+ *    (dedicated 1,000-expression rule budget + deterministic ID so retries never duplicate bookings).
+ * 2. Allocates in per-PO atomic chunks of up to 2 lines per runTransaction so every transaction
+ *    stays far below Firestore's 1,000-expression and 20-lookup rule evaluation limits.
+ * 3. Reads & updates the authoritative `allocated_by_id` ledger directly on `records/{poId}` inside
+ *    runTransaction so simultaneous Importer + Supplier saves serialize via Firestore OCC and can
+ *    NEVER over-allocate beyond ready quantity.
+ * 4. Checks `line.allocated_by_id[alloc.id]` (written atomically in the same transaction) so retrying
+ *    a failed submission never allocates a line twice and never calls `tx.get` on a non-existent doc.
+ * 5. Keeps a Booked shipment's status as "Booked" until the freight actually departs.
  */
 export async function allocateReadyItemsTransactionInFirestore(
   params: AtomicAllocateReadyItemsParams,
-): Promise<{ updatedPoIds: string[]; confirmationReset: boolean }> {
+): Promise<{ updatedPoIds: string[]; confirmationReset: boolean; createdCount: number; skippedDuplicateCount: number }> {
   const {
     newShipment,
     targetShipmentId,
     allocations,
     existingAllocations,
+    existingRecordIds,
     actorSide,
+    actorSupplierId,
     resetTargetConfirmation,
     mergedMultiSupplierIds,
   } = params;
 
-  if (allocations.length === 0) {
-    return { updatedPoIds: [], confirmationReset: false };
+  if (actorSide === 'supplier') {
+    if (!actorSupplierId) {
+      throw new Error('Step failed (Permission Check): Your supplier profile is missing a linked supplier company ID.');
+    }
+    if (newShipment && newShipment.supplier_id !== actorSupplierId) {
+      throw new Error('Step failed (Permission Check): Suppliers can only create bookings for their own company.');
+    }
+    for (const a of allocations) {
+      if (a.supplier_id !== actorSupplierId) {
+        throw new Error('Step failed (Ownership Check): Suppliers cannot allocate Purchase Order lines belonging to another company.');
+      }
+    }
   }
 
   for (const a of allocations) {
     if (parsePositiveQty(a.allocated_qty) <= 0) {
-      throw new Error('Allocation quantity must be greater than zero.');
+      throw new Error('Step failed (Quantity Validation): Allocation quantity must be greater than zero.');
     }
   }
 
-  const affectedPoIds = Array.from(new Set(allocations.map((a) => a.po_id)));
-  const now = new Date().toISOString();
-  let confirmationReset = false;
-
-  try {
-    await runTransaction(db, async (tx) => {
-      // 1. Read live target shipment (if adding to existing) and all affected POs
-      const targetShipmentRef = doc(db, 'records', targetShipmentId);
-      const targetShipmentSnap = newShipment ? null : await tx.get(targetShipmentRef);
-      if (!newShipment && (!targetShipmentSnap || !targetShipmentSnap.exists())) {
-        throw new Error('Selected target container no longer exists. Please refresh and try again.');
-      }
-
-      const livePoSnaps = await Promise.all(
-        affectedPoIds.map(async (poId) => {
-          const ref = doc(db, 'records', poId);
-          const snap = await tx.get(ref);
-          if (!snap.exists()) {
-            throw new Error(`Purchase Order (${poId}) was not found.`);
-          }
-          return { ref, po: snap.data() as SFRecord };
-        }),
-      );
-
-      // 2. Validate ready quantities per PO line against live PO docs + current allocations
-      const requestedByLine = new Map<string, number>();
-      for (const a of allocations) {
-        requestedByLine.set(a.po_line_id, (requestedByLine.get(a.po_line_id) || 0) + parsePositiveQty(a.allocated_qty));
-      }
-
-      const combinedAllocations: ShipmentAllocation[] = [...existingAllocations, ...allocations];
-
-      const shipmentMap = new Map<string, SFRecord>();
-      if (newShipment) {
-        shipmentMap.set(newShipment.id, newShipment);
-      } else if (targetShipmentSnap?.exists()) {
-        shipmentMap.set(targetShipmentId, targetShipmentSnap.data() as SFRecord);
-      }
-
-      for (const { po } of livePoSnaps) {
-        for (const line of po.po_lines || []) {
-          const reqQty = requestedByLine.get(line.id) || 0;
-          if (reqQty <= 0) continue;
-          const breakdown = getPOLineQuantityBreakdown(line, existingAllocations, shipmentMap);
-          if (breakdown.availableToConsolidate <= 0) {
-            throw new Error(
-              `Item ${line.internal_sku} (${line.name}) has 0 ready-to-ship units available in ${po.reference}. Mark units Ready to Ship before allocating.`,
-            );
-          }
-          if (reqQty > breakdown.availableToConsolidate + 1e-6) {
-            throw new Error(
-              `Cannot allocate ${reqQty} units of ${line.internal_sku} (${po.reference}): only ${breakdown.availableToConsolidate} ready units remain unallocated.`,
-            );
-          }
-        }
-      }
-
-      // 3. Create or update the target Shipment
-      if (newShipment) {
-        tx.set(targetShipmentRef, {
-          ...sanitizeRecordForFirestore(newShipment),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else if (targetShipmentSnap) {
-        const liveShipment = targetShipmentSnap.data() as SFRecord;
-        const wasConfirmed = Boolean(liveShipment.importer_confirmed || liveShipment.supplier_confirmed);
-        const shipPatch: Record<string, unknown> = {
-          updated_at: now,
-          updatedAt: serverTimestamp(),
-        };
-        if (mergedMultiSupplierIds && mergedMultiSupplierIds.length > 0) {
-          shipPatch.multi_supplier_ids = mergedMultiSupplierIds.slice(0, 50);
-        }
-        if (wasConfirmed || resetTargetConfirmation) {
-          confirmationReset = wasConfirmed;
-          shipPatch.status = 'Draft';
-          shipPatch.progress = 20;
-          if (actorSide === 'supplier') {
-            shipPatch.importer_confirmed = false;
-            shipPatch.importer_confirmed_by = '';
-            shipPatch.importer_confirmed_at = '';
-            shipPatch.supplier_confirmed = false;
-            shipPatch.supplier_confirmed_by = '';
-            shipPatch.supplier_confirmed_at = '';
-          } else {
-            shipPatch.importer_confirmed = false;
-            shipPatch.importer_confirmed_by = '';
-            shipPatch.importer_confirmed_at = '';
-            shipPatch.supplier_confirmed = false;
-            shipPatch.supplier_confirmed_by = '';
-            shipPatch.supplier_confirmed_at = '';
-          }
-        }
-        tx.update(targetShipmentRef, stripUndefined(shipPatch));
-      }
-
-      // 4. Write every new ShipmentAllocation
-      for (const alloc of allocations) {
-        tx.set(
-          doc(db, 'allocations', alloc.id),
-          stripUndefined({
-            id: alloc.id,
-            shipment_id: alloc.shipment_id,
-            supplier_id: alloc.supplier_id,
-            freight_mode: alloc.freight_mode || 'Container',
-            container_id: alloc.container_id || null,
-            po_id: alloc.po_id,
-            po_line_id: alloc.po_line_id,
-            allocated_qty: String(alloc.allocated_qty),
-            cartons: Number(alloc.cartons || 0),
-            cbm: String(alloc.cbm),
-            gross_kg: String(alloc.gross_kg),
-            net_kg: String(alloc.net_kg),
-            created_by: alloc.created_by.slice(0, 120),
-            created_at: alloc.created_at,
-            createdAt: serverTimestamp(),
-          }),
-        );
-      }
-
-      // 5. Recalculate affected PO line statuses & PO header status atomically
-      for (const { ref, po } of livePoSnaps) {
-        const nextLines = (po.po_lines || []).map((line) => {
-          if (!requestedByLine.has(line.id)) return line;
-          const lineWithMoved = { ...line, moved_to_shipments: true };
-          const nextBreakdown = getPOLineQuantityBreakdown(lineWithMoved, combinedAllocations, shipmentMap);
-          return stripUndefined({
-            ...lineWithMoved,
-            production_status: nextBreakdown.effectiveStatus,
-            product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
-          });
-        }) as SFRecord['po_lines'];
-        const derived = derivePOHeaderStatus(
-          { ...po, po_lines: nextLines },
-          combinedAllocations,
-          shipmentMap,
-        );
-        tx.update(
-          ref,
-          stripUndefined({
-            po_lines: nextLines,
-            status: derived.status,
-            progress: derived.progress,
-            updated_at: now,
-            updatedAt: serverTimestamp(),
-          }),
-        );
-      }
+  // Step 1: If creating a new shipment alongside allocations, write it first with its own rule budget
+  // and deterministic ID so retries reuse it without creating duplicates.
+  if (newShipment) {
+    await createShipmentBookingInFirestore({
+      shipment: newShipment,
+      actorSide,
+      actorSupplierId,
+      existingRecordIds,
     });
-  } catch (error) {
-    if (error instanceof Error && !String(error.message).toLowerCase().includes('permission')) {
-      throw error;
-    }
-    handleFirestoreError(error, OperationType.WRITE, `records/${targetShipmentId}`);
   }
 
-  return { updatedPoIds: affectedPoIds, confirmationReset };
+  if (allocations.length === 0) {
+    return { updatedPoIds: [], confirmationReset: false, createdCount: 0, skippedDuplicateCount: 0 };
+  }
+
+  // Group allocations by PO and split into small atomic chunks (max 2 allocations per transaction)
+  // so every Firestore transaction stays well below the 1,000-expression and 20-lookup rule ceilings.
+  const byPo = new Map<string, Array<ShipmentAllocation & { supplier_id: string }>>();
+  for (const alloc of allocations) {
+    const list = byPo.get(alloc.po_id) || [];
+    list.push(alloc);
+    byPo.set(alloc.po_id, list);
+  }
+
+  const MAX_ALLOCS_PER_TX = 2;
+  const now = new Date().toISOString();
+  const updatedPoIds = new Set<string>();
+  let confirmationReset = false;
+  let createdCount = 0;
+  let skippedDuplicateCount = 0;
+  const targetShipmentRef = doc(db, 'records', targetShipmentId);
+
+  // Track already-applied allocations across chunks within this single call so multi-chunk POs see them
+  const sessionAddedAllocs: ShipmentAllocation[] = [];
+
+  for (const [poId, poAllocs] of byPo.entries()) {
+    const poRef = doc(db, 'records', poId);
+
+    for (let offset = 0; offset < poAllocs.length; offset += MAX_ALLOCS_PER_TX) {
+      const chunk = poAllocs.slice(offset, offset + MAX_ALLOCS_PER_TX);
+      const chunkAllocPaths = chunk.map((a) => `allocations/${a.id}`).join(', ');
+
+      try {
+        const chunkResult = await runTransaction(db, async (tx) => {
+          // 1. Read live target Shipment and live PO (both already exist and satisfy supplier-scoped get rules)
+          const [shipmentSnap, poSnap] = await Promise.all([
+            tx.get(targetShipmentRef),
+            tx.get(poRef),
+          ]);
+
+          if (!shipmentSnap.exists()) {
+            throw new Error(
+              `Step failed (Verify Booking): Selected shipment (records/${targetShipmentId}) was not found. Refresh and choose an active booked shipment.`,
+            );
+          }
+          const liveShipment = shipmentSnap.data() as SFRecord;
+          if (liveShipment.kind !== 'Shipment') {
+            throw new Error(`Step failed (Verify Booking): Target record (records/${targetShipmentId}) is not a valid shipment.`);
+          }
+          if (!isShipmentEligibleForAllocation(liveShipment)) {
+            throw new Error(
+              `Step failed (Verify Booking): Shipment ${liveShipment.reference} (${liveShipment.status}) can no longer accept new allocations.`,
+            );
+          }
+          if (actorSide === 'supplier' && actorSupplierId && liveShipment.supplier_id !== actorSupplierId) {
+            throw new Error(
+              `Step failed (Ownership Check): Shipment ${liveShipment.reference} belongs to another supplier company.`,
+            );
+          }
+
+          if (!poSnap.exists()) {
+            throw new Error(`Step failed (Verify Purchase Order): Purchase Order (records/${poId}) was not found.`);
+          }
+          const livePo = poSnap.data() as SFRecord;
+          if (actorSide === 'supplier' && actorSupplierId && livePo.supplier_id !== actorSupplierId) {
+            throw new Error(
+              `Step failed (Ownership Check): Purchase Order ${livePo.reference} belongs to another supplier company.`,
+            );
+          }
+
+          // Filter out any allocation IDs already persisted atomically on the PO line ledger (safe idempotent retry!)
+          const pendingChunk: Array<ShipmentAllocation & { supplier_id: string }> = [];
+          let localSkipped = 0;
+          for (const candidate of chunk) {
+            const matchingLine = (livePo.po_lines || []).find((l) => l.id === candidate.po_line_id);
+            const alreadyRecordedOnLine = Boolean(
+              matchingLine?.allocated_by_id && candidate.id in matchingLine.allocated_by_id,
+            );
+            const alreadyInKnown = existingAllocations.some((ex) => ex.id === candidate.id);
+            if (alreadyRecordedOnLine || alreadyInKnown) {
+              localSkipped += 1;
+              continue;
+            }
+            pendingChunk.push(candidate);
+          }
+
+          if (pendingChunk.length === 0) {
+            return { created: 0, skipped: localSkipped, didResetConfirm: false };
+          }
+
+          // 2. Validate ready quantities strictly against the authoritative live PO + allocations
+          const shipmentMap = new Map<string, SFRecord>([[targetShipmentId, liveShipment]]);
+          const knownAllocations: ShipmentAllocation[] = [...existingAllocations, ...sessionAddedAllocs];
+          const requestedByLine = new Map<string, number>();
+          for (const a of pendingChunk) {
+            requestedByLine.set(
+              a.po_line_id,
+              (requestedByLine.get(a.po_line_id) || 0) + parsePositiveQty(a.allocated_qty),
+            );
+          }
+
+          for (const line of livePo.po_lines || []) {
+            const reqQty = requestedByLine.get(line.id) || 0;
+            if (reqQty <= 0) continue;
+            // getPOLineQuantityBreakdown merges `knownAllocations` + live `line.allocated_by_id`
+            // (so concurrent writes committed by the other party on `records/{poId}` are ALWAYS seen!)
+            const breakdown = getPOLineQuantityBreakdown(line, knownAllocations, shipmentMap);
+            if (breakdown.availableToConsolidate <= 0) {
+              throw new Error(
+                `Item ${line.internal_sku} (${line.name}) has 0 ready-to-ship units remaining on ${livePo.reference}. Another user may have already allocated them.`,
+              );
+            }
+            if (reqQty > breakdown.availableToConsolidate + 1e-6) {
+              throw new Error(
+                `Cannot allocate ${reqQty} units of ${line.internal_sku} (${livePo.reference}): only ${breakdown.availableToConsolidate} ready units remain available.`,
+              );
+            }
+          }
+
+          // 3. Write each new allocation document
+          for (const alloc of pendingChunk) {
+            tx.set(
+              doc(db, 'allocations', alloc.id),
+              stripUndefined({
+                id: alloc.id,
+                shipment_id: alloc.shipment_id,
+                supplier_id: alloc.supplier_id,
+                freight_mode: alloc.freight_mode || liveShipment.freight_mode || 'Container',
+                container_id:
+                  (alloc.freight_mode || liveShipment.freight_mode) === 'Air Freight'
+                    ? null
+                    : alloc.container_id || liveShipment.containers?.[0]?.id || null,
+                po_id: alloc.po_id,
+                po_line_id: alloc.po_line_id,
+                allocated_qty: String(alloc.allocated_qty),
+                cartons: Number(alloc.cartons || 0),
+                cbm: String(alloc.cbm),
+                gross_kg: String(alloc.gross_kg),
+                net_kg: String(alloc.net_kg),
+                created_by: alloc.created_by.slice(0, 120),
+                created_at: alloc.created_at,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          }
+
+          // 4. Atomically update PO lines (including `allocated_by_id` ledger) & PO header status
+          const combinedAllocations = [...knownAllocations, ...pendingChunk];
+          const nextLines = (livePo.po_lines || []).map((line) => {
+            const addedForLine = pendingChunk.filter((a) => a.po_line_id === line.id);
+            if (addedForLine.length === 0) return line;
+            const nextAllocLedger: Record<string, number> = { ...(line.allocated_by_id || {}) };
+            // Backfill any pre-existing allocations for this line so the ledger stays complete
+            for (const ex of knownAllocations) {
+              if (ex.po_line_id === line.id && !(ex.id in nextAllocLedger)) {
+                const exQty = parsePositiveQty(ex.allocated_qty);
+                if (exQty > 0) nextAllocLedger[ex.id] = exQty;
+              }
+            }
+            for (const added of addedForLine) {
+              nextAllocLedger[added.id] = parsePositiveQty(added.allocated_qty);
+            }
+            const lineWithLedger = {
+              ...line,
+              moved_to_shipments: true,
+              allocated_by_id: nextAllocLedger,
+            };
+            const nextBreakdown = getPOLineQuantityBreakdown(lineWithLedger, combinedAllocations, shipmentMap);
+            return stripUndefined({
+              ...lineWithLedger,
+              production_status: nextBreakdown.effectiveStatus,
+              product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
+            });
+          }) as SFRecord['po_lines'];
+
+          const derived = derivePOHeaderStatus(
+            { ...livePo, po_lines: nextLines },
+            combinedAllocations,
+            shipmentMap,
+          );
+          tx.update(
+            poRef,
+            stripUndefined({
+              po_lines: nextLines,
+              status: derived.status,
+              progress: derived.progress,
+              updated_at: now,
+              updatedAt: serverTimestamp(),
+            }),
+          );
+
+          // 5. Preserve target Shipment status as Booked (only update Shipment if confirmations
+          //    actually need reset or importer is adding a new supplier to multi_supplier_ids)
+          const wasConfirmed = Boolean(liveShipment.importer_confirmed || liveShipment.supplier_confirmed);
+          const existingMulti = Array.isArray(liveShipment.multi_supplier_ids) ? liveShipment.multi_supplier_ids : [];
+          const nextMulti =
+            actorSide === 'importer' && mergedMultiSupplierIds && mergedMultiSupplierIds.length > 0
+              ? Array.from(new Set([...existingMulti, ...mergedMultiSupplierIds])).slice(0, 50)
+              : null;
+          const multiChanged = Boolean(nextMulti && nextMulti.length !== existingMulti.length);
+
+          if (wasConfirmed || resetTargetConfirmation || multiChanged) {
+            const shipPatch: Record<string, unknown> = {
+              updated_at: now,
+              updatedAt: serverTimestamp(),
+            };
+            if (multiChanged && nextMulti) {
+              shipPatch.multi_supplier_ids = nextMulti;
+            }
+            if (wasConfirmed || resetTargetConfirmation) {
+              // Preserve Booked status when adding items to a Booked shipment
+              shipPatch.status =
+                (liveShipment.status || '').trim().toLowerCase() === 'booked' ? 'Booked' : liveShipment.status || 'Booked';
+              shipPatch.importer_confirmed = false;
+              shipPatch.importer_confirmed_by = '';
+              shipPatch.importer_confirmed_at = '';
+              shipPatch.supplier_confirmed = false;
+              shipPatch.supplier_confirmed_by = '';
+              shipPatch.supplier_confirmed_at = '';
+            }
+            tx.update(targetShipmentRef, stripUndefined(shipPatch));
+          }
+
+          return { created: pendingChunk.length, skipped: localSkipped, didResetConfirm: wasConfirmed };
+        });
+
+        createdCount += chunkResult.created;
+        skippedDuplicateCount += chunkResult.skipped;
+        if (chunkResult.didResetConfirm) confirmationReset = true;
+        updatedPoIds.add(poId);
+        sessionAddedAllocs.push(...chunk);
+      } catch (error) {
+        const code = extractFirestoreErrorCode(error);
+        const rawMsg = error instanceof Error ? error.message : String(error);
+        if (rawMsg.startsWith('Step failed (')) {
+          throw error instanceof Error ? error : new Error(rawMsg);
+        }
+        if (code === 'permission-denied' || rawMsg.toLowerCase().includes('permission')) {
+          throw new Error(
+            `Step failed (Save Allocations ${chunkAllocPaths} & Update PO records/${poId} -> Booking records/${targetShipmentId}) [${code}]: ${rawMsg}. Verify your account has shipping permission and all selected PO lines and bookings belong to your company.`,
+          );
+        }
+        throw new Error(`Step failed (Save Allocations ${chunkAllocPaths} / records/${poId}) [${code}]: ${rawMsg}`);
+      }
+    }
+  }
+
+  return {
+    updatedPoIds: Array.from(updatedPoIds),
+    confirmationReset,
+    createdCount,
+    skippedDuplicateCount,
+  };
 }
 
 export async function transferAllocationInFirestore(params: {
@@ -1221,6 +1447,7 @@ export async function transferAllocationInFirestore(params: {
       shipment_id: targetShipmentId,
       container_id: targetContainerId,
       freight_mode: targetFreightMode || 'Container',
+      updatedAt: serverTimestamp(),
     }),
   );
 
@@ -1464,6 +1691,9 @@ export async function createCustomDocInFirestore(entry: CustomDocument): Promise
         record_id: entry.record_id,
         supplier_id: entry.supplier_id,
         doc_category: entry.doc_category.slice(0, 80),
+        custom_category_description: entry.custom_category_description
+          ? entry.custom_category_description.trim().slice(0, 160)
+          : undefined,
         doc_title: entry.doc_title.slice(0, 200),
         filename: entry.filename.slice(0, 200),
         mime_type: entry.mime_type.slice(0, 120),

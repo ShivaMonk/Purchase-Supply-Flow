@@ -10,15 +10,26 @@ import {
   FolderOpen,
   Layers,
   List,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  Trash2,
   Upload,
   X,
+  XCircle,
 } from 'lucide-react';
 import { buildCustomDocLinkIndex, getCustomDocsForRecord } from '../lib/customDocLinks';
 import { buildDraftBillOfLadingXlsx, triggerBytesDownload } from '../lib/excelBL';
-import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import {
+  formatFileSize,
+  isSafePreviewableMime,
+  isVideoMime,
+  triggerAuthorizedDownload,
+  uploadFileChunked,
+  validateFileForUpload,
+} from '../lib/fileUpload';
+import { detectBrowserTimeZone, formatCalendarDate, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   CustomDocCategory,
   CustomDocument,
@@ -41,6 +52,34 @@ const DOC_CATEGORIES: CustomDocCategory[] = [
   'Other',
 ];
 
+interface StagedUploadFile {
+  id: string;
+  file: File;
+  status: 'pending' | 'uploading' | 'success' | 'failed';
+  progressPct: number;
+  error?: string;
+}
+
+interface UploadDocRow {
+  id: string;
+  recordId: string;
+  docCategory: CustomDocCategory;
+  customCategoryDescription: string;
+  docTitle: string;
+  files: StagedUploadFile[];
+}
+
+function makeUploadRow(defaultRecordId: string): UploadDocRow {
+  return {
+    id: `row-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    recordId: defaultRecordId,
+    docCategory: 'Certificate of Origin',
+    customCategoryDescription: '',
+    docTitle: '',
+    files: [],
+  };
+}
+
 interface CustomDocsViewProps {
   documents: CustomDocument[];
   records: SFRecord[];
@@ -56,7 +95,7 @@ interface CustomDocsViewProps {
   onOpenRecord?: (recordId: string) => void;
   onUploadDoc: (
     doc: Omit<CustomDocument, 'id' | 'uploaded_by' | 'uploaded_role' | 'uploaded_at' | 'review_status'>,
-  ) => void;
+  ) => Promise<void> | void;
   onReuploadDoc: (
     docId: string,
     payload: {
@@ -78,7 +117,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   allocations,
   isStaff,
   canUpload,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   initialOpenDocId,
   onClearInitialOpenDoc,
   initialRecordFilterId,
@@ -109,10 +148,35 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     [documents],
   );
 
-  const [selectedRecordId, setSelectedRecordId] = useState(linkableRecords[0]?.id || '');
-  const [docCategory, setDocCategory] = useState<CustomDocCategory>('Certificate of Origin');
-  const [docTitle, setDocTitle] = useState('');
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  // Multi-row batch upload state
+  const [uploadRows, setUploadRows] = useState<UploadDocRow[]>(() => [
+    makeUploadRow(linkableRecords[0]?.id || ''),
+  ]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadSummary, setUploadSummary] = useState<{
+    tone: 'success' | 'warning' | 'error';
+    message: string;
+  } | null>(null);
+  const [downloadError, setDownloadError] = useState('');
+
+  // Ensure initial row defaults to the first linkable record once Firestore loads
+  useEffect(() => {
+    const firstId = linkableRecords[0]?.id || '';
+    if (!firstId) return;
+    setUploadRows((prev) => {
+      if (prev.length === 0) return [makeUploadRow(firstId)];
+      let changed = false;
+      const next = prev.map((row) => {
+        if (!row.recordId) {
+          changed = true;
+          return { ...row, recordId: firstId };
+        }
+        return row;
+      });
+      return changed ? next : prev;
+    });
+  }, [linkableRecords]);
+
   const [search, setSearch] = useState('');
   const [recordFilter, setRecordFilter] = useState<string>('ALL');
   const [catFilter, setCatFilter] = useState<string>('ALL');
@@ -121,9 +185,6 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   const [correctionDoc, setCorrectionDoc] = useState<CustomDocument | null>(null);
   const [correctionNote, setCorrectionNote] = useState('');
   const [correctionError, setCorrectionError] = useState('');
-  const [uploading, setUploading] = useState(false);
-  const [uploadProgressText, setUploadProgressText] = useState('');
-  const [uploadError, setUploadError] = useState('');
 
   // Document View / Preview & Supplier Fix-and-Reupload Modal State
   const [activeDocId, setActiveDocId] = useState<string | null>(null);
@@ -146,6 +207,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     setFixFile(null);
     setFixNote('');
     setFixError('');
+    setDownloadError('');
     setShowFixForm(
       !isStaff &&
         canUpload &&
@@ -202,6 +264,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       const meta = docLinkMeta.get(d.id);
       return [
         d.doc_category,
+        d.custom_category_description,
         d.doc_title,
         d.filename,
         d.uploaded_by,
@@ -249,47 +312,256 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     return Array.from(groups.values());
   }, [filteredDocs, recordById, docLinkMeta]);
 
-  const handleUploadSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setUploadError('');
-    setUploadProgressText('');
-    const targetId = selectedRecordId || linkableRecords[0]?.id;
-    const rec = recordById.get(targetId);
-    if (!rec) {
-      setUploadError('Select a Shipment or Purchase Order first.');
-      return;
-    }
-    if (!selectedFiles.length) {
-      setUploadError('Select one or more custom documents to upload.');
+  // Multi-row upload helpers
+  const updateRow = (rowId: string, patch: Partial<UploadDocRow>) => {
+    setUploadRows((prev) => prev.map((r) => (r.id === rowId ? { ...r, ...patch } : r)));
+  };
+
+  const addAnotherDocumentRow = () => {
+    setUploadRows((prev) => {
+      const lastRecordId = prev[prev.length - 1]?.recordId || linkableRecords[0]?.id || '';
+      return [...prev, makeUploadRow(lastRecordId)];
+    });
+    setUploadSummary(null);
+  };
+
+  const removeDocumentRow = (rowId: string) => {
+    setUploadRows((prev) => {
+      const remaining = prev.filter((r) => r.id !== rowId);
+      if (remaining.length === 0) {
+        const defaultRecId = prev[0]?.recordId || linkableRecords[0]?.id || '';
+        return [makeUploadRow(defaultRecId)];
+      }
+      return remaining;
+    });
+    setUploadSummary(null);
+  };
+
+  const addFilesToRow = (rowId: string, fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const incomingFiles = Array.from(fileList);
+    setUploadRows((prev) =>
+      prev.map((row) => {
+        if (row.id !== rowId) return row;
+        const staged: StagedUploadFile[] = incomingFiles.map((file, idx) => {
+          const sizeErr = validateFileForUpload(file, { allowAllFileTypes: true });
+          return {
+            id: `file-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+            file,
+            status: sizeErr ? 'failed' : 'pending',
+            progressPct: 0,
+            error: sizeErr || undefined,
+          };
+        });
+        return { ...row, files: [...row.files, ...staged] };
+      }),
+    );
+    setUploadSummary(null);
+  };
+
+  const removeFileFromRow = (rowId: string, fileId: string) => {
+    setUploadRows((prev) =>
+      prev.map((row) =>
+        row.id === rowId ? { ...row, files: row.files.filter((f) => f.id !== fileId) } : row,
+      ),
+    );
+  };
+
+  const updateStagedFile = (
+    rowId: string,
+    fileId: string,
+    patch: Partial<StagedUploadFile>,
+  ) => {
+    setUploadRows((prev) =>
+      prev.map((row) =>
+        row.id === rowId
+          ? {
+              ...row,
+              files: row.files.map((f) => (f.id === fileId ? { ...f, ...patch } : f)),
+            }
+          : row,
+      ),
+    );
+  };
+
+  const totalStagedFiles = useMemo(
+    () => uploadRows.reduce((sum, r) => sum + r.files.length, 0),
+    [uploadRows],
+  );
+  const pendingOrFailedCount = useMemo(
+    () =>
+      uploadRows.reduce(
+        (sum, r) => sum + r.files.filter((f) => f.status === 'pending' || f.status === 'failed').length,
+        0,
+      ),
+    [uploadRows],
+  );
+  const failedFilesCount = useMemo(
+    () =>
+      uploadRows.reduce(
+        (sum, r) => sum + r.files.filter((f) => f.status === 'failed').length,
+        0,
+      ),
+    [uploadRows],
+  );
+  const succeededFilesCount = useMemo(
+    () =>
+      uploadRows.reduce(
+        (sum, r) => sum + r.files.filter((f) => f.status === 'success').length,
+        0,
+      ),
+    [uploadRows],
+  );
+
+  const runBatchUpload = async (onlyFailed: boolean) => {
+    setUploadSummary(null);
+
+    const rowsWithWork = uploadRows.filter((row) =>
+      row.files.some((f) => (onlyFailed ? f.status === 'failed' : f.status === 'pending' || f.status === 'failed')),
+    );
+
+    if (rowsWithWork.length === 0) {
+      setUploadSummary({
+        tone: 'error',
+        message: onlyFailed
+          ? 'There are no failed files to retry.'
+          : 'Select at least one file in a document row before uploading.',
+      });
       return;
     }
 
-    setUploading(true);
-    try {
-      for (let i = 0; i < selectedFiles.length; i += 1) {
-        const file = selectedFiles[i];
-        const uploaded = await uploadFileChunked(file, (pct) => {
-          setUploadProgressText(`Uploading ${file.name} (${i + 1}/${selectedFiles.length}) — ${pct}%`);
+    // Validate row metadata before starting uploads
+    for (let i = 0; i < uploadRows.length; i += 1) {
+      const row = uploadRows[i];
+      const hasFilesToSubmit = row.files.some((f) =>
+        onlyFailed ? f.status === 'failed' : f.status === 'pending' || f.status === 'failed',
+      );
+      if (!hasFilesToSubmit) continue;
+      const targetRec = recordById.get(row.recordId || linkableRecords[0]?.id || '');
+      if (!targetRec) {
+        setUploadSummary({
+          tone: 'error',
+          message: `Document #${i + 1}: select a linked Shipment or Purchase Order first.`,
         });
-        onUploadDoc({
-          record_id: rec.id,
-          supplier_id: rec.supplier_id,
-          doc_category: docCategory,
-          doc_title: docTitle.trim() || `${docCategory} — ${rec.reference}`,
-          filename: uploaded.filename,
-          mime_type: uploaded.mime_type,
-          size_bytes: uploaded.size_bytes,
-          data_url: uploaded.url,
+        return;
+      }
+      if (row.docCategory === 'Other' && !row.customCategoryDescription.trim()) {
+        setUploadSummary({
+          tone: 'error',
+          message: `Document #${i + 1}: enter a custom description when category is set to "Other".`,
+        });
+        return;
+      }
+    }
+
+    setUploading(true);
+    let attempted = 0;
+    let newlySucceeded = 0;
+    let newlyFailed = 0;
+
+    try {
+      for (const row of uploadRows) {
+        const rec = recordById.get(row.recordId || linkableRecords[0]?.id || '');
+        if (!rec) continue;
+        const customDesc =
+          row.docCategory === 'Other' ? row.customCategoryDescription.trim().slice(0, 160) : undefined;
+        const defaultTitle =
+          row.docCategory === 'Other' && customDesc
+            ? `${customDesc} — ${rec.reference}`
+            : `${row.docCategory} — ${rec.reference}`;
+        const resolvedTitle = row.docTitle.trim() || defaultTitle;
+
+        for (const staged of row.files) {
+          // Never duplicate already-succeeded files
+          if (staged.status === 'success') continue;
+          if (onlyFailed && staged.status !== 'failed') continue;
+
+          attempted += 1;
+          const sizeErr = validateFileForUpload(staged.file, { allowAllFileTypes: true });
+          if (sizeErr) {
+            newlyFailed += 1;
+            updateStagedFile(row.id, staged.id, {
+              status: 'failed',
+              progressPct: 0,
+              error: sizeErr,
+            });
+            continue;
+          }
+
+          updateStagedFile(row.id, staged.id, {
+            status: 'uploading',
+            progressPct: 1,
+            error: undefined,
+          });
+
+          try {
+            const uploaded = await uploadFileChunked(
+              staged.file,
+              (pct) => {
+                updateStagedFile(row.id, staged.id, { progressPct: pct });
+              },
+              {
+                allowAllFileTypes: true,
+                supplierId: rec.supplier_id,
+                recordId: rec.id,
+                scope: 'custom_doc',
+              },
+            );
+
+            await onUploadDoc({
+              record_id: rec.id,
+              supplier_id: rec.supplier_id,
+              doc_category: row.docCategory,
+              custom_category_description: customDesc,
+              doc_title: resolvedTitle,
+              filename: uploaded.filename,
+              mime_type: uploaded.mime_type || 'application/octet-stream',
+              size_bytes: uploaded.size_bytes,
+              data_url: uploaded.url,
+            });
+
+            newlySucceeded += 1;
+            updateStagedFile(row.id, staged.id, {
+              status: 'success',
+              progressPct: 100,
+              error: undefined,
+            });
+          } catch (err) {
+            newlyFailed += 1;
+            const msg = err instanceof Error ? err.message : 'Upload failed.';
+            updateStagedFile(row.id, staged.id, {
+              status: 'failed',
+              progressPct: 0,
+              error: msg,
+            });
+          }
+        }
+      }
+
+      if (newlyFailed === 0 && newlySucceeded > 0) {
+        const lastRecId = uploadRows[uploadRows.length - 1]?.recordId || linkableRecords[0]?.id || '';
+        setUploadRows([makeUploadRow(lastRecId)]);
+        setUploadSummary({
+          tone: 'success',
+          message: `Uploaded ${newlySucceeded} custom document${newlySucceeded === 1 ? '' : 's'} successfully.`,
+        });
+      } else if (newlyFailed > 0) {
+        setUploadSummary({
+          tone: newlySucceeded > 0 ? 'warning' : 'error',
+          message:
+            newlySucceeded > 0
+              ? `Uploaded ${newlySucceeded} of ${attempted} file(s). ${newlyFailed} failed — click "Retry Failed Files" below to retry without duplicating successful uploads.`
+              : `${newlyFailed} file${newlyFailed === 1 ? '' : 's'} failed to upload. Review the error below and click "Retry Failed Files".`,
         });
       }
-      setDocTitle('');
-      setSelectedFiles([]);
-    } catch (err) {
-      setUploadError(err instanceof Error ? err.message : 'Upload failed.');
     } finally {
       setUploading(false);
-      setUploadProgressText('');
     }
+  };
+
+  const handleUploadSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await runBatchUpload(false);
   };
 
   const handleSubmitFixReupload = async (e: React.FormEvent) => {
@@ -301,15 +573,29 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       setFixError('Choose the corrected file to upload.');
       return;
     }
+    const sizeErr = validateFileForUpload(fixFile, { allowAllFileTypes: true });
+    if (sizeErr) {
+      setFixError(sizeErr);
+      return;
+    }
     setFixBusy(true);
     try {
-      const uploaded = await uploadFileChunked(fixFile, (pct) => {
-        setFixProgressText(`Uploading ${fixFile.name} — ${pct}%`);
-      });
+      const uploaded = await uploadFileChunked(
+        fixFile,
+        (pct) => {
+          setFixProgressText(`Uploading ${fixFile.name} — ${pct}%`);
+        },
+        {
+          allowAllFileTypes: true,
+          supplierId: activeDoc.supplier_id,
+          recordId: activeDoc.record_id,
+          scope: 'custom_doc',
+        },
+      );
       onReuploadDoc(activeDoc.id, {
         doc_title: fixTitle.trim() || activeDoc.doc_title,
         filename: uploaded.filename,
-        mime_type: uploaded.mime_type,
+        mime_type: uploaded.mime_type || 'application/octet-stream',
         size_bytes: uploaded.size_bytes,
         data_url: uploaded.url,
         fixNote: fixNote.trim() || undefined,
@@ -327,8 +613,13 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   };
 
   const handleDownloadDoc = async (doc: CustomDocument) => {
+    setDownloadError('');
     if (doc.data_url) {
-      await triggerAuthorizedDownload(doc.data_url, doc.filename);
+      try {
+        await triggerAuthorizedDownload(doc.data_url, doc.filename, { recordId: doc.record_id });
+      } catch (err) {
+        setDownloadError(err instanceof Error ? err.message : 'Download failed.');
+      }
       return;
     }
 
@@ -353,8 +644,9 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       return;
     }
 
-    // Fallback text/PDF metadata download for seeded sample document
-    const content = `SupplyFlow – Global Waves Limited Custom Document\nTitle: ${doc.doc_title}\nCategory: ${doc.doc_category}\nRecord: ${rec?.reference || doc.record_id}\nUploaded By: ${doc.uploaded_by}\nUploaded At: ${doc.uploaded_at}\n`;
+    const content = `SupplyFlow – Global Waves Limited Custom Document\nTitle: ${doc.doc_title}\nCategory: ${doc.doc_category}${
+      doc.custom_category_description ? ` (${doc.custom_category_description})` : ''
+    }\nRecord: ${rec?.reference || doc.record_id}\nUploaded By: ${doc.uploaded_by}\nUploaded At: ${doc.uploaded_at}\n`;
     const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -385,6 +677,22 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     );
   };
 
+  const renderCategoryCell = (doc: CustomDocument) => (
+    <>
+      <div>{doc.doc_category}</div>
+      {doc.doc_category === 'Other' && doc.custom_category_description && (
+        <div className="text-[11px] font-normal text-[#475569] whitespace-normal max-w-[200px]">
+          {doc.custom_category_description}
+        </div>
+      )}
+      {doc.auto_generated && (
+        <div className="text-[11px] font-normal text-emerald-700">
+          Auto-generated (Both Confirmed)
+        </div>
+      )}
+    </>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -397,6 +705,22 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
           </p>
         </div>
       </div>
+
+      {downloadError && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800">
+          <span className="inline-flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+            {downloadError}
+          </span>
+          <button
+            type="button"
+            onClick={() => setDownloadError('')}
+            className="text-red-700 hover:text-red-900 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Supplier Action Banner: Documents Requiring Correction */}
       {!isStaff && correctionsNeededDocs.length > 0 && (
@@ -416,7 +740,11 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                 >
                   <div className="min-w-0">
                     <div className="font-semibold text-[#0F172A]">
-                      {d.doc_category} · {d.doc_title}{' '}
+                      {d.doc_category}
+                      {d.doc_category === 'Other' && d.custom_category_description
+                        ? ` (${d.custom_category_description})`
+                        : ''}{' '}
+                      · {d.doc_title}{' '}
                       <span className="font-mono-tabular text-[#64748B]">({rec?.reference || d.record_id})</span>
                     </div>
                     {d.review_notes && (
@@ -457,7 +785,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                     {s.draft_bl_number || `DRAFT-BL-${s.reference}`} · {s.reference}
                   </div>
                   <div className="text-[#475569]">
-                    {supplierName(s.supplier_id)} · {s.vessel || 'Vessel TBD'} · ETA {s.eta || 'TBD'}
+                    {supplierName(s.supplier_id)} · {s.vessel || 'Vessel TBD'} · ETA {s.eta ? formatCalendarDate(s.eta) : 'TBD'}
                   </div>
                 </div>
                 <button
@@ -473,94 +801,248 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
         </div>
       )}
 
-      {/* Upload Custom Document Form (Supplier Portal Only) */}
+      {/* Multi-Row Upload Custom Documents Form (Supplier Portal Only) */}
       {!isStaff && canUpload && (
         <form onSubmit={handleUploadSubmit} className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-          <div className="flex items-center gap-2 border-b border-slate-100 pb-2.5">
-            <Upload className="h-4 w-4 text-[#1D5CF0]" />
-            <h2 className="text-base font-semibold text-[#0F172A]">Upload Custom Document</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div className="flex items-center gap-2">
+              <Upload className="h-4 w-4 text-[#1D5CF0]" />
+              <h2 className="text-base font-semibold text-[#0F172A]">Upload Custom Documents</h2>
+            </div>
+            <span className="text-[11px] text-[#64748B]">
+              All file types accepted · Max 50 MB per file (500 MB for video)
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <label className="block text-xs font-medium text-[#334155]">
-              Linked Shipment / PO *
-              <select
-                value={selectedRecordId || linkableRecords[0]?.id || ''}
-                onChange={(e) => setSelectedRecordId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
+          <div className="space-y-3">
+            {uploadRows.map((row, rowIndex) => (
+              <div
+                key={row.id}
+                className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]/70 p-3.5 space-y-3"
               >
-                {linkableRecords.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.reference} ({r.kind}) — {supplierName(r.supplier_id)}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#334155]">
+                    Document #{rowIndex + 1}
+                    {row.files.length > 0 && (
+                      <span className="ml-2 font-normal text-[#64748B]">
+                        ({row.files.length} {row.files.length === 1 ? 'file' : 'files'} selected)
+                      </span>
+                    )}
+                  </span>
+                  {uploadRows.length > 1 && (
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => removeDocumentRow(row.id)}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      <Trash2 className="h-3 w-3" /> Remove Row
+                    </button>
+                  )}
+                </div>
 
-            <label className="block text-xs font-medium text-[#334155]">
-              Document Category *
-              <select
-                value={docCategory}
-                onChange={(e) => setDocCategory(e.target.value as CustomDocCategory)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
-              >
-                {DOC_CATEGORIES.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Linked Shipment / PO *
+                    <select
+                      value={row.recordId || linkableRecords[0]?.id || ''}
+                      disabled={uploading}
+                      onChange={(e) => updateRow(row.id, { recordId: e.target.value })}
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular"
+                    >
+                      {linkableRecords.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.reference} ({r.kind}) — {supplierName(r.supplier_id)}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-            <label className="block text-xs font-medium text-[#334155]">
-              Document Title / Ref
-              <input
-                value={docTitle}
-                onChange={(e) => setDocTitle(e.target.value)}
-                placeholder="e.g. COO #CN-99281 / Final B/L"
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-xs"
-              />
-            </label>
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Document Category *
+                    <select
+                      value={row.docCategory}
+                      disabled={uploading}
+                      onChange={(e) =>
+                        updateRow(row.id, {
+                          docCategory: e.target.value as CustomDocCategory,
+                          customCategoryDescription:
+                            e.target.value === 'Other' ? row.customCategoryDescription : '',
+                        })
+                      }
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                    >
+                      {DOC_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                          {c}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
 
-            <label className="block text-xs font-medium text-[#334155]">
-              Select File(s) * (up to 50 MB / video 500 MB)
-              <input
-                type="file"
-                multiple
-                accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,video/*,application/pdf"
-                onChange={(e) => {
-                  setSelectedFiles(Array.from(e.target.files || []));
-                  setUploadError('');
-                }}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-[#F1F5F9] file:px-2 file:py-1 file:text-xs file:font-medium"
-              />
-            </label>
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Document Title / Ref
+                    <input
+                      value={row.docTitle}
+                      disabled={uploading}
+                      onChange={(e) => updateRow(row.id, { docTitle: e.target.value })}
+                      placeholder="e.g. COO #CN-99281 / Final B/L"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                    />
+                  </label>
+
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Select File(s) * (any file type)
+                    <input
+                      type="file"
+                      multiple
+                      disabled={uploading}
+                      onChange={(e) => {
+                        addFilesToRow(row.id, e.target.files);
+                        e.currentTarget.value = '';
+                      }}
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs file:mr-2 file:rounded file:border-0 file:bg-[#F1F5F9] file:px-2 file:py-1 file:text-xs file:font-medium"
+                    />
+                  </label>
+                </div>
+
+                {row.docCategory === 'Other' && (
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Custom Document Description * (required for &ldquo;Other&rdquo; category)
+                    <input
+                      required
+                      maxLength={160}
+                      disabled={uploading}
+                      value={row.customCategoryDescription}
+                      onChange={(e) =>
+                        updateRow(row.id, { customCategoryDescription: e.target.value })
+                      }
+                      placeholder="e.g. Battery UN38.3 Test Report, MSDS Sheet, CAD Packaging Drawing"
+                      className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs"
+                    />
+                  </label>
+                )}
+
+                {row.files.length > 0 && (
+                  <div className="space-y-1.5">
+                    {row.files.map((item) => {
+                      const isVid = isVideoMime(item.file.type, item.file.name);
+                      return (
+                        <div
+                          key={item.id}
+                          className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                            item.status === 'success'
+                              ? 'border-emerald-200 bg-emerald-50/70'
+                              : item.status === 'failed'
+                              ? 'border-red-200 bg-red-50/70'
+                              : item.status === 'uploading'
+                              ? 'border-blue-200 bg-blue-50/60'
+                              : 'border-[#E2E8F0] bg-white'
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono-tabular font-medium text-[#0F172A] truncate">
+                                {item.file.name}
+                              </span>
+                              <span className="font-mono-tabular text-[11px] text-[#64748B]">
+                                {formatFileSize(item.file.size)}
+                                {isVid ? ' · Video' : ''}
+                              </span>
+                            </div>
+                            {item.error && (
+                              <div className="text-[11px] font-medium text-red-700">{item.error}</div>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {item.status === 'uploading' && (
+                              <span className="font-mono-tabular text-[11px] font-semibold text-[#1D5CF0]">
+                                Uploading {item.progressPct}%
+                              </span>
+                            )}
+                            {item.status === 'success' && (
+                              <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                                <CheckCircle2 className="h-3 w-3" /> Uploaded
+                              </span>
+                            )}
+                            {item.status === 'failed' && (
+                              <span className="inline-flex items-center gap-1 rounded bg-red-100 px-2 py-0.5 text-[11px] font-semibold text-red-700">
+                                <XCircle className="h-3 w-3" /> Failed
+                              </span>
+                            )}
+                            {item.status === 'pending' && (
+                              <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
+                                Ready
+                              </span>
+                            )}
+                            {!uploading && item.status !== 'success' && (
+                              <button
+                                type="button"
+                                onClick={() => removeFileFromRow(row.id, item.id)}
+                                title={`Remove ${item.file.name}`}
+                                className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-red-600 cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ))}
           </div>
 
-          {selectedFiles.length > 0 && (
-            <div className="flex flex-wrap gap-2 text-xs text-[#334155]">
-              {selectedFiles.map((f) => (
-                <span key={f.name} className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1 font-mono-tabular">
-                  {f.name} ({formatFileSize(f.size)})
-                </span>
-              ))}
+          {uploadSummary && (
+            <div
+              className={`rounded-lg border px-3.5 py-2.5 text-xs font-medium ${
+                uploadSummary.tone === 'success'
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : uploadSummary.tone === 'warning'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : 'border-red-200 bg-red-50 text-red-800'
+              }`}
+            >
+              {uploadSummary.message}
             </div>
           )}
 
-          {uploadProgressText && (
-            <p className="text-xs font-medium text-[#1D5CF0] font-mono-tabular">{uploadProgressText}</p>
-          )}
-          {uploadError && <p className="text-xs font-medium text-red-600">{uploadError}</p>}
-
-          <div className="flex justify-end">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <button
-              type="submit"
+              type="button"
               disabled={uploading || linkableRecords.length === 0}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
+              onClick={addAnotherDocumentRow}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-50 cursor-pointer"
             >
-              <Upload className="h-3.5 w-3.5" />
-              {uploading ? uploadProgressText || 'Uploading...' : 'Upload Custom Document(s)'}
+              <Plus className="h-3.5 w-3.5 text-[#1D5CF0]" />+ Add Another Document
             </button>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {succeededFilesCount > 0 && failedFilesCount > 0 && !uploading && (
+                <button
+                  type="button"
+                  onClick={() => void runBatchUpload(true)}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-semibold text-amber-900 hover:bg-amber-100 cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" /> Retry Failed Files ({failedFilesCount})
+                </button>
+              )}
+              <button
+                type="submit"
+                disabled={uploading || linkableRecords.length === 0 || pendingOrFailedCount === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                {uploading
+                  ? 'Uploading Documents…'
+                  : totalStagedFiles > 0
+                  ? `Upload All Documents (${pendingOrFailedCount})`
+                  : 'Upload All Documents'}
+              </button>
+            </div>
           </div>
         </form>
       )}
@@ -811,12 +1293,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                       {group.docs.map((doc) => (
                         <tr key={doc.id} className="hover:bg-slate-50/80">
                           <td className="px-4 py-2.5 font-medium text-[#0F172A] whitespace-nowrap">
-                            {doc.doc_category}
-                            {doc.auto_generated && (
-                              <div className="text-[11px] font-normal text-emerald-700">
-                                Auto-generated (Both Confirmed)
-                              </div>
-                            )}
+                            {renderCategoryCell(doc)}
                           </td>
                           <td className="px-4 py-2.5">
                             <button
@@ -867,7 +1344,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleDownloadDoc(doc)}
+                                onClick={() => void handleDownloadDoc(doc)}
                                 className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
                               >
                                 <Download className="h-3 w-3" /> Download
@@ -946,10 +1423,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                 return (
                   <tr key={doc.id} className="hover:bg-slate-50/80">
                     <td className="px-4 py-2.5 font-medium text-[#0F172A] whitespace-nowrap">
-                      {doc.doc_category}
-                      {doc.auto_generated && (
-                        <div className="text-[11px] font-normal text-emerald-700">Auto-generated (Both Confirmed)</div>
-                      )}
+                      {renderCategoryCell(doc)}
                     </td>
                     <td className="px-4 py-2.5">
                       <button
@@ -1045,7 +1519,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleDownloadDoc(doc)}
+                          onClick={() => void handleDownloadDoc(doc)}
                           className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
                         >
                           <Download className="h-3 w-3" /> Download
@@ -1106,9 +1580,13 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       {activeDoc && (() => {
         const rec = recordById.get(activeDoc.record_id);
         const meta = docLinkMeta.get(activeDoc.id);
-        const isImage = Boolean(activeDoc.data_url && activeDoc.mime_type.startsWith('image/'));
-        const isVideo = Boolean(activeDoc.data_url && activeDoc.mime_type.startsWith('video/'));
-        const isPdf = Boolean(activeDoc.data_url && activeDoc.mime_type === 'application/pdf');
+        const safePreview = Boolean(
+          activeDoc.data_url && isSafePreviewableMime(activeDoc.mime_type, activeDoc.filename),
+        );
+        const lowerMime = (activeDoc.mime_type || '').toLowerCase();
+        const isImage = safePreview && lowerMime.startsWith('image/');
+        const isVideo = safePreview && lowerMime.startsWith('video/');
+        const isPdf = safePreview && (lowerMime === 'application/pdf' || activeDoc.filename.toLowerCase().endsWith('.pdf'));
         const needsFix = activeDoc.review_status === 'Corrections Requested';
 
         return (
@@ -1117,7 +1595,12 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3.5">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
-                    <span className="font-semibold text-[#1D5CF0]">{activeDoc.doc_category}</span>
+                    <span className="font-semibold text-[#1D5CF0]">
+                      {activeDoc.doc_category}
+                      {activeDoc.doc_category === 'Other' && activeDoc.custom_category_description
+                        ? ` — ${activeDoc.custom_category_description}`
+                        : ''}
+                    </span>
                     <span>·</span>
                     <span className="font-mono-tabular font-semibold text-[#0F172A]">
                       {rec ? `${rec.reference} (${rec.kind})` : activeDoc.record_id}
@@ -1214,11 +1697,10 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                           />
                         </label>
                         <label className="block text-xs font-medium text-[#334155]">
-                          Select Corrected File * (up to 50 MB / video 500 MB)
+                          Select Corrected File * (any file type · 50 MB / 500 MB video)
                           <input
                             type="file"
                             required
-                            accept=".pdf,.xlsx,.xls,.csv,.doc,.docx,.jpg,.jpeg,.png,.webp,image/*,video/*,application/pdf"
                             onChange={(e) => {
                               setFixFile(e.target.files?.[0] || null);
                               setFixError('');
@@ -1265,22 +1747,25 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                 </div>
               )}
 
-              {/* Inline Document Preview */}
+              {/* Inline Document Preview (Strictly Safe Previewable Types Only; All Others Download-Only) */}
               <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3">
                 {isImage && activeDoc.data_url ? (
                   <AuthorizedImage
                     url={activeDoc.data_url}
+                    recordId={activeDoc.record_id}
                     alt={activeDoc.filename}
                     className="max-h-[420px] w-full rounded-lg object-contain bg-white border border-[#E2E8F0]"
                   />
                 ) : isVideo && activeDoc.data_url ? (
                   <AuthorizedVideo
                     url={activeDoc.data_url}
+                    recordId={activeDoc.record_id}
                     className="max-h-[420px] w-full rounded-lg bg-black border border-[#E2E8F0]"
                   />
                 ) : isPdf && activeDoc.data_url ? (
                   <AuthorizedIframe
                     url={activeDoc.data_url}
+                    recordId={activeDoc.record_id}
                     title={activeDoc.filename}
                     className="h-[420px] w-full rounded-lg border border-[#E2E8F0] bg-white"
                   />
@@ -1290,18 +1775,22 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                     <div className="text-sm font-semibold text-[#0F172A]">{activeDoc.filename}</div>
                     <p className="max-w-md text-xs text-[#64748B]">
                       {activeDoc.data_url
-                        ? 'Preview is not available for this file format in the browser. Click Download below to open the file.'
-                        : 'This sample document does not contain embedded preview bytes. Click Download to save a copy, or upload a corrected PDF/image file above.'}
+                        ? 'This file format is served strictly as a download for security and is not rendered in the browser. Click Download File below to save the original file.'
+                        : 'This document does not contain embedded preview bytes. Click Download File to save a copy.'}
                     </p>
                   </div>
                 )}
               </div>
 
+              {downloadError && (
+                <p className="text-xs font-medium text-red-600">{downloadError}</p>
+              )}
+
               {/* Footer Actions */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3">
                 <button
                   type="button"
-                  onClick={() => handleDownloadDoc(activeDoc)}
+                  onClick={() => void handleDownloadDoc(activeDoc)}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
                 >
                   <Download className="h-3.5 w-3.5" /> Download File

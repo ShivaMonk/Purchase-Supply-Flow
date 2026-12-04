@@ -1,647 +1,884 @@
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import express, { type NextFunction, type Request, type Response } from 'express';
+import express from 'express';
 import { createServer as createViteServer } from 'vite';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
 
 const PORT = Number(process.env.PORT || 3000);
-const IS_PROD = process.env.NODE_ENV === 'production';
+const isProduction = process.env.NODE_ENV === 'production';
 
-const MAX_DOC_IMAGE_BYTES = 50 * 1024 * 1024; // 50 MB
-const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
-const MAX_CHUNK_BYTES = 16 * 1024 * 1024; // 16 MB per HTTP chunk (under Cloud Run 32 MB limit)
-const MAX_RANGE_CHUNK_BYTES = 8 * 1024 * 1024; // 8 MB per open-ended video Range response
-const SIGNED_URL_TTL_SEC = 6 * 60 * 60; // 6 hours
-const SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const UPLOAD_DIR = path.resolve(process.cwd(), 'uploads');
+const UPLOAD_TMP_DIR = path.resolve(UPLOAD_DIR, '.tmp');
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+fs.mkdirSync(UPLOAD_TMP_DIR, { recursive: true });
 
-const UPLOAD_DIR = path.resolve(__dirname, 'uploads');
-const TMP_UPLOAD_DIR = path.resolve(UPLOAD_DIR, '.tmp');
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-// Load Firebase projectId from firebase-applet-config.json for ID token verification
-interface FirebaseAppletConfig {
-  projectId?: string;
+// Load Firebase project ID & Firestore database ID from firebase-applet-config.json
+let FIREBASE_PROJECT_ID = process.env.FIREBASE_PROJECT_ID || '';
+let FIRESTORE_DATABASE_ID = process.env.FIRESTORE_DATABASE_ID || '(default)';
+try {
+  const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+  if (fs.existsSync(cfgPath)) {
+    const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    if (!FIREBASE_PROJECT_ID && typeof parsed.projectId === 'string') {
+      FIREBASE_PROJECT_ID = parsed.projectId;
+    }
+    if (typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()) {
+      FIRESTORE_DATABASE_ID = parsed.firestoreDatabaseId.trim();
+    }
+  }
+} catch {
+  // Handled at token verification time if unset
 }
-const firebaseConfigRaw = fs.readFileSync(path.resolve(__dirname, 'firebase-applet-config.json'), 'utf8');
-const firebaseConfig = JSON.parse(firebaseConfigRaw) as FirebaseAppletConfig;
-const FIREBASE_PROJECT_ID = firebaseConfig.projectId || '';
 
-// HMAC signing secret for short-lived file access tokens (read from env or ephemeral random bytes)
-const FILE_SIGNING_SECRET =
-  process.env.FILE_SIGNING_SECRET && process.env.FILE_SIGNING_SECRET.length >= 32
-    ? Buffer.from(process.env.FILE_SIGNING_SECRET, 'utf8')
-    : crypto.randomBytes(32);
+const BOOTSTRAP_ADMIN_EMAIL = 'patelbiren131095@gmail.com';
 
-const BLOCKED_EXTENSIONS = new Set([
+// Persist HMAC secret on disk if FILE_SIGNING_SECRET is not provided via env,
+// so signed URLs remain consistent across dev server restarts within the container.
+function loadOrCreateSigningSecret(): string {
+  if (process.env.FILE_SIGNING_SECRET && process.env.FILE_SIGNING_SECRET.trim().length >= 16) {
+    return process.env.FILE_SIGNING_SECRET.trim();
+  }
+  const secretPath = path.resolve(UPLOAD_DIR, '.signing_secret');
+  try {
+    if (fs.existsSync(secretPath)) {
+      const existing = fs.readFileSync(secretPath, 'utf8').trim();
+      if (existing.length >= 32) return existing;
+    }
+    const created = crypto.randomBytes(32).toString('hex');
+    fs.writeFileSync(secretPath, created, { mode: 0o600 });
+    return created;
+  } catch {
+    return crypto.randomBytes(32).toString('hex');
+  }
+}
+
+const FILE_SIGNING_SECRET = loadOrCreateSigningSecret();
+
+const MAX_NON_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB
+const MAX_VIDEO_BYTES = 500 * 1024 * 1024; // 500 MB
+const MAX_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB per chunk
+const SIGNED_URL_TTL_MS = 20 * 60 * 1000; // 20 minutes
+const UPLOAD_SESSION_TTL_MS = 2 * 60 * 60 * 1000; // 2 hours
+const PROFILE_CACHE_TTL_MS = 30 * 1000; // 30 seconds
+
+// Only strictly safe, non-scriptable formats may be rendered inline.
+// Every other file type (including HTML, SVG, JS, XML, Office docs, archives, binaries)
+// is ALWAYS served with Content-Type: application/octet-stream and Content-Disposition: attachment.
+const SAFE_INLINE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'application/pdf',
+  'video/mp4',
+  'video/webm',
+  'video/quicktime',
+  'video/x-m4v',
+]);
+
+const BLOCKED_EXTENSIONS_GENERAL = new Set([
   '.html',
   '.htm',
   '.xhtml',
   '.svg',
+  '.svgz',
   '.js',
   '.mjs',
   '.cjs',
   '.jsx',
   '.ts',
   '.tsx',
-  '.xml',
-  '.exe',
+  '.php',
+  '.asp',
+  '.aspx',
+  '.jsp',
+  '.sh',
+  '.bash',
   '.bat',
   '.cmd',
-  '.sh',
-  '.msi',
-  '.dll',
   '.ps1',
-  '.php',
-  '.jsp',
+  '.exe',
+  '.dll',
+  '.msi',
+  '.scr',
+  '.com',
+  '.jar',
+  '.xml',
+  '.xsl',
+  '.xslt',
+  '.swf',
 ]);
 
-const BLOCKED_MIMES = new Set([
+const BLOCKED_MIMES_GENERAL = new Set([
   'text/html',
   'application/xhtml+xml',
   'image/svg+xml',
   'application/javascript',
   'text/javascript',
+  'application/x-javascript',
   'application/x-msdownload',
   'application/x-sh',
+  'application/x-executable',
+  'text/xml',
+  'application/xml',
 ]);
 
-const VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.avi', '.mkv', '.ogv', '.3gp', '.mpeg', '.mpg']);
-const IMAGE_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.bmp', '.avif']);
-const SAFE_INLINE_MIMES = new Set([
-  'image/jpeg',
-  'image/png',
-  'image/webp',
-  'image/gif',
-  'image/avif',
-  'application/pdf',
-]);
-
-type FileKind = 'image' | 'video' | 'file';
+const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 interface UploadSession {
+  uploadId: string;
   fileId: string;
   ownerUid: string;
+  supplierId: string | null;
+  recordId: string | null;
+  scope: string;
   filename: string;
   mimeType: string;
-  kind: FileKind;
-  expectedSize: number;
-  maxAllowedBytes: number;
+  totalSize: number;
   receivedBytes: number;
-  nextChunkIndex: number;
-  tempPath: string;
+  tmpPath: string;
   createdAt: number;
 }
 
 interface StoredFileMeta {
   fileId: string;
   ownerUid: string;
+  supplierId?: string | null;
+  recordId?: string | null;
+  scope?: string;
   filename: string;
   mimeType: string;
-  kind: FileKind;
   sizeBytes: number;
-  uploadedAt: string;
+  createdAt: string;
 }
 
-const activeSessions = new Map<string, UploadSession>();
+interface AuthedFirebaseUser {
+  uid: string;
+  email?: string;
+  emailVerified: boolean;
+  idToken: string;
+}
 
-// Cache Google Firebase Auth X.509 signing certificates
+interface CallerProfile {
+  uid: string;
+  email?: string;
+  approved: boolean;
+  isStaff: boolean;
+  isSupplier: boolean;
+  supplierId: string | null;
+  teamRole: string;
+  fetchedAt: number;
+}
+
+const activeUploadSessions = new Map<string, UploadSession>();
+const callerProfileCache = new Map<string, CallerProfile>();
+
+// =============================================================================
+// FIREBASE ID TOKEN VERIFICATION (RS256 via Google Public x509 Certs)
+// =============================================================================
+
 let cachedCerts: Record<string, string> = {};
-let certsExpiresAt = 0;
+let cachedCertsExpiry = 0;
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (Date.now() < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
+async function getGoogleFirebaseCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCertsExpiry > now && Object.keys(cachedCerts).length > 0) {
     return cachedCerts;
   }
   const resp = await fetch(
     'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com',
   );
   if (!resp.ok) {
-    throw new Error(`Failed to fetch Firebase public certificates (${resp.status})`);
+    throw new Error(`Failed to fetch Firebase public keys (${resp.status})`);
   }
   const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
+  const maxAgeMatch = /max-age=(\d+)/i.exec(cacheControl);
+  const ttlSec = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) : 3600;
   cachedCerts = (await resp.json()) as Record<string, string>;
-  certsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
+  cachedCertsExpiry = now + ttlSec * 1000;
   return cachedCerts;
 }
 
-interface VerifiedFirebaseUser {
-  uid: string;
-  email?: string;
+function base64UrlDecode(segment: string): Buffer {
+  const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const padLen = (4 - (padded.length % 4)) % 4;
+  return Buffer.from(padded + '='.repeat(padLen), 'base64');
 }
 
-function base64UrlDecode(str: string): Buffer {
-  const normalized = str.replace(/-/g, '+').replace(/_/g, '/');
-  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
-  return Buffer.from(normalized + pad, 'base64');
-}
+async function verifyFirebaseIdToken(token: string): Promise<AuthedFirebaseUser | null> {
+  if (!token || !FIREBASE_PROJECT_ID) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
 
-async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
-  if (!FIREBASE_PROJECT_ID) {
-    throw new Error('Firebase project ID is not configured.');
-  }
-  const parts = idToken.split('.');
-  if (parts.length !== 3) {
-    throw new Error('Malformed token.');
-  }
-  const [headerB64, payloadB64, sigB64] = parts;
-  const header = JSON.parse(base64UrlDecode(headerB64).toString('utf8')) as {
-    alg?: string;
-    kid?: string;
-  };
-  if (header.alg !== 'RS256' || !header.kid) {
-    throw new Error('Unsupported token algorithm.');
-  }
-
-  const certs = await getFirebasePublicCerts();
-  const certPem = certs[header.kid];
-  if (!certPem) {
-    throw new Error('Unknown signing key.');
-  }
-
-  const verifier = crypto.createVerify('RSA-SHA256');
-  verifier.update(`${headerB64}.${payloadB64}`);
-  verifier.end();
-  const signature = base64UrlDecode(sigB64);
-  if (!verifier.verify(certPem, signature)) {
-    throw new Error('Invalid token signature.');
-  }
-
-  const payload = JSON.parse(base64UrlDecode(payloadB64).toString('utf8')) as {
-    aud?: string;
-    iss?: string;
-    sub?: string;
-    exp?: number;
-    iat?: number;
-    auth_time?: number;
-    email?: string;
-  };
-  const nowSec = Math.floor(Date.now() / 1000);
-  const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
-
-  if (payload.aud !== FIREBASE_PROJECT_ID) throw new Error('Token audience mismatch.');
-  if (payload.iss !== expectedIss) throw new Error('Token issuer mismatch.');
-  if (!payload.sub || typeof payload.sub !== 'string') throw new Error('Missing subject.');
-  if (!payload.exp || payload.exp <= nowSec) throw new Error('Token expired.');
-  if (!payload.iat || payload.iat > nowSec + 300) throw new Error('Token issued in the future.');
-
-  return { uid: payload.sub, email: payload.email };
-}
-
-function extractBearerToken(req: Request): string | null {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-  const token = authHeader.slice(7).trim();
-  return token || null;
-}
-
-async function requireFirebaseAuth(
-  req: Request,
-  res: Response,
-  next: NextFunction,
-): Promise<void> {
-  const token = extractBearerToken(req);
-  if (!token) {
-    res.status(401).json({ error: 'Authentication required.' });
-    return;
-  }
   try {
-    const user = await verifyFirebaseIdToken(token);
-    (req as Request & { firebaseUser?: VerifiedFirebaseUser }).firebaseUser = user;
-    next();
+    const header = JSON.parse(base64UrlDecode(parts[0]).toString('utf8')) as {
+      alg?: string;
+      kid?: string;
+    };
+    const payload = JSON.parse(base64UrlDecode(parts[1]).toString('utf8')) as {
+      aud?: string;
+      iss?: string;
+      sub?: string;
+      exp?: number;
+      iat?: number;
+      email?: string;
+      email_verified?: boolean;
+    };
+
+    if (header.alg !== 'RS256' || !header.kid) return null;
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload.sub || payload.sub.length > 128) return null;
+    if (payload.aud !== FIREBASE_PROJECT_ID) return null;
+    if (payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`) return null;
+    if (typeof payload.exp !== 'number' || payload.exp <= nowSec) return null;
+    if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) return null;
+
+    let certs = await getGoogleFirebaseCerts();
+    let pem = certs[header.kid];
+    if (!pem) {
+      cachedCertsExpiry = 0;
+      certs = await getGoogleFirebaseCerts();
+      pem = certs[header.kid];
+    }
+    if (!pem) return null;
+
+    const verifier = crypto.createVerify('RSA-SHA256');
+    verifier.update(`${parts[0]}.${parts[1]}`);
+    verifier.end();
+    const sig = base64UrlDecode(parts[2]);
+    if (!verifier.verify(pem, sig)) return null;
+
+    return {
+      uid: payload.sub,
+      email: payload.email,
+      emailVerified: Boolean(payload.email_verified),
+      idToken: token,
+    };
   } catch {
-    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    return null;
   }
 }
 
-function signFileToken(fileId: string): string {
-  const exp = Math.floor(Date.now() / 1000) + SIGNED_URL_TTL_SEC;
+function extractBearerToken(req: express.Request): string | null {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) return null;
+  return authHeader.slice(7).trim() || null;
+}
+
+async function authenticateRequest(req: express.Request): Promise<AuthedFirebaseUser | null> {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  return verifyFirebaseIdToken(token);
+}
+
+// =============================================================================
+// FIRESTORE-BACKED PROFILE & TENANT AUTHORIZATION (USING CALLER BEARER TOKEN)
+// =============================================================================
+
+function readFirestoreStringField(fields: Record<string, unknown> | undefined, key: string): string {
+  const raw = fields?.[key] as { stringValue?: string } | undefined;
+  return typeof raw?.stringValue === 'string' ? raw.stringValue : '';
+}
+
+async function fetchCallerProfile(user: AuthedFirebaseUser): Promise<CallerProfile> {
+  const cached = callerProfileCache.get(user.uid);
+  if (cached && Date.now() - cached.fetchedAt < PROFILE_CACHE_TTL_MS) {
+    return cached;
+  }
+
+  if (user.emailVerified && (user.email || '').toLowerCase() === BOOTSTRAP_ADMIN_EMAIL) {
+    const adminProfile: CallerProfile = {
+      uid: user.uid,
+      email: user.email,
+      approved: true,
+      isStaff: true,
+      isSupplier: false,
+      supplierId: null,
+      teamRole: 'admin',
+      fetchedAt: Date.now(),
+    };
+    callerProfileCache.set(user.uid, adminProfile);
+    return adminProfile;
+  }
+
+  const deniedProfile: CallerProfile = {
+    uid: user.uid,
+    email: user.email,
+    approved: false,
+    isStaff: false,
+    isSupplier: false,
+    supplierId: null,
+    teamRole: '',
+    fetchedAt: Date.now(),
+  };
+
+  if (!user.emailVerified || !FIREBASE_PROJECT_ID) {
+    return deniedProfile;
+  }
+
+  try {
+    const dbName = encodeURIComponent(FIRESTORE_DATABASE_ID);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID,
+    )}/databases/${dbName}/documents/profiles/${encodeURIComponent(user.uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${user.idToken}` },
+    });
+    if (!resp.ok) {
+      return deniedProfile;
+    }
+    const docJson = (await resp.json()) as { fields?: Record<string, unknown> };
+    const role = readFirestoreStringField(docJson.fields, 'role');
+    const approvalStatus = readFirestoreStringField(docJson.fields, 'approval_status');
+    const supplierIdRaw = readFirestoreStringField(docJson.fields, 'supplier_id');
+    const teamRole = readFirestoreStringField(docJson.fields, 'team_role');
+    const approved = approvalStatus === 'approved';
+    const isStaff = approved && (role === 'importer' || role === 'employee');
+    const isSupplier = approved && role === 'supplier' && Boolean(supplierIdRaw);
+
+    const profile: CallerProfile = {
+      uid: user.uid,
+      email: user.email,
+      approved: isStaff || isSupplier,
+      isStaff,
+      isSupplier,
+      supplierId: isSupplier ? supplierIdRaw : null,
+      teamRole,
+      fetchedAt: Date.now(),
+    };
+    callerProfileCache.set(user.uid, profile);
+    return profile;
+  } catch {
+    return deniedProfile;
+  }
+}
+
+/**
+ * Verifies via Firestore REST (using the caller's own Bearer token, so Firestore security
+ * rules enforce supplier_id isolation) whether the caller can read a record that references
+ * the given fileId. Used for legacy attachments that predate supplierId metadata stamping.
+ */
+async function verifySupplierRecordReferencesFile(
+  user: AuthedFirebaseUser,
+  supplierId: string,
+  recordId: string,
+  fileId: string,
+): Promise<boolean> {
+  if (!SAFE_ID_RE.test(recordId) || !FIREBASE_PROJECT_ID) return false;
+  try {
+    const dbName = encodeURIComponent(FIRESTORE_DATABASE_ID);
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID,
+    )}/databases/${dbName}/documents/records/${encodeURIComponent(recordId)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${user.idToken}` },
+    });
+    if (!resp.ok) return false;
+    const rawText = await resp.text();
+    const parsed = JSON.parse(rawText) as { fields?: Record<string, unknown> };
+    const docSupplierId = readFirestoreStringField(parsed.fields, 'supplier_id');
+    if (docSupplierId !== supplierId) return false;
+    return rawText.includes(`/api/uploads/${fileId}`);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Enforces private attachment authorization:
+ *  - Approved Importer staff: authorized for all workspace files.
+ *  - Approved Supplier: authorized ONLY if meta.supplierId === caller.supplierId,
+ *    OR (for legacy files without meta.supplierId) if caller owns the upload OR
+ *    Firestore confirms an authorized record for caller.supplierId references this fileId.
+ *  - All other suppliers / unapproved users: DENIED.
+ */
+async function canCallerAccessFile(
+  user: AuthedFirebaseUser,
+  caller: CallerProfile,
+  meta: StoredFileMeta,
+  contextRecordId?: string | null,
+): Promise<boolean> {
+  if (!caller.approved) return false;
+  if (caller.isStaff) return true;
+  if (!caller.isSupplier || !caller.supplierId) return false;
+
+  if (meta.supplierId) {
+    return meta.supplierId === caller.supplierId;
+  }
+
+  // Legacy file without supplierId stamped: allow uploader themselves or verified linked record
+  if (meta.ownerUid && meta.ownerUid === caller.uid) {
+    return true;
+  }
+
+  const candidateRecordId =
+    (contextRecordId && SAFE_ID_RE.test(contextRecordId) ? contextRecordId : null) ||
+    (meta.recordId && SAFE_ID_RE.test(meta.recordId) ? meta.recordId : null);
+
+  if (candidateRecordId) {
+    const matched = await verifySupplierRecordReferencesFile(
+      user,
+      caller.supplierId,
+      candidateRecordId,
+      meta.fileId,
+    );
+    if (matched) {
+      // Backfill supplierId in metadata for fast future authorization checks
+      try {
+        const metaPath = resolveSafeUploadPath(`${meta.fileId}.json`);
+        if (metaPath && fs.existsSync(metaPath)) {
+          const updated: StoredFileMeta = {
+            ...meta,
+            supplierId: caller.supplierId,
+            recordId: meta.recordId || candidateRecordId,
+          };
+          fs.writeFileSync(metaPath, JSON.stringify(updated));
+        }
+      } catch {
+        // Non-fatal metadata backfill error
+      }
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// =============================================================================
+// SIGNED MEDIA URL TOKENS (HMAC-SHA256, USER-BOUND, SHORT-LIVED)
+// =============================================================================
+
+function signFileToken(fileId: string, uid: string, expMs: number): string {
   const mac = crypto
     .createHmac('sha256', FILE_SIGNING_SECRET)
-    .update(`${fileId}:${exp}`)
+    .update(`${fileId}:${uid}:${expMs}`)
     .digest('base64url');
-  return `${exp}.${mac}`;
+  return `${expMs}.${uid}.${mac}`;
 }
 
 function verifyFileToken(fileId: string, token: string): boolean {
+  if (!token || typeof token !== 'string') return false;
   const parts = token.split('.');
-  if (parts.length !== 2) return false;
-  const [expStr, sig] = parts;
-  const exp = Number(expStr);
-  if (!Number.isFinite(exp) || exp <= Math.floor(Date.now() / 1000)) return false;
-
-  const expectedMac = crypto
+  if (parts.length !== 3) return false;
+  const [expStr, uid, mac] = parts;
+  if (!expStr || !uid || !mac) return false;
+  const expMs = Number(expStr);
+  if (!Number.isFinite(expMs) || expMs <= Date.now()) return false;
+  const expected = crypto
     .createHmac('sha256', FILE_SIGNING_SECRET)
-    .update(`${fileId}:${exp}`)
+    .update(`${fileId}:${uid}:${expMs}`)
     .digest('base64url');
-
-  const sigBuf = Buffer.from(sig, 'utf8');
-  const expectedBuf = Buffer.from(expectedMac, 'utf8');
-  if (sigBuf.length !== expectedBuf.length) return false;
-  return crypto.timingSafeEqual(sigBuf, expectedBuf);
+  const a = Buffer.from(mac);
+  const b = Buffer.from(expected);
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
-function sanitizeFilename(raw: string): string {
-  const base = path.basename(String(raw || 'file')).replace(/[\r\n\0/\\:*?"<>|]/g, '_').trim();
-  return (base || 'file').slice(0, 180);
+// =============================================================================
+// UPLOAD PATH & FILENAME VALIDATION HELPERS
+// =============================================================================
+
+const FILE_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function resolveSafeUploadPath(filename: string): string | null {
+  const candidate = path.resolve(UPLOAD_DIR, filename);
+  if (!candidate.startsWith(UPLOAD_DIR + path.sep)) return null;
+  return candidate;
 }
 
-function detectKind(filename: string, mimeType: string): FileKind {
-  const ext = path.extname(filename).toLowerCase();
-  const mime = mimeType.toLowerCase();
-  if (mime.startsWith('video/') || VIDEO_EXTENSIONS.has(ext)) return 'video';
-  if (mime.startsWith('image/') || IMAGE_EXTENSIONS.has(ext)) return 'image';
-  return 'file';
+function sanitizeDownloadFilename(name: string): string {
+  const base = path.basename(String(name || 'attachment')).replace(/[\r\n"\\<>|:*?]/g, '_').trim();
+  return (base || 'attachment').slice(0, 180);
 }
 
-function resolveSafeUploadPath(baseDir: string, leafName: string): string {
-  const resolved = path.resolve(baseDir, leafName);
-  if (!resolved.startsWith(baseDir + path.sep)) {
-    throw new Error('Invalid file path.');
+function formatContentDisposition(disposition: 'inline' | 'attachment', filename: string): string {
+  const clean = sanitizeDownloadFilename(filename);
+  const asciiFallback = clean.replace(/[^\x20-\x7E]/g, '_') || 'attachment';
+  const encoded = encodeURIComponent(clean).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `${disposition}; filename="${asciiFallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function validateUploadMetadata(
+  filename: string,
+  mimeType: string,
+  totalSize: number,
+  allowAllTypes: boolean,
+): string | null {
+  const cleanName = sanitizeDownloadFilename(filename);
+  const ext = path.extname(cleanName).toLowerCase();
+  const normalizedMime = String(mimeType || 'application/octet-stream').toLowerCase().trim();
+
+  if (!allowAllTypes) {
+    if (BLOCKED_EXTENSIONS_GENERAL.has(ext) || BLOCKED_MIMES_GENERAL.has(normalizedMime)) {
+      return `Unsupported or unsafe file type (${ext || normalizedMime}). Upload images, PDF, Excel, Word, CSV, or video files.`;
+    }
   }
-  return resolved;
+
+  const isVideo = normalizedMime.startsWith('video/');
+  const limit = isVideo ? MAX_VIDEO_BYTES : MAX_NON_VIDEO_BYTES;
+  if (!Number.isFinite(totalSize) || totalSize < 0) {
+    return 'Invalid file size.';
+  }
+  if (totalSize > limit) {
+    return isVideo
+      ? 'Video file exceeds the 500 MB limit.'
+      : 'File exceeds the 50 MB limit for non-video attachments.';
+  }
+  return null;
 }
 
-function cleanupExpiredSessions(): void {
-  const cutoff = Date.now() - SESSION_TTL_MS;
-  for (const [id, session] of activeSessions.entries()) {
-    if (session.createdAt < cutoff) {
-      activeSessions.delete(id);
-      void fsp.unlink(session.tempPath).catch(() => undefined);
+function cleanupExpiredUploadSessions() {
+  const now = Date.now();
+  for (const [id, session] of activeUploadSessions.entries()) {
+    if (now - session.createdAt > UPLOAD_SESSION_TTL_MS) {
+      activeUploadSessions.delete(id);
+      try {
+        if (fs.existsSync(session.tmpPath)) fs.unlinkSync(session.tmpPath);
+      } catch {
+        // Ignore cleanup errors
+      }
     }
   }
 }
 
-async function startServer(): Promise<void> {
-  await fsp.mkdir(UPLOAD_DIR, { recursive: true });
-  await fsp.mkdir(TMP_UPLOAD_DIR, { recursive: true });
+setInterval(cleanupExpiredUploadSessions, 15 * 60 * 1000).unref();
 
-  setInterval(cleanupExpiredSessions, 15 * 60 * 1000).unref();
+// =============================================================================
+// EXPRESS APP & ROUTES
+// =============================================================================
 
+async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
 
-  // Health check
-  app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({
-      ok: true,
-      maxDocumentImageBytes: MAX_DOC_IMAGE_BYTES,
-      maxVideoBytes: MAX_VIDEO_BYTES,
-    });
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    next();
   });
 
-  // 1. Initialize chunked upload session
-  app.post(
-    '/api/uploads/init',
-    express.json({ limit: '64kb' }),
-    requireFirebaseAuth,
-    async (req: Request, res: Response) => {
-      const user = (req as Request & { firebaseUser: VerifiedFirebaseUser }).firebaseUser;
-      const body = (req.body || {}) as {
-        filename?: unknown;
-        mimeType?: unknown;
-        sizeBytes?: unknown;
-      };
+  app.get('/api/health', (_req, res) => {
+    res.json({ status: 'ok', service: 'supplyflow-backend' });
+  });
 
-      const filename = sanitizeFilename(typeof body.filename === 'string' ? body.filename : 'file');
-      const rawMime = typeof body.mimeType === 'string' ? body.mimeType.trim().toLowerCase() : '';
-      const mimeType = (rawMime || 'application/octet-stream').slice(0, 120);
-      const expectedSize = Number(body.sizeBytes);
-
-      if (!Number.isFinite(expectedSize) || expectedSize <= 0) {
-        res.status(400).json({ error: 'Invalid file size.' });
-        return;
-      }
-
-      const ext = path.extname(filename).toLowerCase();
-      if (BLOCKED_EXTENSIONS.has(ext) || BLOCKED_MIMES.has(mimeType)) {
-        res.status(400).json({ error: 'This file format is not allowed for security reasons.' });
-        return;
-      }
-
-      const kind = detectKind(filename, mimeType);
-      const maxAllowedBytes = kind === 'video' ? MAX_VIDEO_BYTES : MAX_DOC_IMAGE_BYTES;
-
-      if (expectedSize > maxAllowedBytes) {
-        const limitLabel = kind === 'video' ? '500 MB' : '50 MB';
-        res.status(413).json({
-          error: `${filename} exceeds the ${limitLabel} limit for ${kind === 'video' ? 'videos' : 'documents and images'}.`,
-        });
-        return;
-      }
-
-      const fileId = crypto.randomUUID();
-      const tempPath = resolveSafeUploadPath(TMP_UPLOAD_DIR, `${fileId}.part`);
-      await fsp.writeFile(tempPath, Buffer.alloc(0));
-
-      activeSessions.set(fileId, {
-        fileId,
-        ownerUid: user.uid,
-        filename,
-        mimeType,
-        kind,
-        expectedSize,
-        maxAllowedBytes,
-        receivedBytes: 0,
-        nextChunkIndex: 0,
-        tempPath,
-        createdAt: Date.now(),
-      });
-
-      res.json({ fileId, maxAllowedBytes, kind });
-    },
-  );
-
-  // 2. Append binary chunk directly to disk (streaming, zero large RAM buffers)
-  app.put(
-    '/api/uploads/:fileId/chunk',
-    requireFirebaseAuth,
-    (req: Request, res: Response) => {
-      const user = (req as Request & { firebaseUser: VerifiedFirebaseUser }).firebaseUser;
-      const fileId = String(req.params.fileId || '');
-      if (!UUID_RE.test(fileId)) {
-        res.status(400).json({ error: 'Invalid upload ID.' });
-        return;
-      }
-
-      const session = activeSessions.get(fileId);
-      if (!session) {
-        res.status(404).json({ error: 'Upload session not found or expired.' });
-        return;
-      }
-      if (session.ownerUid !== user.uid) {
-        res.status(403).json({ error: 'Not authorized for this upload session.' });
-        return;
-      }
-
-      const index = Number(req.query.index);
-      if (!Number.isInteger(index) || index !== session.nextChunkIndex) {
-        res.status(409).json({
-          error: `Out-of-order chunk (expected ${session.nextChunkIndex}, got ${String(req.query.index)}).`,
-        });
-        return;
-      }
-
-      let chunkBytes = 0;
-      let aborted = false;
-      const ws = fs.createWriteStream(session.tempPath, { flags: 'a' });
-
-      const fail = (status: number, message: string) => {
-        if (aborted) return;
-        aborted = true;
-        ws.destroy();
-        activeSessions.delete(fileId);
-        void fsp.unlink(session.tempPath).catch(() => undefined);
-        if (!res.headersSent) {
-          res.status(status).json({ error: message });
-        }
-      };
-
-      req.on('data', (chunk: Buffer) => {
-        if (aborted) return;
-        chunkBytes += chunk.length;
-        if (chunkBytes > MAX_CHUNK_BYTES) {
-          fail(413, 'Upload chunk exceeds maximum chunk size.');
-          req.destroy();
-          return;
-        }
-        if (session.receivedBytes + chunkBytes > session.maxAllowedBytes) {
-          const limitLabel = session.kind === 'video' ? '500 MB' : '50 MB';
-          fail(413, `File exceeds the ${limitLabel} size limit.`);
-          req.destroy();
-          return;
-        }
-        if (!ws.write(chunk)) {
-          req.pause();
-          ws.once('drain', () => {
-            if (!aborted) req.resume();
-          });
-        }
-      });
-
-      req.on('end', () => {
-        if (aborted) return;
-        ws.end();
-      });
-
-      req.on('error', () => {
-        fail(400, 'Upload stream interrupted.');
-      });
-
-      ws.on('finish', () => {
-        if (aborted) return;
-        session.receivedBytes += chunkBytes;
-        session.nextChunkIndex += 1;
-        res.json({
-          ok: true,
-          receivedBytes: session.receivedBytes,
-          nextChunkIndex: session.nextChunkIndex,
-        });
-      });
-
-      ws.on('error', () => {
-        fail(500, 'Failed writing upload chunk to storage.');
-      });
-    },
-  );
-
-  // 3. Finalize upload session
-  app.post(
-    '/api/uploads/:fileId/complete',
-    requireFirebaseAuth,
-    async (req: Request, res: Response) => {
-      const user = (req as Request & { firebaseUser: VerifiedFirebaseUser }).firebaseUser;
-      const fileId = String(req.params.fileId || '');
-      if (!UUID_RE.test(fileId)) {
-        res.status(400).json({ error: 'Invalid upload ID.' });
-        return;
-      }
-
-      const session = activeSessions.get(fileId);
-      if (!session) {
-        res.status(404).json({ error: 'Upload session not found or already completed.' });
-        return;
-      }
-      if (session.ownerUid !== user.uid) {
-        res.status(403).json({ error: 'Not authorized for this upload session.' });
-        return;
-      }
-
-      try {
-        const stat = await fsp.stat(session.tempPath);
-        if (stat.size <= 0) {
-          activeSessions.delete(fileId);
-          await fsp.unlink(session.tempPath).catch(() => undefined);
-          res.status(400).json({ error: 'Uploaded file is empty.' });
-          return;
-        }
-        if (stat.size > session.maxAllowedBytes) {
-          activeSessions.delete(fileId);
-          await fsp.unlink(session.tempPath).catch(() => undefined);
-          res.status(413).json({ error: 'Uploaded file exceeds maximum allowed size.' });
-          return;
-        }
-
-        const finalBinPath = resolveSafeUploadPath(UPLOAD_DIR, `${fileId}.bin`);
-        const finalMetaPath = resolveSafeUploadPath(UPLOAD_DIR, `${fileId}.json`);
-        await fsp.rename(session.tempPath, finalBinPath);
-
-        const meta: StoredFileMeta = {
-          fileId,
-          ownerUid: session.ownerUid,
-          filename: session.filename,
-          mimeType: session.mimeType,
-          kind: session.kind,
-          sizeBytes: stat.size,
-          uploadedAt: new Date().toISOString(),
-        };
-        await fsp.writeFile(finalMetaPath, JSON.stringify(meta), 'utf8');
-        activeSessions.delete(fileId);
-
-        const token = signFileToken(fileId);
-        res.json({
-          fileId,
-          url: `/api/uploads/${fileId}`,
-          signedUrl: `/api/uploads/${fileId}?token=${encodeURIComponent(token)}`,
-          token,
-          filename: meta.filename,
-          mime_type: meta.mimeType,
-          size_bytes: meta.sizeBytes,
-          kind: meta.kind,
-        });
-      } catch {
-        activeSessions.delete(fileId);
-        await fsp.unlink(session.tempPath).catch(() => undefined);
-        res.status(500).json({ error: 'Could not finalize uploaded file.' });
-      }
-    },
-  );
-
-  // 4. Issue short-lived signed access tokens for authenticated users
-  app.post(
-    '/api/uploads/sign',
-    express.json({ limit: '32kb' }),
-    requireFirebaseAuth,
-    (req: Request, res: Response) => {
-      const body = (req.body || {}) as { fileIds?: unknown };
-      const rawIds = Array.isArray(body.fileIds) ? body.fileIds : [];
-      const tokens: Record<string, string> = {};
-      for (const raw of rawIds.slice(0, 100)) {
-        const id = String(raw || '').trim();
-        if (UUID_RE.test(id)) {
-          tokens[id] = signFileToken(id);
-        }
-      }
-      res.json({ tokens, ttlSeconds: SIGNED_URL_TTL_SEC });
-    },
-  );
-
-  // 5. Serve / Range-stream uploaded file (supports 50 MB docs/images & 500 MB videos)
-  app.get('/api/uploads/:fileId', async (req: Request, res: Response) => {
-    const fileId = String(req.params.fileId || '');
-    if (!UUID_RE.test(fileId)) {
-      res.status(400).json({ error: 'Invalid file ID.' });
+  // 1. Initiate chunked upload (requires verified + approved Firebase profile)
+  app.post('/api/uploads/init', express.json({ limit: '16kb' }), async (req, res) => {
+    const user = await authenticateRequest(req);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: 'Authentication with a verified account is required.' });
+      return;
+    }
+    const caller = await fetchCallerProfile(user);
+    if (!caller.approved) {
+      res.status(403).json({ error: 'An approved SupplyFlow account is required to upload files.' });
       return;
     }
 
-    // Authorize via signed query token OR Firebase Bearer token
-    let authorized = false;
-    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
-    if (queryToken && verifyFileToken(fileId, queryToken)) {
-      authorized = true;
-    } else {
-      const bearer = extractBearerToken(req);
-      if (bearer) {
-        try {
-          await verifyFirebaseIdToken(bearer);
-          authorized = true;
-        } catch {
-          authorized = false;
-        }
-      }
+    const { filename, mimeType, totalSize, supplierId, recordId, scope, allowAllTypes } = req.body || {};
+    const allowAll = Boolean(allowAllTypes);
+    const validationErr = validateUploadMetadata(
+      String(filename || ''),
+      String(mimeType || 'application/octet-stream'),
+      Number(totalSize),
+      allowAll,
+    );
+    if (validationErr) {
+      res.status(400).json({ error: validationErr });
+      return;
     }
 
-    if (!authorized) {
-      res.status(401).json({ error: 'Unauthorized file access.' });
+    // Suppliers are ALWAYS locked to their own supplier_id; staff may specify target supplierId
+    const boundSupplierId = caller.isSupplier
+      ? caller.supplierId
+      : typeof supplierId === 'string' && SAFE_ID_RE.test(supplierId.trim())
+      ? supplierId.trim()
+      : null;
+    const boundRecordId =
+      typeof recordId === 'string' && SAFE_ID_RE.test(recordId.trim()) ? recordId.trim() : null;
+    const boundScope = typeof scope === 'string' ? scope.slice(0, 40) : 'general';
+
+    const uploadId = crypto.randomUUID();
+    const fileId = crypto.randomUUID();
+    const tmpPath = path.resolve(UPLOAD_TMP_DIR, `${uploadId}.part`);
+    if (!tmpPath.startsWith(UPLOAD_TMP_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path.' });
+      return;
+    }
+
+    fs.writeFileSync(tmpPath, Buffer.alloc(0));
+    activeUploadSessions.set(uploadId, {
+      uploadId,
+      fileId,
+      ownerUid: user.uid,
+      supplierId: boundSupplierId,
+      recordId: boundRecordId,
+      scope: boundScope,
+      filename: sanitizeDownloadFilename(String(filename || 'attachment')),
+      mimeType: String(mimeType || 'application/octet-stream').slice(0, 120),
+      totalSize: Number(totalSize),
+      receivedBytes: 0,
+      tmpPath,
+      createdAt: Date.now(),
+    });
+
+    res.json({ uploadId, fileId, chunkSize: MAX_CHUNK_BYTES });
+  });
+
+  // 2. Append binary chunk to upload session
+  app.post(
+    '/api/uploads/chunk/:uploadId',
+    express.raw({ type: 'application/octet-stream', limit: '3mb' }),
+    async (req, res) => {
+      const user = await authenticateRequest(req);
+      if (!user || !user.emailVerified) {
+        res.status(401).json({ error: 'Authentication required.' });
+        return;
+      }
+
+      const uploadId = String(req.params.uploadId || '');
+      const session = activeUploadSessions.get(uploadId);
+      if (!session || session.ownerUid !== user.uid) {
+        res.status(404).json({ error: 'Upload session not found or expired.' });
+        return;
+      }
+
+      const chunk = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (chunk.length === 0) {
+        res.status(400).json({ error: 'Empty chunk received.' });
+        return;
+      }
+      if (chunk.length > MAX_CHUNK_BYTES + 1024) {
+        res.status(413).json({ error: 'Chunk exceeds maximum chunk size.' });
+        return;
+      }
+
+      const nextReceived = session.receivedBytes + chunk.length;
+      const limit = session.mimeType.startsWith('video/') ? MAX_VIDEO_BYTES : MAX_NON_VIDEO_BYTES;
+      if (nextReceived > limit || nextReceived > session.totalSize + 1024) {
+        activeUploadSessions.delete(uploadId);
+        try {
+          if (fs.existsSync(session.tmpPath)) fs.unlinkSync(session.tmpPath);
+        } catch {
+          // Ignore cleanup failure
+        }
+        res.status(413).json({ error: 'Upload size exceeded declared file size or server limit.' });
+        return;
+      }
+
+      fs.appendFileSync(session.tmpPath, chunk);
+      session.receivedBytes = nextReceived;
+      res.json({ receivedBytes: session.receivedBytes, totalSize: session.totalSize });
+    },
+  );
+
+  // 3. Finalize chunked upload
+  app.post('/api/uploads/complete/:uploadId', express.json({ limit: '4kb' }), async (req, res) => {
+    const user = await authenticateRequest(req);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const uploadId = String(req.params.uploadId || '');
+    const session = activeUploadSessions.get(uploadId);
+    if (!session || session.ownerUid !== user.uid) {
+      res.status(404).json({ error: 'Upload session not found or expired.' });
+      return;
+    }
+
+    const binPath = resolveSafeUploadPath(`${session.fileId}.bin`);
+    const metaPath = resolveSafeUploadPath(`${session.fileId}.json`);
+    if (!binPath || !metaPath) {
+      res.status(400).json({ error: 'Invalid destination path.' });
       return;
     }
 
     try {
-      const binPath = resolveSafeUploadPath(UPLOAD_DIR, `${fileId}.bin`);
-      const metaPath = resolveSafeUploadPath(UPLOAD_DIR, `${fileId}.json`);
-      const [stat, metaRaw] = await Promise.all([
-        fsp.stat(binPath),
-        fsp.readFile(metaPath, 'utf8'),
-      ]);
-      const meta = JSON.parse(metaRaw) as StoredFileMeta;
-      const totalSize = stat.size;
-      const forceDownload = req.query.download === '1' || req.query.download === 'true';
+      fs.renameSync(session.tmpPath, binPath);
+      const stat = fs.statSync(binPath);
+      const meta: StoredFileMeta = {
+        fileId: session.fileId,
+        ownerUid: session.ownerUid,
+        supplierId: session.supplierId,
+        recordId: session.recordId,
+        scope: session.scope,
+        filename: session.filename,
+        mimeType: session.mimeType,
+        sizeBytes: stat.size,
+        createdAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(metaPath, JSON.stringify(meta));
+      activeUploadSessions.delete(uploadId);
 
-      const canInline =
-        !forceDownload &&
-        (SAFE_INLINE_MIMES.has(meta.mimeType) || meta.mimeType.startsWith('video/'));
-      const dispositionType = canInline ? 'inline' : 'attachment';
-      const safeHeaderFilename = meta.filename.replace(/["\\\r\n]/g, '_');
-
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader('Accept-Ranges', 'bytes');
-      res.setHeader('Cache-Control', 'private, max-age=3600');
-      res.setHeader('Content-Type', meta.mimeType || 'application/octet-stream');
-      res.setHeader(
-        'Content-Disposition',
-        `${dispositionType}; filename="${safeHeaderFilename}"; filename*=UTF-8''${encodeURIComponent(meta.filename)}`,
-      );
-
-      const rangeHeader = req.headers.range;
-      if (rangeHeader) {
-        const match = rangeHeader.match(/^bytes=(\d*)-(\d*)$/);
-        if (!match) {
-          res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
-          return;
-        }
-        const start = match[1] ? Number(match[1]) : 0;
-        const requestedEnd = match[2] ? Number(match[2]) : Math.min(totalSize - 1, start + MAX_RANGE_CHUNK_BYTES - 1);
-        const end = Math.min(requestedEnd, totalSize - 1);
-
-        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start > end || start >= totalSize) {
-          res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
-          return;
-        }
-
-        const chunkLength = end - start + 1;
-        res.status(206);
-        res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
-        res.setHeader('Content-Length', String(chunkLength));
-        fs.createReadStream(binPath, { start, end }).pipe(res);
-        return;
-      }
-
-      res.setHeader('Content-Length', String(totalSize));
-      fs.createReadStream(binPath).pipe(res);
+      res.json({
+        fileId: meta.fileId,
+        url: `/api/uploads/${meta.fileId}`,
+        filename: meta.filename,
+        mimeType: meta.mimeType,
+        sizeBytes: meta.sizeBytes,
+      });
     } catch {
-      res.status(404).json({ error: 'File not found.' });
+      res.status(500).json({ error: 'Failed to finalize uploaded file.' });
     }
   });
 
-  if (IS_PROD) {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.resolve(distDir, 'index.html'));
-    });
-  } else {
+  // 4. Issue short-lived signed URLs ONLY for files the caller is authorized to access
+  app.post('/api/uploads/sign', express.json({ limit: '16kb' }), async (req, res) => {
+    const user = await authenticateRequest(req);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const caller = await fetchCallerProfile(user);
+    if (!caller.approved) {
+      res.status(403).json({ error: 'Approved account required.' });
+      return;
+    }
+
+    const rawIds: unknown[] = Array.isArray(req.body?.fileIds) ? req.body.fileIds.slice(0, 50) : [];
+    const contextRecordId =
+      typeof req.body?.recordId === 'string' && SAFE_ID_RE.test(req.body.recordId.trim())
+        ? req.body.recordId.trim()
+        : null;
+    const forceDownload = Boolean(req.body?.download);
+    const expMs = Date.now() + SIGNED_URL_TTL_MS;
+    const urls: Record<string, string> = {};
+    const denied: string[] = [];
+    const missing: string[] = [];
+
+    for (const raw of rawIds) {
+      const fileId = String(raw || '').trim();
+      if (!FILE_ID_RE.test(fileId)) continue;
+      const binPath = resolveSafeUploadPath(`${fileId}.bin`);
+      const metaPath = resolveSafeUploadPath(`${fileId}.json`);
+      if (!binPath || !metaPath || !fs.existsSync(binPath) || !fs.existsSync(metaPath)) {
+        missing.push(fileId);
+        continue;
+      }
+
+      let meta: StoredFileMeta;
+      try {
+        meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as StoredFileMeta;
+      } catch {
+        missing.push(fileId);
+        continue;
+      }
+
+      const allowed = await canCallerAccessFile(user, caller, meta, contextRecordId);
+      if (!allowed) {
+        denied.push(fileId);
+        continue;
+      }
+
+      const tok = signFileToken(fileId, user.uid, expMs);
+      urls[fileId] = `/api/uploads/${fileId}?token=${encodeURIComponent(tok)}${forceDownload ? '&download=1' : ''}`;
+    }
+
+    res.json({ urls, denied, missing, expiresAt: expMs });
+  });
+
+  // 5. Serve stored file with strict authorization + safe download headers + Range support
+  app.get('/api/uploads/:fileId', async (req, res) => {
+    const fileId = String(req.params.fileId || '').trim();
+    if (!FILE_ID_RE.test(fileId)) {
+      res.status(400).json({ error: 'Invalid file identifier.' });
+      return;
+    }
+
+    const binPath = resolveSafeUploadPath(`${fileId}.bin`);
+    const metaPath = resolveSafeUploadPath(`${fileId}.json`);
+
+    // Verify access via EITHER:
+    //  (a) Valid short-lived user-bound HMAC token (issued only after authorization check in /api/uploads/sign)
+    //  (b) Direct Bearer ID token + live profile & supplier isolation check
+    const queryToken = typeof req.query.token === 'string' ? req.query.token : '';
+    const hasValidSignedToken = verifyFileToken(fileId, queryToken);
+
+    let bearerUser: AuthedFirebaseUser | null = null;
+    if (!hasValidSignedToken) {
+      bearerUser = await authenticateRequest(req);
+      if (!bearerUser || !bearerUser.emailVerified) {
+        res.status(401).json({ error: 'Unauthorized media request.' });
+        return;
+      }
+    }
+
+    if (!binPath || !metaPath || !fs.existsSync(binPath) || !fs.existsSync(metaPath)) {
+      res.status(404).json({ error: 'Attachment file not found.' });
+      return;
+    }
+
+    let meta: StoredFileMeta;
+    try {
+      meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as StoredFileMeta;
+    } catch {
+      res.status(500).json({ error: 'Corrupted attachment metadata.' });
+      return;
+    }
+
+    if (!hasValidSignedToken && bearerUser) {
+      const caller = await fetchCallerProfile(bearerUser);
+      const contextRecordId = typeof req.query.recordId === 'string' ? req.query.recordId.trim() : null;
+      const allowed = await canCallerAccessFile(bearerUser, caller, meta, contextRecordId);
+      if (!allowed) {
+        res.status(403).json({ error: 'You do not have permission to access this private attachment.' });
+        return;
+      }
+    }
+
+    const stat = fs.statSync(binPath);
+    const total = stat.size;
+    const normalizedMime = String(meta.mimeType || 'application/octet-stream').toLowerCase().trim();
+    const forceDownload = req.query.download === '1' || req.query.download === 'true';
+    const isSafeInline = SAFE_INLINE_MIMES.has(normalizedMime) && !forceDownload;
+
+    // Never serve potentially active/scriptable files (HTML, SVG, JS, XML, etc.) inline or with executable MIME types
+    const servedMime = isSafeInline ? normalizedMime : 'application/octet-stream';
+    const disposition = isSafeInline ? 'inline' : 'attachment';
+
+    res.setHeader('Content-Type', servedMime);
+    res.setHeader('Content-Disposition', formatContentDisposition(disposition, meta.filename));
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.setHeader('Accept-Ranges', 'bytes');
+
+    const range = req.headers.range;
+    if (range) {
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range);
+      if (!match) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      const start = match[1] ? parseInt(match[1], 10) : 0;
+      const end = match[2] ? Math.min(parseInt(match[2], 10), total - 1) : total - 1;
+      if (Number.isNaN(start) || Number.isNaN(end) || start > end || start >= total) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(binPath, { start, end }).pipe(res);
+      return;
+    }
+
+    res.setHeader('Content-Length', String(total));
+    fs.createReadStream(binPath).pipe(res);
+  });
+
+  if (!isProduction) {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.resolve(distDir, 'index.html'));
+    });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
@@ -649,4 +886,7 @@ async function startServer(): Promise<void> {
   });
 }
 
-void startServer();
+startServer().catch((err) => {
+  console.error('Failed to start SupplyFlow server:', err);
+  process.exit(1);
+});

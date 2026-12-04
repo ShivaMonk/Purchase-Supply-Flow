@@ -107,16 +107,15 @@ import {
   archiveProductsBatchInFirestore,
   bootstrapAdminProfile,
   confirmPaymentInstallmentInFirestore,
-  consolidateFreightBatchInFirestore,
   createActivityInFirestore,
   createAlertInFirestore,
-  createAllocationInFirestore,
   createCustomDocInFirestore,
   createFreightQuoteInFirestore,
   createMessageInFirestore,
   createPaymentInstallmentInFirestore,
   createPriceHistoryBatch,
   createRecordInFirestore,
+  createShipmentBookingInFirestore,
   createSupplierInFirestore,
   declineAccessRequestInFirestore,
   deleteAllocationInFirestore,
@@ -153,6 +152,7 @@ import {
   getShipmentWorkflowTab,
   isPoOpenForRfqConsolidation,
   isRfqLineQuoted,
+  isShipmentEligibleForAllocation,
   isShipmentInDraftPlanning,
   isShipmentLockedForEdits,
   parsePositiveQty,
@@ -188,6 +188,7 @@ import {
   COUNTRY_LOCATIONS,
   formatDateTimeInTimezone,
   getLiveTimingSummary,
+  resolveBrowserLocation,
   resolveUserLocation,
   timezoneForCountry,
 } from './lib/timezone';
@@ -332,6 +333,7 @@ export default function App() {
   const [activeShipmentId, setActiveShipmentId] = useState<string | null>(null);
   const [activeCustomDocId, setActiveCustomDocId] = useState<string | null>(null);
   const [customDocRecordFilterId, setCustomDocRecordFilterId] = useState<string | null>(null);
+  const [activeClaimIdToOpen, setActiveClaimIdToOpen] = useState<string | null>(null);
   const [showConsolidator, setShowConsolidator] = useState(false);
   const [freightConsolidatorConfig, setFreightConsolidatorConfig] = useState<{
     initialPO: SFRecord | null;
@@ -339,6 +341,7 @@ export default function App() {
     initialQtyByLineId?: Record<string, string>;
     initialShipment?: SFRecord | null;
     initialTargetMode?: 'existing' | 'new';
+    lockMode?: 'existing' | 'new';
     prefillFromQuote?: FreightQuote | null;
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
@@ -543,7 +546,7 @@ export default function App() {
   const isImporterAdmin =
     activeProfile?.role === 'importer' && activeProfile?.team_role === 'admin';
   const has = (cap: PermissionKey) => permissions.includes(cap);
-  const canSupplierShip = !isStaff && (has('shipping') || has('quote') || has('confirm'));
+  const canSupplierShip = !isStaff && has('shipping');
   const canAutoConfirmDraftPO =
     isImporterAdmin || (isStaff ? has('orders') || has('confirm') : has('confirm') || has('production'));
 
@@ -976,12 +979,12 @@ export default function App() {
   }, [activeProfile, isStaff, isImporterAdmin, page]);
 
   const viewerLocation = useMemo(
-    () => resolveUserLocation(activeProfile, suppliers),
-    [activeProfile, suppliers],
+    () => resolveBrowserLocation(clockNow),
+    [clockNow],
   );
   const liveTiming = useMemo(
-    () => getLiveTimingSummary(activeProfile, suppliers, clockNow),
-    [activeProfile, suppliers, clockNow],
+    () => getLiveTimingSummary(activeProfile, suppliers, clockNow, viewerLocation.timezone),
+    [activeProfile, suppliers, clockNow, viewerLocation.timezone],
   );
   const formatViewerTime = (val: string | undefined | null) =>
     formatDateTimeInTimezone(val, viewerLocation.timezone);
@@ -2382,35 +2385,59 @@ export default function App() {
     });
   };
 
-  const handleAddAllocation = (alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'>) => {
-    if (!activeProfile) return;
+  const handleAddAllocation = async (
+    alloc: Omit<ShipmentAllocation, 'id' | 'created_at' | 'created_by'> & { id?: string },
+  ): Promise<void> => {
+    if (!activeProfile) {
+      throw new Error('Step failed (Auth Check): Sign in with an approved account first.');
+    }
+    const allowedToShip = isStaff ? has('shipping') || has('orders') : canSupplierShip;
+    if (!allowedToShip) {
+      throw new Error('Step failed (Permission Check): Your account does not have shipping permission.');
+    }
     const now = new Date().toISOString();
-    const id = `alloc-${Date.now()}`;
+    const id = alloc.id || `alloc-${Date.now()}`;
     const shp = records.find((r) => r.id === alloc.shipment_id);
     const po = records.find((r) => r.id === alloc.po_id);
-    const supId = alloc.supplier_id || shp?.supplier_id || po?.supplier_id || activeProfile.supplier_id || '';
-    if (!supId) return;
+    const supId = !isStaff
+      ? activeProfile.supplier_id || ''
+      : alloc.supplier_id || po?.supplier_id || shp?.supplier_id || '';
+    if (!supId) {
+      throw new Error('Step failed (Ownership Check): Missing supplier ID on allocation.');
+    }
 
-    runAsync(async () => {
-      await createAllocationInFirestore({
-        ...alloc,
-        id,
-        supplier_id: supId,
-        created_by: activeProfile.name,
-        created_at: now,
-      });
-      logActivity(
-        'Shipment',
-        alloc.shipment_id,
-        shp?.reference || alloc.shipment_id,
-        alloc.freight_mode === 'Air Freight' ? 'AIR_FREIGHT_ALLOCATED' : 'CONTAINER_ALLOCATED',
-        `Allocated ${alloc.allocated_qty} units (${alloc.cartons} ctns, ${alloc.cbm} CBM, ${alloc.gross_kg} kg) to ${
-          alloc.freight_mode || 'Container'
-        }.`,
-        supId,
-      );
-      notify('Partial shipment freight allocation saved.');
+    await allocateReadyItemsTransactionInFirestore({
+      newShipment: null,
+      targetShipmentId: alloc.shipment_id,
+      allocations: [
+        {
+          ...alloc,
+          id,
+          supplier_id: supId,
+          created_by: activeProfile.name,
+          created_at: now,
+        },
+      ],
+      existingAllocations: allocations,
+      existingRecordIds: new Set(records.map((r) => r.id)),
+      actorSide: isStaff ? 'importer' : 'supplier',
+      actorSupplierId: isStaff ? null : supId,
+      mergedMultiSupplierIds: isStaff
+        ? Array.from(new Set([shp?.supplier_id || supId, ...(shp?.multi_supplier_ids || []), supId].filter(Boolean)))
+        : [supId],
     });
+
+    logActivity(
+      'Shipment',
+      alloc.shipment_id,
+      shp?.reference || alloc.shipment_id,
+      alloc.freight_mode === 'Air Freight' ? 'AIR_FREIGHT_ALLOCATED' : 'CONTAINER_ALLOCATED',
+      `Allocated ${alloc.allocated_qty} units (${alloc.cartons} ctns, ${alloc.cbm} CBM, ${alloc.gross_kg} kg) to ${
+        shp?.reference || alloc.freight_mode || 'Booked Shipment'
+      }.`,
+      supId,
+    );
+    notify(`Allocated ${alloc.allocated_qty} units to ${shp?.reference || 'booked shipment'}.`);
   };
 
   const handleDeleteAllocation = (allocationId: string) => {
@@ -2432,12 +2459,15 @@ export default function App() {
     const shipmentMap = new Map(records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]));
 
     runAsync(async () => {
-      await deleteAllocationInFirestore(allocationId);
+      await deleteAllocationInFirestore(allocationId, alloc.po_id, alloc.po_line_id);
       if (po && po.po_lines) {
         const nextLines = po.po_lines.map((l) => {
           if (l.id !== alloc.po_line_id) return l;
-          const bd = getPOLineQuantityBreakdown(l, remainingAllocs, shipmentMap);
-          return { ...l, production_status: bd.effectiveStatus };
+          const nextLedger = { ...(l.allocated_by_id || {}) };
+          delete nextLedger[allocationId];
+          const updatedLine = { ...l, allocated_by_id: nextLedger };
+          const bd = getPOLineQuantityBreakdown(updatedLine, remainingAllocs, shipmentMap);
+          return { ...updatedLine, production_status: bd.effectiveStatus };
         });
         const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, remainingAllocs, shipmentMap);
         await updateRecordInFirestore(po.id, {
@@ -2674,13 +2704,19 @@ export default function App() {
     });
   };
 
-  const handleConsolidatePOItemsToFreight = (payload: FreightConsolidationPayload) => {
-    if (!activeProfile) return;
-    const effectiveSupplierId =
-      !isStaff && activeProfile.supplier_id ? activeProfile.supplier_id : payload.supplier_id;
+  const handleConsolidatePOItemsToFreight = async (payload: FreightConsolidationPayload): Promise<void> => {
+    if (!activeProfile) {
+      throw new Error('Step failed (Auth Check): Sign in with an approved account to continue.');
+    }
+    const allowedToShip = isStaff ? has('shipping') || has('orders') : canSupplierShip;
+    if (!allowedToShip) {
+      throw new Error(
+        'Step failed (Permission Check): Your account does not have shipping permission. Ask the importer administrator to enable "Manage shipments" in Team & Roles.',
+      );
+    }
+    const effectiveSupplierId = !isStaff ? activeProfile.supplier_id || '' : payload.supplier_id;
     if (!effectiveSupplierId) {
-      notify('Unable to create booking: supplier company is missing.');
-      return;
+      throw new Error('Step failed (Validation): Supplier company is missing.');
     }
     const now = new Date().toISOString();
     const isAir = payload.freight_mode === 'Air Freight';
@@ -2688,6 +2724,22 @@ export default function App() {
     const poById = new Map(records.filter((r) => r.kind === 'PO').map((p) => [p.id, p]));
     const allPOLinesMap = new Map<string, POLine>();
     poById.forEach((p) => (p.po_lines || []).forEach((l) => allPOLinesMap.set(l.id, l)));
+
+    // Strictly enforce supplier ownership before writing to Firestore
+    if (!isStaff) {
+      for (const item of payload.items) {
+        const po = poById.get(item.po_id);
+        if (!po || po.supplier_id !== effectiveSupplierId) {
+          throw new Error('Step failed (Ownership Check): You can only allocate ready quantities from your own company’s Purchase Orders.');
+        }
+      }
+      if (payload.target_mode === 'existing' && payload.existing_shipment_id) {
+        const existingShp = records.find((r) => r.id === payload.existing_shipment_id);
+        if (!existingShp || existingShp.supplier_id !== effectiveSupplierId) {
+          throw new Error('Step failed (Ownership Check): You can only allocate items into your own company’s booked shipments.');
+        }
+      }
+    }
 
     const cargoSummary = calculateFreightConsolidationSummary(
       payload.items
@@ -2702,12 +2754,20 @@ export default function App() {
     let targetContainerId: string | null = payload.existing_container_id || null;
     let targetRef = '';
     let newShipmentRecord: SFRecord | null = null;
-    const multiSupIds = Array.from(
-      new Set([effectiveSupplierId, ...(payload.multi_supplier_ids || []), ...payload.items.map((i) => i.supplier_id)].filter(Boolean)),
-    );
+    const multiSupIds = !isStaff
+      ? [effectiveSupplierId]
+      : Array.from(
+          new Set(
+            [effectiveSupplierId, ...(payload.multi_supplier_ids || []), ...payload.items.map((i) => i.supplier_id)].filter(
+              Boolean,
+            ),
+          ),
+        );
+
+    const existingRecordIds = new Set(records.map((r) => r.id));
 
     if (payload.target_mode === 'new' && payload.new_shipment) {
-      targetShipmentId = `rec-shp-${Date.now()}`;
+      targetShipmentId = payload.booking_id || `rec-shp-${Date.now()}`;
       targetRef =
         (payload.new_shipment.reference || '').trim() ||
         `SHP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
@@ -2718,7 +2778,7 @@ export default function App() {
       const spec = CONTAINER_CAPACITY_SPECS[containerType] || CONTAINER_CAPACITY_SPECS['40ft HQ'];
       const maxCbm = payload.new_shipment.max_cbm || spec.defaultMaxCbm;
       const maxKg = payload.new_shipment.max_kg || spec.defaultMaxKg;
-      const newContainerId = !isAir ? `cnt-${Date.now()}` : null;
+      const newContainerId = !isAir ? `cnt-${targetShipmentId.replace(/^rec-shp-/, '')}` : null;
       targetContainerId = newContainerId;
 
       const newContainers: ContainerRecord[] = !isAir
@@ -2737,10 +2797,7 @@ export default function App() {
         : [];
 
       const firstPoId = payload.items[0]?.po_id || null;
-      const detailsText =
-        payload.items.length > 0
-          ? `Planned ${containerType} with ${payload.items.length} PO line(s): ${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} cartons, ${cargoSummary.grossKgText} kg GW, ${cargoSummary.cbmText} CBM.`
-          : `New ${containerType} booking created by ${activeProfile.name}. Ready for PO item consolidation.`;
+      const detailsText = `Booked ${containerType} created by ${activeProfile.name}. Ready for PO item allocation.`;
       newShipmentRecord = {
         id: targetShipmentId,
         kind: 'Shipment',
@@ -2748,9 +2805,9 @@ export default function App() {
         title: cleanTitle,
         supplier_id: effectiveSupplierId,
         multi_supplier_ids: multiSupIds,
-        status: 'Draft',
+        status: 'Booked',
         currency: payload.new_shipment.currency || 'USD',
-        progress: 20,
+        progress: 25,
         amount: payload.new_shipment.freight_cost || '0.00',
         eta: payload.new_shipment.eta || undefined,
         etd: payload.new_shipment.etd || undefined,
@@ -2806,17 +2863,17 @@ export default function App() {
         })),
       );
       if (util.isOverloaded) {
-        notify(
-          `Container capacity exceeded (${util.cbmUtilizationPct}% volume / ${util.weightUtilizationPct}% weight). Reduce quantities or choose a larger container.`,
+        throw new Error(
+          `Step failed (Capacity Check): Shipment capacity exceeded (${util.cbmUtilizationPct}% volume / ${util.weightUtilizationPct}% weight). Reduce quantities or choose another booked shipment.`,
         );
-        return;
       }
     }
 
+    const baseKey = payload.submission_key || `sub-${Date.now()}`;
     const createdAllocs: Array<ShipmentAllocation & { supplier_id: string }> = payload.items.map((item, idx) => ({
-      id: `alloc-${Date.now()}-${idx}`,
+      id: `alloc-${baseKey}-${idx}`,
       shipment_id: targetShipmentId,
-      supplier_id: item.supplier_id || effectiveSupplierId,
+      supplier_id: !isStaff ? effectiveSupplierId : item.supplier_id || effectiveSupplierId,
       freight_mode: payload.freight_mode,
       container_id: isAir ? null : targetContainerId,
       po_id: item.po_id,
@@ -2830,75 +2887,72 @@ export default function App() {
       created_at: now,
     }));
 
-    void (async () => {
-      try {
-        if (createdAllocs.length > 0) {
-          await allocateReadyItemsTransactionInFirestore({
-            newShipment: newShipmentRecord,
-            targetShipmentId,
-            allocations: createdAllocs,
-            existingAllocations: allocations,
-            actorSide: isStaff ? 'importer' : 'supplier',
-            mergedMultiSupplierIds: multiSupIds,
-          });
-        } else {
-          await consolidateFreightBatchInFirestore(newShipmentRecord, []);
-        }
-        if (payload.source_quote_id && newShipmentRecord) {
-          await updateFreightQuoteInFirestore(payload.source_quote_id, {
-            booked_shipment_id: targetShipmentId,
-            updated_at: now,
-          });
-        }
-        if (newShipmentRecord) {
-          await createAlertInFirestore({
-            id: `al-shp-book-${Date.now()}`,
-            record_id: targetShipmentId,
-            supplier_id: effectiveSupplierId,
-            user_id: activeProfile.id,
-            body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name}${
-              payload.items.length === 0 ? ' — ready for PO item consolidation' : ` with ${payload.items.length} item(s)`
-            }.`,
-            seen: false,
-            created_at: now,
-          });
-        }
-        logActivity(
-          'Shipment',
-          targetShipmentId,
-          targetRef,
-          newShipmentRecord && payload.items.length === 0
-            ? 'SHIPMENT_BOOKING_CREATED'
-            : isAir
-            ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT'
-            : 'PO_CONSOLIDATED_TO_CONTAINER',
-          payload.items.length > 0
-            ? `Allocated ${payload.items.length} ready PO line(s) to ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
-                isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
-              }).`
-            : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
-          effectiveSupplierId,
-          { new_status: 'Draft', quantity_change: payload.items.length > 0 ? `+${cargoSummary.totalUnits} units` : undefined },
-        );
-        setFreightConsolidatorConfig(null);
-        setActivePOId(null);
-        setShipmentsTab('planning');
-        setPage('Shipments');
-        setActiveShipmentId(targetShipmentId);
-        notify(
-          payload.items.length > 0
-            ? `Consolidated ${payload.items.length} PO item(s) into ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`
-            : `Created new ${payload.freight_mode} booking ${targetRef}. You can now consolidate ready items into it.`,
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.toLowerCase().includes('permission')) {
-          setFatalError(err instanceof Error ? err : new Error(msg));
-        } else {
-          notify(msg);
-        }
-      }
-    })();
+    // Execute conflict-safe, retry-safe save; any error is rethrown so the modal keeps selections open and shows which step failed
+    if (createdAllocs.length > 0) {
+      await allocateReadyItemsTransactionInFirestore({
+        newShipment: newShipmentRecord,
+        targetShipmentId,
+        allocations: createdAllocs,
+        existingAllocations: allocations,
+        existingRecordIds,
+        actorSide: isStaff ? 'importer' : 'supplier',
+        actorSupplierId: isStaff ? null : effectiveSupplierId,
+        mergedMultiSupplierIds: multiSupIds,
+      });
+    } else if (newShipmentRecord) {
+      await createShipmentBookingInFirestore({
+        shipment: newShipmentRecord,
+        actorSide: isStaff ? 'importer' : 'supplier',
+        actorSupplierId: isStaff ? null : effectiveSupplierId,
+        existingRecordIds,
+      });
+    }
+
+    // Secondary non-blocking updates after primary atomic write succeeds
+    if (payload.source_quote_id && newShipmentRecord) {
+      void updateFreightQuoteInFirestore(payload.source_quote_id, {
+        booked_shipment_id: targetShipmentId,
+        updated_at: now,
+      }).catch(() => {});
+    }
+    if (newShipmentRecord) {
+      void createAlertInFirestore({
+        id: `al-shp-book-${Date.now()}`,
+        record_id: targetShipmentId,
+        supplier_id: effectiveSupplierId,
+        user_id: activeProfile.id,
+        body: `New ${payload.freight_mode} booking ${targetRef} created by ${activeProfile.name} (Status: Booked).`,
+        seen: false,
+        created_at: now,
+      }).catch(() => {});
+    }
+    logActivity(
+      'Shipment',
+      targetShipmentId,
+      targetRef,
+      newShipmentRecord && payload.items.length === 0
+        ? 'SHIPMENT_BOOKING_CREATED'
+        : isAir
+        ? 'PO_CONSOLIDATED_TO_AIR_FREIGHT'
+        : 'PO_CONSOLIDATED_TO_CONTAINER',
+      payload.items.length > 0
+        ? `Added ${payload.items.length} ready PO line(s) to booked ${payload.freight_mode} ${targetRef} (${cargoSummary.totalUnits} units, ${cargoSummary.totalCartons} ctns, ${cargoSummary.grossKgText} kg GW / ${cargoSummary.netKgText} kg NW, ${cargoSummary.cbmText} CBM${
+            isAir ? `, Chargeable ${cargoSummary.chargeableKgText} kg` : ''
+          }).`
+        : `Created new ${payload.freight_mode} booking ${targetRef} (${payload.new_shipment?.pol || 'Origin'} → ${payload.new_shipment?.pod || 'Destination'}).`,
+      effectiveSupplierId,
+      { new_status: 'Booked', quantity_change: payload.items.length > 0 ? `+${cargoSummary.totalUnits} units` : undefined },
+    );
+    setFreightConsolidatorConfig(null);
+    setActivePOId(null);
+    setShipmentsTab('planning');
+    setPage('Shipments');
+    setActiveShipmentId(targetShipmentId);
+    notify(
+      payload.items.length > 0
+        ? `Added ${payload.items.length} PO item(s) to booked ${payload.freight_mode} ${targetRef}: ${cargoSummary.totalUnits} units · ${cargoSummary.totalCartons} ctns · ${cargoSummary.grossKgText} kg · ${cargoSummary.cbmText} CBM.`
+        : `Created ${payload.freight_mode} booking ${targetRef} (Booked). You can now add ready PO items to it.`,
+    );
   };
 
   const handleCreateFreightQuote = (payload: FreightQuoteSubmitPayload) => {
@@ -3403,12 +3457,11 @@ export default function App() {
     notify(`Finalised & locked Landed Cost for ${params.sheet.shipment_ref}. SKU Cost History updated.`);
   };
 
-  const handleUploadCustomDoc = (
+  const handleUploadCustomDoc = async (
     docInput: Omit<CustomDocument, 'id' | 'uploaded_by' | 'uploaded_role' | 'uploaded_at' | 'review_status'>,
-  ) => {
+  ): Promise<void> => {
     if (!activeProfile || isStaff) {
-      notify('Custom documents can only be uploaded from the Supplier Portal.');
-      return;
+      throw new Error('Custom documents can only be uploaded from the Supplier Portal.');
     }
     const now = new Date().toISOString();
     const rec = records.find((r) => r.id === docInput.record_id);
@@ -3421,29 +3474,28 @@ export default function App() {
       review_status: 'Uploaded',
     };
 
-    runAsync(async () => {
-      await createCustomDocInFirestore(entry);
-      await createAlertInFirestore({
-        id: `al-doc-${Date.now()}`,
-        record_id: docInput.record_id,
-        supplier_id: docInput.supplier_id,
-        user_id: activeProfile.id,
-        body: `${activeProfile.name} uploaded ${docInput.doc_category} (${docInput.filename}) for ${
-          rec?.reference || docInput.record_id
-        }`,
-        seen: false,
-        created_at: now,
-      });
-      logActivity(
-        'Document',
-        docInput.record_id,
-        rec?.reference || docInput.record_id,
-        'CUSTOM_DOC_UPLOADED',
-        `Uploaded ${docInput.doc_category} (${docInput.filename}).`,
-        docInput.supplier_id,
-      );
-      notify(`Uploaded ${docInput.doc_category}.`);
-    });
+    await createCustomDocInFirestore(entry);
+    void createAlertInFirestore({
+      id: `al-doc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+      record_id: docInput.record_id,
+      supplier_id: docInput.supplier_id,
+      user_id: activeProfile.id,
+      body: `${activeProfile.name} uploaded ${docInput.doc_category}${
+        docInput.custom_category_description ? ` (${docInput.custom_category_description})` : ''
+      } — ${docInput.filename} for ${rec?.reference || docInput.record_id}`,
+      seen: false,
+      created_at: now,
+    }).catch(() => {});
+    logActivity(
+      'Document',
+      docInput.record_id,
+      rec?.reference || docInput.record_id,
+      'CUSTOM_DOC_UPLOADED',
+      `Uploaded ${docInput.doc_category}${
+        docInput.custom_category_description ? ` (${docInput.custom_category_description})` : ''
+      } (${docInput.filename}).`,
+      docInput.supplier_id,
+    );
   };
 
   const handleReviewCustomDoc = (docId: string, status: CustomDocument['review_status'], notes?: string) => {
@@ -3598,11 +3650,11 @@ export default function App() {
     attachments: MediaAttachment[];
   }) => {
     if (!activeProfile) return;
-    if (!isImporterAdmin && !has('claims')) {
-      notify('Your account does not have the "Manage or respond to claims" permission. Ask the importer administrator to enable it in Team & Roles.');
+    if (!isStaff || (!isImporterAdmin && !has('claims'))) {
+      notify('Only authorised Importer staff can raise claim tickets.');
       return;
     }
-    const targetSupplierId = isStaff ? payload.supplier_id : activeProfile.supplier_id || '';
+    const targetSupplierId = payload.supplier_id || '';
     if (!targetSupplierId) {
       notify('A valid supplier account is required to raise a claim ticket.');
       return;
@@ -5042,7 +5094,7 @@ export default function App() {
             title={`Active display timing: ${liveTiming.timingName}`}
           >
             <Clock className="h-3.5 w-3.5 text-blue-400" />
-            <span>{isStaff ? 'NZ:' : 'Yiwu:'}</span>
+            <span>{liveTiming.shortLabel}:</span>
             <span className="font-mono-tabular text-white font-medium">{liveTiming.formattedNow}</span>
           </div>
 
@@ -5207,6 +5259,9 @@ export default function App() {
               <DashboardView
                 isStaff={isStaff}
                 isImporterAdmin={isImporterAdmin}
+                permissions={permissions}
+                activeSupplierId={activeProfile.supplier_id}
+                viewerTimezone={viewerLocation.timezone}
                 canCreateRfq={has('orders')}
                 canApprove={has('approve')}
                 orgTitle={orgDisplayTitle}
@@ -5216,6 +5271,7 @@ export default function App() {
                 allocations={allocations}
                 customDocs={visibleCustomDocs}
                 paymentInstallments={visiblePaymentInstallments}
+                claimReplacements={visibleClaimReplacements}
                 landedCostSheets={isStaff ? landedCostSheets : []}
                 activity={visibleActivity}
                 alerts={visibleAlerts}
@@ -5229,6 +5285,15 @@ export default function App() {
                 onOpenRFQ={(rfq) => setActiveRFQ(rfq)}
                 onOpenPO={(poId) => setActivePOId(poId)}
                 onOpenShipment={(shpId) => setActiveShipmentId(shpId)}
+                onOpenCustomDoc={(docId, recId) => {
+                  if (docId) setActiveCustomDocId(docId);
+                  if (recId) setCustomDocRecordFilterId(recId);
+                  setPage('Custom Docs');
+                }}
+                onOpenClaim={(claimId) => {
+                  setActiveClaimIdToOpen(claimId);
+                  setPage('Claims');
+                }}
               />
             )}
 
@@ -5400,11 +5465,18 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2">
                   {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
                     <button
-                      onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [] })}
+                      onClick={() =>
+                        setFreightConsolidatorConfig({
+                          initialPO: null,
+                          initialLineIds: [],
+                          initialTargetMode: 'existing',
+                          lockMode: 'existing',
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
                     >
-                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />{' '}
-                      {isStaff ? 'Consolidate to Container' : 'Book Shipment (Sea / Air)'}
+                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />
+                      Add to Booked Shipment
                     </button>
                   )}
                   {isStaff && has('approve') && (
@@ -5530,23 +5602,36 @@ export default function App() {
                         </td>
                         <td className="px-5 py-3.5 text-right">
                           <div className="inline-flex items-center gap-2">
-                            {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && poLines.length > 0 && (
-                              <button
-                                onClick={() => setFreightConsolidatorConfig({ initialPO: po, initialLineIds: [] })}
-                                title={
-                                  fullyAllocated
-                                    ? 'All items on this PO are already allocated to a shipment — click to view allocations or consolidate other POs'
-                                    : `${unallocatedLineCount} of ${poLines.length} line(s) available to consolidate`
-                                }
-                                className={
-                                  fullyAllocated
-                                    ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer'
-                                    : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer'
-                                }
-                              >
-                                {fullyAllocated ? 'Allocated' : isStaff ? 'Consolidate' : 'Ship'}
-                              </button>
-                            )}
+                            {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && poLines.length > 0 && (() => {
+                              const readyLineIds = poLines
+                                .filter((l) => getPOLineQuantityBreakdown(l, poAllocs).remainingReadyQty > 0)
+                                .map((l) => l.id);
+                              if (readyLineIds.length === 0 && !fullyAllocated) return null;
+                              return (
+                                <button
+                                  onClick={() =>
+                                    setFreightConsolidatorConfig({
+                                      initialPO: po,
+                                      initialLineIds: readyLineIds,
+                                      initialTargetMode: 'existing',
+                                      lockMode: 'existing',
+                                    })
+                                  }
+                                  title={
+                                    fullyAllocated
+                                      ? 'All items on this PO are already allocated to a shipment'
+                                      : `${readyLineIds.length} Ready to Ship line(s) available to add to a booked shipment`
+                                  }
+                                  className={
+                                    fullyAllocated
+                                      ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer'
+                                      : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer'
+                                  }
+                                >
+                                  {fullyAllocated ? 'Allocated' : 'Add to Booked Shipment'}
+                                </button>
+                              );
+                            })()}
                             <button
                               onClick={() => setActivePOId(po.id)}
                               className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
@@ -5583,22 +5668,21 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {isStaff && (has('shipping') || has('orders')) && (
+                  {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
                     <button
                       type="button"
-                      onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [], prefillFromQuote: null })}
+                      onClick={() =>
+                        setFreightConsolidatorConfig({
+                          initialPO: null,
+                          initialLineIds: [],
+                          initialTargetMode: 'new',
+                          lockMode: 'new',
+                          prefillFromQuote: null,
+                        })
+                      }
                       className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
                     >
-                      <Package className="h-3.5 w-3.5" /> Consolidate Items for Container
-                    </button>
-                  )}
-                  {!isStaff && canSupplierShip && (
-                    <button
-                      type="button"
-                      onClick={() => setFreightConsolidatorConfig({ initialPO: null, initialLineIds: [], prefillFromQuote: null })}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> New Shipment Booking
+                      <Plus className="h-3.5 w-3.5" /> Create Booking
                     </button>
                   )}
                 </div>
@@ -5688,21 +5772,17 @@ export default function App() {
                   suppliers={visibleSuppliers}
                   isStaff={isStaff}
                   canManageShipments={isStaff ? has('shipping') || has('orders') : canSupplierShip}
-                  onCreateNewContainerWithItems={(items) => {
-                    const qtyMap: Record<string, string> = {};
-                    items.forEach((it) => {
-                      qtyMap[it.lineId] = it.qty;
-                    });
+                  onCreateBooking={() => {
                     setFreightConsolidatorConfig({
-                      initialPO: items[0]?.po || null,
-                      initialLineIds: items.map((i) => i.lineId),
-                      initialQtyByLineId: qtyMap,
+                      initialPO: null,
+                      initialLineIds: [],
                       initialShipment: null,
                       initialTargetMode: 'new',
+                      lockMode: 'new',
                       prefillFromQuote: null,
                     });
                   }}
-                  onAddItemsToDraftContainer={(shipment, items) => {
+                  onAddItemsToBookedShipment={(shipment, items) => {
                     const qtyMap: Record<string, string> = {};
                     items.forEach((it) => {
                       qtyMap[it.lineId] = it.qty;
@@ -5713,6 +5793,7 @@ export default function App() {
                       initialQtyByLineId: qtyMap,
                       initialShipment: shipment,
                       initialTargetMode: 'existing',
+                      lockMode: 'existing',
                       prefillFromQuote: null,
                     });
                   }}
@@ -5737,6 +5818,8 @@ export default function App() {
                           setFreightConsolidatorConfig({
                             initialPO: null,
                             initialLineIds: [],
+                            initialTargetMode: 'new',
+                            lockMode: 'new',
                             prefillFromQuote: q,
                           })
                       : undefined
@@ -5934,22 +6017,25 @@ export default function App() {
                                   Track AWB <ExternalLink className="h-3 w-3" />
                                 </a>
                               )}
-                              {isStaff && (has('shipping') || has('orders')) && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setFreightConsolidatorConfig({
-                                      initialPO: null,
-                                      initialLineIds: [],
-                                      initialShipment: shp,
-                                      prefillFromQuote: null,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
-                                >
-                                  <Package className="h-3 w-3" /> Consolidate Items
-                                </button>
-                              )}
+                              {(isStaff ? has('shipping') || has('orders') : canSupplierShip) &&
+                                isShipmentEligibleForAllocation(shp) && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFreightConsolidatorConfig({
+                                        initialPO: null,
+                                        initialLineIds: [],
+                                        initialShipment: shp,
+                                        initialTargetMode: 'existing',
+                                        lockMode: 'existing',
+                                        prefillFromQuote: null,
+                                      })
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                                  >
+                                    <Package className="h-3 w-3" /> Add Ready Items
+                                  </button>
+                                )}
                               <button
                                 onClick={() => setActiveShipmentId(shp.id)}
                                 className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
@@ -6072,10 +6158,12 @@ export default function App() {
               claimReplacements={visibleClaimReplacements}
               claimActivities={visibleActivity.filter((a) => a.entity_type === 'Claim')}
               isStaff={isStaff}
-              canRaiseClaim={isImporterAdmin || has('claims')}
+              canRaiseClaim={isStaff && (isImporterAdmin || has('claims'))}
               canRecordOutcome={!isStaff && has('claims')}
               canChat={has('chat')}
               viewerTimezone={viewerLocation.timezone}
+              initialClaimId={activeClaimIdToOpen}
+              onClearInitialClaim={() => setActiveClaimIdToOpen(null)}
               lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
               onRaiseClaimTicket={handleRaiseClaimTicket}
               onSendClaimMessage={handleSendClaimMessage}
@@ -6124,7 +6212,7 @@ export default function App() {
                 <table className="w-full text-left border-collapse text-[13px]">
                   <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
                     <tr>
-                      <th className="px-5 py-3">{isStaff ? 'NZ Time' : 'China Yiwu Time'}</th>
+                      <th className="px-5 py-3">Local Time ({liveTiming.shortLabel})</th>
                       <th className="px-4 py-3">User</th>
                       <th className="px-4 py-3">Country &amp; Local Time</th>
                       <th className="px-4 py-3">Record</th>
@@ -6411,8 +6499,19 @@ export default function App() {
           initialQtyByLineId={freightConsolidatorConfig.initialQtyByLineId}
           initialShipment={freightConsolidatorConfig.initialShipment || null}
           initialTargetMode={freightConsolidatorConfig.initialTargetMode}
+          lockMode={freightConsolidatorConfig.lockMode}
           prefillFromQuote={freightConsolidatorConfig.prefillFromQuote || null}
           onClose={() => setFreightConsolidatorConfig(null)}
+          onSwitchToCreateBooking={() => {
+            setFreightConsolidatorConfig({
+              initialPO: null,
+              initialLineIds: [],
+              initialTargetMode: 'new',
+              lockMode: 'new',
+              prefillFromQuote: null,
+            });
+            setPage('Shipments');
+          }}
           onSubmitConsolidation={handleConsolidatePOItemsToFreight}
           onRemoveAllocation={
             isImporterAdmin || (isStaff && has('shipping')) || canSupplierShip
@@ -6445,7 +6544,12 @@ export default function App() {
           onUpdateProduction={handleUpdatePOProduction}
           onMoveReadyToShipments={handleMoveReadyItemsToShipments}
           onOpenConsolidateFreight={(po, preselectedIds) => {
-            setFreightConsolidatorConfig({ initialPO: po, initialLineIds: preselectedIds });
+            setFreightConsolidatorConfig({
+              initialPO: po,
+              initialLineIds: preselectedIds,
+              initialTargetMode: 'existing',
+              lockMode: 'existing',
+            });
           }}
           onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
           onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
@@ -6475,7 +6579,7 @@ export default function App() {
               : visibleRecords.filter((r) => r.kind === 'PO' && r.supplier_id === activeShipment.supplier_id)
           }
           allDraftShipments={visibleRecords.filter(
-            (r) => r.kind === 'Shipment' && r.id !== activeShipment.id && isShipmentInDraftPlanning(r),
+            (r) => r.kind === 'Shipment' && r.id !== activeShipment.id && isShipmentEligibleForAllocation(r),
           )}
           allocations={allocations}
           linkedCustomDocs={getCustomDocsForRecord(activeShipment.id, visibleCustomDocs, customDocLinkIndex, 'Shipment')}

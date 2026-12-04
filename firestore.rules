@@ -107,9 +107,7 @@ service cloud.firestore {
     }
 
     function profileSupplierCanShip(p) {
-      return profileSupplierHasPerm(p, 'shipping', ['sales', 'logistics']) ||
-        profileSupplierHasPerm(p, 'quote', ['sales', 'logistics']) ||
-        profileSupplierHasPerm(p, 'confirm', ['sales', 'logistics']);
+      return profileSupplierHasPerm(p, 'shipping', ['admin', 'accounts', 'sales', 'logistics']);
     }
 
     // Single-lookup wrappers (at most 1 exists() + 1 get())
@@ -156,10 +154,23 @@ service cloud.firestore {
         (incoming().kind == 'Shipment' && (
           profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
           profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-          (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierCanShip(p))
+          (
+            profileIsOwnSupplier(p, incoming().supplier_id) &&
+            profileSupplierCanShip(p) &&
+            incoming().status in ['Draft', 'Booked'] &&
+            (!('importer_confirmed' in incoming()) || incoming().importer_confirmed != true) &&
+            (
+              !('multi_supplier_ids' in incoming()) ||
+              incoming().multi_supplier_ids == null ||
+              (
+                incoming().multi_supplier_ids.size() <= 1 &&
+                (incoming().multi_supplier_ids.size() == 0 || incoming().multi_supplier_ids[0] == p.supplier_id)
+              )
+            )
+          )
         )) ||
         (incoming().kind == 'Payment' && profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts'])) ||
-        (incoming().kind == 'Claim' && (profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) || (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']))));
+        (incoming().kind == 'Claim' && profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']));
     }
 
     function canUpdateRecordWithProfile(p) {
@@ -439,9 +450,28 @@ service cloud.firestore {
     }
 
     function canCreateAllocationWithProfile(p) {
-      return profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
-        profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-        (profileIsOwnSupplier(p, incoming().supplier_id) && profileSupplierCanShip(p));
+      let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
+      let po = getAfter(/databases/$(database)/documents/records/$(incoming().po_id)).data;
+      return shp.kind == 'Shipment' &&
+        po.kind == 'PO' &&
+        (
+          profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+          profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+          (
+            profileIsOwnSupplier(p, incoming().supplier_id) &&
+            profileSupplierCanShip(p) &&
+            shp.supplier_id == p.supplier_id &&
+            po.supplier_id == p.supplier_id
+          )
+        );
+    }
+
+    function canSupplierUpdateAllocationWithProfile(p) {
+      let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
+      return profileIsOwnSupplier(p, existing().supplier_id) &&
+        profileSupplierCanShip(p) &&
+        shp.kind == 'Shipment' &&
+        shp.supplier_id == p.supplier_id;
     }
 
     function canCreateCustomDocWithProfile(p) {
@@ -451,7 +481,9 @@ service cloud.firestore {
           incoming().auto_generated == true
         ) || (
           profileIsOwnSupplier(p, incoming().supplier_id) &&
-          profileSupplierHasPerm(p, 'customs', ['sales', 'logistics']) &&
+          profileSupplierHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+          getAfter(/databases/$(database)/documents/records/$(incoming().record_id)).data.supplier_id == p.supplier_id &&
+          (incoming().doc_category != 'Other' || isReqStr(incoming(), 'custom_category_description', 1, 160)) &&
           (
             incoming().review_status == 'Uploaded' ||
             (incoming().review_status == 'Approved' && incoming().auto_generated == true)
@@ -467,7 +499,7 @@ service cloud.firestore {
         ) ||
         (
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierHasPerm(p, 'customs', ['sales', 'logistics']) &&
+          profileSupplierHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
           existing().review_status == 'Corrections Requested' &&
           incoming().review_status == 'Uploaded' &&
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -934,7 +966,7 @@ service cloud.firestore {
         isOptStr(data, 'seal_no', 80) &&
         isOptStr(data, 'carrier_name', 120) &&
         isOptStr(data, 'tracking_number', 120) &&
-        isOptStr(data, 'tracking_link', 400) &&
+        isOptStr(data, 'tracking_link', 500) &&
         isOptStr(data, 'flight_number', 64) &&
         isOptStr(data, 'incoterms', 64) &&
         isOptStr(data, 'vessel', 120) &&
@@ -943,7 +975,7 @@ service cloud.firestore {
         isOptStr(data, 'voyage', 64) &&
         isOptStr(data, 'pol', 120) &&
         isOptStr(data, 'pod', 120) &&
-        isOptStr(data, 'final_destination', 140) &&
+        isOptStr(data, 'final_destination', 160) &&
         isOptStr(data, 'etd', 40) &&
         isOptStr(data, 'atd', 40) &&
         isOptStr(data, 'freight_quote_ref', 120) &&
@@ -984,7 +1016,7 @@ service cloud.firestore {
         isOptStr(data, 'seal_no', 80) &&
         isOptStr(data, 'carrier_name', 120) &&
         isOptStr(data, 'tracking_number', 120) &&
-        isOptStr(data, 'tracking_link', 400) &&
+        isOptStr(data, 'tracking_link', 500) &&
         isOptStr(data, 'flight_number', 64) &&
         isOptStr(data, 'incoterms', 64) &&
         isOptStr(data, 'vessel', 120) &&
@@ -993,7 +1025,7 @@ service cloud.firestore {
         isOptStr(data, 'voyage', 64) &&
         isOptStr(data, 'pol', 120) &&
         isOptStr(data, 'pod', 120) &&
-        isOptStr(data, 'final_destination', 140) &&
+        isOptStr(data, 'final_destination', 160) &&
         isOptStr(data, 'etd', 40) &&
         isOptStr(data, 'atd', 40) &&
         isOptStr(data, 'freight_quote_ref', 120) &&
@@ -1159,7 +1191,7 @@ service cloud.firestore {
           'uploaded_at', 'review_status', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'id', 'record_id', 'supplier_id', 'doc_category', 'doc_title',
+          'id', 'record_id', 'supplier_id', 'doc_category', 'custom_category_description', 'doc_title',
           'filename', 'mime_type', 'size_bytes', 'data_url', 'uploaded_by',
           'uploaded_role', 'uploaded_at', 'review_status', 'review_notes',
           'auto_generated', 'createdAt', 'updatedAt'
@@ -1168,6 +1200,7 @@ service cloud.firestore {
         isReqStr(data, 'record_id', 1, 128) && isValidId(data.record_id) &&
         isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
         isReqStr(data, 'doc_category', 1, 80) &&
+        isOptStr(data, 'custom_category_description', 160) &&
         isReqStr(data, 'doc_title', 1, 200) &&
         isReqStr(data, 'filename', 1, 200) &&
         isReqStr(data, 'mime_type', 1, 120) &&
@@ -1919,10 +1952,12 @@ service cloud.firestore {
         isValidId(allocationId) &&
         isValidAllocation(incoming(), allocationId) &&
         incoming().createdAt == request.time &&
-        existsAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
-        existsAfter(/databases/$(database)/documents/records/$(incoming().po_id)) &&
         (
-          isBootstrapAdmin() ||
+          (
+            isBootstrapAdmin() &&
+            existsAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
+            existsAfter(/databases/$(database)/documents/records/$(incoming().po_id))
+          ) ||
           (hasProfile() && canCreateAllocationWithProfile(myProfile()))
         );
 
@@ -1946,8 +1981,7 @@ service cloud.firestore {
           ) ||
           (
             hasProfile() &&
-            profileIsOwnSupplier(myProfile(), existing().supplier_id) &&
-            profileSupplierCanShip(myProfile()) &&
+            canSupplierUpdateAllocationWithProfile(myProfile()) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'shipment_id', 'container_id', 'freight_mode', 'updatedAt'
             ])

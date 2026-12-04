@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -31,7 +31,7 @@ import {
   validateClaimOutcomeInput,
 } from '../lib/claimOutcome';
 import { formatFileSize, uploadFilesAsMediaAttachments } from '../lib/fileUpload';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   ActivityEntry,
   CatalogueProduct,
@@ -66,6 +66,8 @@ interface ClaimsViewProps {
   canChat: boolean;
   viewerTimezone?: string;
   lockedSupplierId?: string | null;
+  initialClaimId?: string | null;
+  onClearInitialClaim?: () => void;
   onRaiseClaimTicket: (payload: {
     reference: string;
     title: string;
@@ -123,8 +125,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   canRaiseClaim,
   canRecordOutcome,
   canChat,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   lockedSupplierId,
+  initialClaimId = null,
+  onClearInitialClaim,
   onRaiseClaimTicket,
   onSendClaimMessage,
   onUpdateClaimStatus,
@@ -642,16 +646,27 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     );
   };
 
+  const canCreateClaim = Boolean(isStaff && canRaiseClaim);
+
+  useEffect(() => {
+    if (initialClaimId) {
+      setActiveClaimId(initialClaimId);
+      onClearInitialClaim?.();
+    }
+  }, [initialClaimId, onClearInitialClaim]);
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-[#0F172A]">Claims &amp; Support Tickets</h1>
           <p className="text-sm text-[#475569]">
-            Raise claim tickets for damaged cargo, short shipments, or defects with threaded messages and image/video evidence.
+            {isStaff
+              ? 'Raise claim tickets for damaged cargo, short shipments, or defects with threaded messages and image/video evidence.'
+              : 'Review claims assigned to your company, reply with supporting evidence, and submit final claim outcomes.'}
           </p>
         </div>
-        {canRaiseClaim && (
+        {canCreateClaim && (
           <button
             type="button"
             onClick={() => {
@@ -669,7 +684,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               setDetails('');
               setShowCreateModal(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
           >
             <Plus className="h-3.5 w-3.5" /> Raise Claim Ticket
           </button>
@@ -1069,7 +1084,9 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 <tr>
                   <td colSpan={9} className="px-4 py-8 text-center text-sm text-[#64748B]">
                     {claimTab === 'active'
-                      ? 'No pending open claims. Click "+ Raise Claim Ticket" to submit a new claim, or view Final Outcomes / Closed Cases.'
+                      ? canCreateClaim
+                        ? 'No pending open claims. Click "+ Raise Claim Ticket" to submit a new claim, or view Final Outcomes / Closed Cases.'
+                        : 'No open claims assigned to your company right now. View Final Outcomes or Closed Cases for past records.'
                       : 'No closed cases yet. Closed or resolved claim tickets automatically move here.'}
                   </td>
                 </tr>
@@ -1079,8 +1096,8 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
         )}
       </div>
 
-      {/* Raise Claim Ticket Modal */}
-      {showCreateModal && (
+      {/* Raise Claim Ticket Modal (Importer Portal only) */}
+      {canCreateClaim && showCreateModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
           <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">

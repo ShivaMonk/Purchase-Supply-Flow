@@ -11,7 +11,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   CurrencyCode,
   FreightMode,
@@ -82,7 +82,7 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
   isStaff,
   canSubmitQuote,
   canReviewQuote,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   onCreateQuote,
   onReviseQuote,
   onReviewQuote,

@@ -30,7 +30,7 @@ import {
   parseNonNegativeQty,
   parsePositiveQty,
 } from '../lib/procurementWorkflow';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   ActivityEntry,
   CatalogueProduct,
@@ -93,7 +93,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   canConfirm,
   canChat,
   canConsolidateFreight = false,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   onClose,
   onUpdateLines,
   onConfirmLines,
@@ -508,8 +508,8 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 disabled={pipelineTotals.totalRemainingReady <= 0}
                 title={
                   pipelineTotals.totalRemainingReady <= 0
-                    ? 'Mark SKU lines Ready to Ship before consolidating into a container'
-                    : 'Consolidate ready-to-ship SKU quantities into a new or draft container'
+                    ? 'Mark SKU lines Ready to Ship before adding to a booked shipment'
+                    : 'Add ready-to-ship SKU quantities to an existing Booked sea container or air freight shipment'
                 }
                 onClick={() => {
                   const preselect =
@@ -526,7 +526,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
               >
                 <Ship className="h-3.5 w-3.5" />
                 <Plane className="h-3.5 w-3.5" />
-                Consolidate Ready Items ({pipelineTotals.readyLineCount})
+                Add to Booked Shipment ({pipelineTotals.readyLineCount})
               </button>
             )}
             {onViewAllCustomDocs && (

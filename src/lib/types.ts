@@ -201,6 +201,7 @@ export type ContainerType =
 
 export type ContainerWorkflowStatus =
   | 'Draft'
+  | 'Booked'
   | 'Awaiting Supplier Confirmation'
   | 'Awaiting Importer Confirmation'
   | 'Confirmed'
@@ -295,6 +296,7 @@ export interface POLine {
   production_progress?: number;
   est_completion_date?: string;
   ready_qty?: string;
+  allocated_by_id?: Record<string, number>;
   moved_to_shipments?: boolean;
   ready_date?: string;
   supplier_notes?: string;
@@ -417,6 +419,7 @@ export interface CustomDocument {
   record_id: string;
   supplier_id: string;
   doc_category: CustomDocCategory;
+  custom_category_description?: string;
   doc_title: string;
   filename: string;
   mime_type: string;

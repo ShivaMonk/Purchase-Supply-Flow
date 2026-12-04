@@ -42,6 +42,7 @@ export const CONTAINER_TYPES: readonly ContainerType[] = [
 
 export const CONTAINER_WORKFLOW_STATUSES: readonly ContainerWorkflowStatus[] = [
   'Draft',
+  'Booked',
   'Awaiting Supplier Confirmation',
   'Awaiting Importer Confirmation',
   'Confirmed',
@@ -281,6 +282,16 @@ export function isShipmentLockedForEdits(shipment: SFRecord): boolean {
   );
 }
 
+export function isShipmentEligibleForAllocation(shipment?: SFRecord | null): boolean {
+  if (!shipment || shipment.kind !== 'Shipment') return false;
+  if (isShipmentInTransitStage(shipment.status)) return false;
+  if (isShipmentCustomsStage(shipment.status)) return false;
+  if (isShipmentDeliveredStage(shipment.status)) return false;
+  if (isShipmentHistoryStage(shipment.status)) return false;
+  if (shipment.importer_confirmed && shipment.supplier_confirmed) return false;
+  return true;
+}
+
 export function getShipmentWorkflowTab(shipment: SFRecord): Exclude<ShipmentsWorkflowTab, 'ready' | 'quotes'> {
   if (isShipmentHistoryStage(shipment.status)) return 'history';
   if (isShipmentDeliveredStage(shipment.status)) return 'delivered';
@@ -348,8 +359,10 @@ export function getPOLineQuantityBreakdown(
   let allocDamaged = 0;
   let allocMissing = 0;
   let allocWrong = 0;
+  const seenAllocIds = new Set<string>();
 
   for (const a of lineAllocs) {
+    seenAllocIds.add(a.id);
     const qty = parsePositiveQty(a.allocated_qty);
     allocated += qty;
     const shp = shipmentById.get(a.shipment_id);
@@ -369,6 +382,16 @@ export function getPOLineQuantityBreakdown(
     allocDamaged += parseNonNegativeQty(a.damaged_qty);
     allocMissing += parseNonNegativeQty(a.missing_qty);
     allocWrong += parseNonNegativeQty(a.wrong_item_qty);
+  }
+
+  // Reconcile transactional PO-line ledger (catches concurrent allocations committed on the PO
+  // before the client's allocations subscription snapshot arrives)
+  if (line.allocated_by_id && typeof line.allocated_by_id === 'object') {
+    for (const [allocId, rawQty] of Object.entries(line.allocated_by_id)) {
+      if (seenAllocIds.has(allocId)) continue;
+      const qty = parsePositiveQty(rawQty);
+      if (qty > 0) allocated += qty;
+    }
   }
 
   const received = Math.max(parseNonNegativeQty(line.received_qty), allocReceived);

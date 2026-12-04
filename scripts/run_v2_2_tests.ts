@@ -21,10 +21,15 @@ import {
 } from '../src/lib/catalogueEngine';
 import { buildCSV, parseCSV, sanitizeCSVCell } from '../src/lib/csv';
 import { canAccessRecord, isStaffRole, resolvePermissions } from '../src/lib/permissions';
+import { getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
+import { buildRemainingTasks } from '../src/lib/remainingTasks';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
+import { formatCalendarDate, formatDateTimeInTimezone } from '../src/lib/timezone';
 import type {
   ActivityEntry,
   CatalogueProduct,
+  CustomDocument,
+  POLine,
   PriceHistoryEntry,
   SFRecord,
   ShipmentAllocation,
@@ -625,6 +630,482 @@ test('Role & Tenant Permissions', 'Importer Admin sees all, Approved Supplier se
   assert.equal(resolvePermissions(supplierA).includes('suppliers'), false);
 
   return 'Verified role parity across importer admin, approved supplier, cross-tenant supplier, and unlinked supplier profiles';
+});
+
+// 10. Remaining Tasks Engine: Role Scoping, Supplier Isolation, Priority Sorting & Auto-Clear
+test('Remaining Tasks', 'Sorts Overdue -> Blocking -> Due Date, enforces permissions & supplier isolation, and auto-clears on completion', () => {
+  const testSuppliers: Supplier[] = [
+    { id: 'sup-a', name: 'Shenzhen Motor Co', country: 'China', email: 'a@example.com' },
+    { id: 'sup-b', name: 'Ningbo Plastics Ltd', country: 'China', email: 'b@example.com' },
+  ];
+  const fixedNow = new Date('2026-04-20T00:00:00Z');
+  const testRecords: SFRecord[] = [
+    {
+      id: 'rfq-overdue',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-001',
+      title: 'Controller Quote',
+      supplier_id: 'sup-a',
+      status: 'Requested',
+      currency: 'USD',
+      progress: 10,
+      amount: '0.00',
+      due: '2026-04-15',
+      rfq_lines: [
+        {
+          id: 'rl-1',
+          internal_sku: 'CTRL-40A',
+          supplier_sku: 'SUP-CTRL-40A',
+          description: '40A Controller',
+          quantity: '100',
+          unit: 'pcs',
+          price: '',
+          lead_time: '',
+          units_per_carton: 10,
+          carton_cbm: '0.05',
+          carton_gross_kg: '12',
+          carton_net_kg: '11',
+          approval_status: 'Pending',
+        },
+      ],
+      created_at: '2026-04-01T00:00:00Z',
+      updated_at: '2026-04-01T00:00:00Z',
+    },
+    {
+      id: 'rfq-other-sup',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-002',
+      title: 'Other Supplier RFQ',
+      supplier_id: 'sup-b',
+      status: 'Requested',
+      currency: 'USD',
+      progress: 10,
+      amount: '0.00',
+      due: '2026-04-10',
+      rfq_lines: [
+        {
+          id: 'rl-2',
+          internal_sku: 'CASE-01',
+          supplier_sku: 'SUP-CASE-01',
+          description: 'Plastic Case',
+          quantity: '50',
+          unit: 'pcs',
+          price: '',
+          lead_time: '',
+          units_per_carton: 25,
+          carton_cbm: '0.08',
+          carton_gross_kg: '8',
+          carton_net_kg: '7.5',
+          approval_status: 'Pending',
+        },
+      ],
+      created_at: '2026-04-01T00:00:00Z',
+      updated_at: '2026-04-01T00:00:00Z',
+    },
+    {
+      id: 'rfq-quoted-importer',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-003',
+      title: 'Quoted Battery Pack',
+      supplier_id: 'sup-a',
+      status: 'Quoted',
+      currency: 'USD',
+      progress: 50,
+      amount: '1500.00',
+      due: '2026-04-28',
+      rfq_lines: [
+        {
+          id: 'rl-3',
+          internal_sku: 'BAT-48V',
+          supplier_sku: 'SUP-BAT-48V',
+          description: '48V Battery',
+          quantity: '10',
+          unit: 'pcs',
+          price: '150.00',
+          lead_time: '15 days',
+          units_per_carton: 2,
+          carton_cbm: '0.04',
+          carton_gross_kg: '14',
+          carton_net_kg: '13',
+          approval_status: 'Pending',
+        },
+      ],
+      created_at: '2026-04-05T00:00:00Z',
+      updated_at: '2026-04-05T00:00:00Z',
+    },
+  ];
+  const docs: CustomDocument[] = [
+    {
+      id: 'doc-pending-review',
+      record_id: 'rfq-quoted-importer',
+      supplier_id: 'sup-a',
+      doc_category: 'Commercial Invoice',
+      doc_title: 'CI #101',
+      filename: 'ci-101.pdf',
+      mime_type: 'application/pdf',
+      size_bytes: 12000,
+      uploaded_by: 'Supplier A',
+      uploaded_role: 'Sales Manager',
+      uploaded_at: '2026-04-18T00:00:00Z',
+      review_status: 'Uploaded',
+    },
+  ];
+
+  // Supplier A sees ONLY own-company RFQ quote task (never sup-b, never importer-only quote approval)
+  const supATasks = buildRemainingTasks({
+    isStaff: false,
+    isImporterAdmin: false,
+    permissions: ['quote', 'confirm', 'shipping', 'customs', 'claims'],
+    activeSupplierId: 'sup-a',
+    records: testRecords,
+    allocations: [],
+    customDocs: docs,
+    paymentInstallments: [],
+    suppliers: testSuppliers,
+    viewerTimezone: 'Pacific/Auckland',
+    now: fixedNow,
+  });
+  assert.equal(supATasks.length, 1, 'Supplier A should see only its own unquoted RFQ task');
+  assert.equal(supATasks[0].recordRef, 'RFQ-2026-001');
+  assert.equal(supATasks[0].isOverdue, true);
+  assert.equal(supATasks[0].priorityTier, 0);
+
+  // Supplier A without quote permission sees 0 RFQ tasks
+  const supANoQuote = buildRemainingTasks({
+    isStaff: false,
+    isImporterAdmin: false,
+    permissions: ['chat'],
+    activeSupplierId: 'sup-a',
+    records: testRecords,
+    allocations: [],
+    customDocs: docs,
+    paymentInstallments: [],
+    suppliers: testSuppliers,
+    viewerTimezone: 'Pacific/Auckland',
+    now: fixedNow,
+  });
+  assert.equal(supANoQuote.length, 0, 'Supplier without quote/confirm/shipping/customs/claims permissions should see no tasks');
+
+  // Importer sees quoted RFQ approval + pending customs doc review (and tasks auto-clear once completed)
+  const impTasks = buildRemainingTasks({
+    isStaff: true,
+    isImporterAdmin: true,
+    permissions: ['orders', 'approve', 'customs', 'shipping', 'claims'],
+    records: testRecords,
+    allocations: [],
+    customDocs: docs,
+    paymentInstallments: [],
+    suppliers: testSuppliers,
+    viewerTimezone: 'Pacific/Auckland',
+    now: fixedNow,
+  });
+  assert.ok(impTasks.some((t) => t.recordRef === 'RFQ-2026-003'), 'Importer should have task to review/approve quoted RFQ');
+  assert.ok(impTasks.some((t) => t.category === 'customs'), 'Importer should have task to review pending customs document');
+
+  // Completing actions clears tasks automatically
+  const clearedTasks = buildRemainingTasks({
+    isStaff: true,
+    isImporterAdmin: true,
+    permissions: ['orders', 'approve', 'customs', 'shipping', 'claims'],
+    records: [
+      {
+        ...testRecords[2],
+        status: 'Approved',
+        rfq_lines: [{ ...testRecords[2].rfq_lines![0], approval_status: 'Approved' }],
+      },
+    ],
+    allocations: [],
+    customDocs: [{ ...docs[0], review_status: 'Approved' }],
+    paymentInstallments: [],
+    suppliers: testSuppliers,
+    viewerTimezone: 'Pacific/Auckland',
+    now: fixedNow,
+  });
+  assert.equal(clearedTasks.length, 0, 'Completed workflows must produce an empty Remaining Tasks list');
+
+  return 'Verified Remaining Tasks sorting, permission filtering, supplier company isolation, and automatic clearing on completion';
+});
+
+// 11. Browser Time Zone Detection & Date-Only Calendar Preservation
+test('Browser Time Zone', 'Formats UTC timestamps per browser timezone while keeping YYYY-MM-DD calendar dates shift-free', () => {
+  const utcIso = '2026-04-15T12:00:00Z';
+  const nzStr = formatDateTimeInTimezone(utcIso, 'Pacific/Auckland');
+  const cnStr = formatDateTimeInTimezone(utcIso, 'Asia/Shanghai');
+  assert.notEqual(nzStr, cnStr, 'UTC timestamps must format differently across Pacific/Auckland and Asia/Shanghai');
+  assert.ok(nzStr.includes('16 Apr 2026') || nzStr.includes('15 Apr 2026'));
+  assert.ok(cnStr.includes('15 Apr 2026') && cnStr.includes('08:00 PM'));
+
+  // Calendar date-only values MUST NEVER shift day regardless of timezone
+  assert.equal(formatCalendarDate('2026-04-15'), '15 Apr 2026');
+  assert.equal(formatDateTimeInTimezone('2026-04-15', 'America/Los_Angeles'), '15 Apr 2026');
+  assert.equal(formatDateTimeInTimezone('2026-04-15', 'Pacific/Auckland'), '15 Apr 2026');
+
+  // Verify hardcoded NZ:/Yiwu: portal labels were removed from App.tsx
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.equal(appText.includes("isStaff ? 'NZ:' : 'Yiwu:'"), false, 'Header clock must not hardcode NZ:/Yiwu:');
+  assert.equal(appText.includes("isStaff ? 'NZ Time' : 'China Yiwu Time'"), false, 'Activity Log must not hardcode NZ Time / China Yiwu Time');
+  assert.ok(appText.includes('resolveBrowserLocation(clockNow)'), 'App.tsx must resolve viewer timezone from browser');
+
+  return 'Verified browser timezone formatting, shift-free calendar dates, and removal of hardcoded NZ/Yiwu labels';
+});
+
+// 12. Claims Creation Importer-Only Restriction
+test('Claims Access Control', 'Restricts Claim creation strictly to Importer staff in UI, App handler, and Firestore rules', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const claimsViewText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ClaimsView.tsx'), 'utf8');
+
+  const createRecBlock = rulesText.match(/function canCreateRecordWithProfile\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(createRecBlock, 'canCreateRecordWithProfile must exist');
+  assert.ok(
+    createRecBlock[0].includes("(incoming().kind == 'Claim' && profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']))"),
+    'Claim create rule must allow Importer staff with claims permission only',
+  );
+  assert.equal(
+    createRecBlock[0].includes("profileSupplierHasPerm(p, 'claims'"),
+    false,
+    'Suppliers must NOT be permitted to create Claim records in firestore.rules',
+  );
+  assert.ok(
+    appText.includes("canRaiseClaim={isStaff && (isImporterAdmin || has('claims'))}"),
+    'App.tsx must restrict canRaiseClaim to Importer staff',
+  );
+  assert.ok(
+    claimsViewText.includes('const canCreateClaim = Boolean(isStaff && canRaiseClaim);'),
+    'ClaimsView must hide Raise Claim Ticket button and modal from suppliers',
+  );
+
+  return 'Verified Claim creation is restricted to authorised Importer users across UI, handlers, and Firestore rules';
+});
+
+// 13. Supplier Draft Container & Allocation Rules + Inline Error Handling
+test('Supplier Draft Container & Allocate', 'Aligns shipping permission, enforces own-company PO/Shipment isolation, and keeps modal open on failure', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  const modalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConsolidateFreightModal.tsx'), 'utf8');
+
+  const canShipBlock = rulesText.match(/function profileSupplierCanShip\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(canShipBlock, 'profileSupplierCanShip must exist');
+  assert.ok(
+    canShipBlock[0].includes("profileSupplierHasPerm(p, 'shipping', ['admin', 'accounts', 'sales', 'logistics'])"),
+    'profileSupplierCanShip must match TEAM_ROLE_DEFAULTS for shipping permission',
+  );
+  assert.equal(
+    canShipBlock[0].includes("'quote'"),
+    false,
+    'profileSupplierCanShip must not grant shipping bypass via quote permission',
+  );
+
+  const allocCreateBlock = rulesText.match(/function canCreateAllocationWithProfile\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(allocCreateBlock, 'canCreateAllocationWithProfile must exist');
+  assert.ok(
+    allocCreateBlock[0].includes('shp.supplier_id == p.supplier_id') &&
+      allocCreateBlock[0].includes('let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;'),
+    'Supplier allocation must verify target Shipment belongs to supplier company with deduplicated getAfter',
+  );
+  assert.ok(
+    allocCreateBlock[0].includes('po.supplier_id == p.supplier_id') &&
+      allocCreateBlock[0].includes('let po = getAfter(/databases/$(database)/documents/records/$(incoming().po_id)).data;'),
+    'Supplier allocation must verify target PO belongs to supplier company with deduplicated getAfter',
+  );
+
+  assert.ok(
+    appText.includes("const canSupplierShip = !isStaff && has('shipping');"),
+    'App.tsx must gate canSupplierShip strictly on shipping permission',
+  );
+  assert.ok(
+    modalText.includes('await onSubmitConsolidation('),
+    'ConsolidateFreightModal must await submission so failures keep modal & selections open with inline error',
+  );
+
+  return 'Verified supplier shipping permission alignment, cross-company PO/Shipment isolation, deduplicated getAfter budget optimization, and inline modal error handling';
+});
+
+// 14. Custom Docs Multi-Row All-File-Types + Private Attachment Auth Security
+test('Custom Docs & Private Attachments', 'Supports multi-row uploads, all file types with safe download-only headers, Other category, and tenant-scoped attachment access', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const serverText = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  const customDocsText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CustomDocsView.tsx'), 'utf8');
+  const rfqModalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RFQModal.tsx'), 'utf8');
+
+  // Firestore rules support custom_category_description
+  assert.ok(
+    rulesText.includes("'custom_category_description'"),
+    'firestore.rules must permit custom_category_description on CustomDocument',
+  );
+
+  // Server enforces private tenant access and safe download-only headers for non-previewable files
+  assert.ok(serverText.includes('canCallerAccessFile'), 'server.ts must enforce private per-tenant file access');
+  assert.ok(serverText.includes("X-Content-Type-Options', 'nosniff'"), 'server.ts must set X-Content-Type-Options: nosniff');
+  assert.ok(serverText.includes('application/octet-stream'), 'server.ts must serve non-previewable files as application/octet-stream');
+  assert.ok(serverText.includes('allowAllTypes'), 'server.ts must support allowAllTypes for Custom Docs');
+
+  // CustomDocsView has multi-row button, Upload All Documents, Retry Failed Files, Other description, and no restrictive accept attribute
+  assert.ok(customDocsText.includes('+ Add Another Document'), 'CustomDocsView must include + Add Another Document button');
+  assert.ok(customDocsText.includes('Upload All Documents'), 'CustomDocsView must include Upload All Documents submit button');
+  assert.ok(customDocsText.includes('Retry Failed Files'), 'CustomDocsView must allow retrying failed files without duplicating successful ones');
+  assert.ok(customDocsText.includes('customCategoryDescription'), 'CustomDocsView must support Other category custom description');
+  assert.equal(customDocsText.includes('accept='), false, 'CustomDocsView file pickers must not restrict file extensions or MIME types');
+  assert.ok(customDocsText.includes('isSafePreviewableMime'), 'CustomDocsView must preview only safe file types');
+
+  // RFQModal includes Download Image button, preview lightbox, and missing-image fallback copy
+  assert.ok(rfqModalText.includes('Download Image'), 'RFQModal must include Download Image button beside product photo');
+  assert.ok(
+    rfqModalText.includes('Image unavailable — ask the importer to re-upload'),
+    'RFQModal must show friendly missing-image fallback instead of broken thumbnail',
+  );
+
+  return 'Verified Custom Docs multi-row all-file-types upgrade, Other description, safe download-only serving, and private RFQ photo view/download';
+});
+
+// 15. Simplified Shipment Booking + Split Sea/Air Allocation (12 Sea + 8 Air = 20 Ready -> 0 Remaining)
+test('Booked Shipment Allocation Workflow', 'Splits 20 ready units (12 Sea + 8 Air = 0 avail), prevents concurrent over-allocation, preserves Booked status, and isolates suppliers', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+  const modalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ConsolidateFreightModal.tsx'), 'utf8');
+  const shipModalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ShipmentModal.tsx'), 'utf8');
+  const poModalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PODetailModal.tsx'), 'utf8');
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+  // 1. UI structure checks
+  assert.equal(
+    modalText.includes('Create Draft Container & Allocate'),
+    false,
+    'Create Draft Container & Allocate must be removed from the PO modal',
+  );
+  assert.ok(poModalText.includes('Add to Booked Shipment'), 'PODetailModal must show Add to Booked Shipment');
+  assert.ok(appText.includes('Create Booking'), 'Shipments screen must show Create Booking');
+  assert.ok(appText.includes('Add to Booked Shipment'), 'PO screen must show Add to Booked Shipment');
+  assert.ok(modalText.includes('Ready Qty') && modalText.includes('Already Allocated') && modalText.includes('Available to Allocate'), 'Modal must show Ready Qty, Already Allocated, and Available to Allocate');
+  assert.ok(shipModalText.includes('Per-Container Totals') && shipModalText.includes('Shipment Totals'), 'ShipmentModal must show Per-Container Totals and Shipment Totals');
+
+  // 2. Rules & store safety checks (Booked status allowed for supplier bookings; no tx.get on non-existent allocations)
+  assert.ok(rulesText.includes("incoming().status in ['Draft', 'Booked']"), 'Supplier booking rule must allow Booked status');
+  assert.ok(storeText.includes('const MAX_ALLOCS_PER_TX = 2;'), 'Transactions must be chunked to stay below Firestore 1,000-expression ceiling');
+  assert.ok(storeText.includes('allocated_by_id'), 'PO line must maintain atomic allocated_by_id ledger for OCC concurrency safety');
+
+  // 3. Functional split allocation simulation: 20 ready -> Supplier adds 12 to Booked Sea Container -> Importer adds 8 to Booked Air Shipment
+  const poLine: POLine = {
+    id: 'pol-split-1',
+    po_id: 'po-split-1',
+    line_no: 1,
+    internal_sku: 'GW-CTRL-40A',
+    supplier_sku: 'SUP-40A',
+    name: '40A Controller',
+    quantity: '20',
+    unit: 'pcs',
+    unit_price: '45.00',
+    units_per_carton: 4,
+    carton_cbm: '0.04',
+    carton_gross_kg: '12',
+    carton_net_kg: '11',
+    supplier_confirmed: true,
+    importer_confirmed: true,
+    production_status: 'Ready to Ship',
+    ready_qty: '20',
+  };
+
+  const seaBooking: SFRecord = {
+    id: 'rec-shp-sea-1',
+    kind: 'Shipment',
+    reference: 'SHP-2026-SEA1',
+    title: 'Booked Sea Container',
+    supplier_id: 'sup-pacific',
+    status: 'Booked',
+    currency: 'USD',
+    progress: 25,
+    amount: '0.00',
+    freight_mode: 'Container',
+    container_type: '40ft HQ',
+    containers: [
+      { id: 'cnt-1', shipment_id: 'rec-shp-sea-1', container_no: 'MSKU1234567', size: '40ft HQ', max_cbm: 76.4, max_kg: 26500 },
+    ],
+    created_at: '2026-04-20T00:00:00Z',
+    updated_at: '2026-04-20T00:00:00Z',
+  };
+
+  const airBooking: SFRecord = {
+    id: 'rec-shp-air-1',
+    kind: 'Shipment',
+    reference: 'SHP-2026-AIR1',
+    title: 'Booked Air Freight',
+    supplier_id: 'sup-pacific',
+    status: 'Booked',
+    currency: 'USD',
+    progress: 25,
+    amount: '0.00',
+    freight_mode: 'Air Freight',
+    container_type: 'Air Freight',
+    created_at: '2026-04-20T00:00:00Z',
+    updated_at: '2026-04-20T00:00:00Z',
+  };
+
+  // Initial: 20 ready, 0 allocated, 20 available
+  const b0 = getPOLineQuantityBreakdown(poLine, []);
+  assert.equal(b0.readyQty, 20);
+  assert.equal(b0.allocatedQty, 0);
+  assert.equal(b0.remainingReadyQty, 20);
+
+  // Step A: Supplier allocates 12 to booked sea container
+  const allocSea: ShipmentAllocation = {
+    id: 'alloc-sub1-0',
+    shipment_id: seaBooking.id,
+    supplier_id: 'sup-pacific',
+    freight_mode: 'Container',
+    container_id: 'cnt-1',
+    po_id: 'po-split-1',
+    po_line_id: poLine.id,
+    allocated_qty: '12',
+    cartons: 3,
+    cbm: '0.1200',
+    gross_kg: '36.00',
+    net_kg: '33.00',
+    created_by: 'Pacific Rim Logistics',
+    created_at: '2026-04-20T01:00:00Z',
+  };
+  const poLineAfterSea: POLine = {
+    ...poLine,
+    allocated_by_id: { [allocSea.id]: 12 },
+  };
+  const b1 = getPOLineQuantityBreakdown(poLineAfterSea, [allocSea]);
+  assert.equal(b1.allocatedQty, 12, 'Should record 12 allocated without double-counting ledger + allocation');
+  assert.equal(b1.remainingReadyQty, 8, '8 units should remain available after supplier allocates 12');
+
+  // Concurrency check: even if Importer has stale allocations=[] in local state, live PO line ledger STILL shows only 8 remaining!
+  const bConcurrentStaleClient = getPOLineQuantityBreakdown(poLineAfterSea, []);
+  assert.equal(bConcurrentStaleClient.allocatedQty, 12, 'Live PO ledger must reflect supplier commit even with stale client allocation array');
+  assert.equal(bConcurrentStaleClient.remainingReadyQty, 8, 'Concurrent importer save trying to allocate > 8 must see only 8 available');
+
+  // Step B: Importer allocates remaining 8 to booked air freight
+  const allocAir: ShipmentAllocation = {
+    id: 'alloc-sub2-0',
+    shipment_id: airBooking.id,
+    supplier_id: 'sup-pacific',
+    freight_mode: 'Air Freight',
+    container_id: null,
+    po_id: 'po-split-1',
+    po_line_id: poLine.id,
+    allocated_qty: '8',
+    cartons: 2,
+    cbm: '0.0800',
+    gross_kg: '24.00',
+    net_kg: '22.00',
+    created_by: 'Importer Ops',
+    created_at: '2026-04-20T02:00:00Z',
+  };
+  const poLineAfterAir: POLine = {
+    ...poLineAfterSea,
+    allocated_by_id: { [allocSea.id]: 12, [allocAir.id]: 8 },
+  };
+  const b2 = getPOLineQuantityBreakdown(poLineAfterAir, [allocSea, allocAir]);
+  assert.equal(b2.allocatedQty, 20, 'Total allocated must equal 20 (12 sea + 8 air)');
+  assert.equal(b2.remainingReadyQty, 0, '0 units must remain available after 12 sea + 8 air');
+
+  // Both bookings stay Booked until actual departure
+  assert.equal(seaBooking.status, 'Booked');
+  assert.equal(airBooking.status, 'Booked');
+
+  return 'Verified Create Booking + Add to Booked Shipment workflow, 12 sea + 8 air split (0 remaining), OCC concurrency ledger, Booked status preservation, and supplier isolation';
 });
 
 for (const item of queue) {

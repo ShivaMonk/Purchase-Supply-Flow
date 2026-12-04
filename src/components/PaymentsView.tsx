@@ -1,7 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { BadgeDollarSign, CheckCircle2, CreditCard, Download, FileImage, Plus, Search, X } from 'lucide-react';
 import { uploadFilesAsMediaAttachments } from '../lib/fileUpload';
-import { formatDateTimeInTimezone, NZ_TIMEZONE } from '../lib/timezone';
+import { detectBrowserTimeZone, formatDateTimeInTimezone } from '../lib/timezone';
 import type { CurrencyCode, MediaAttachment, PaymentInstallment, SFRecord, Supplier } from '../lib/types';
 import { AuthorizedDownloadButton, AuthorizedImage } from './AuthorizedMedia';
 
@@ -44,7 +44,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   isStaff,
   canWritePayment,
   canConfirmPayment,
-  viewerTimezone = NZ_TIMEZONE,
+  viewerTimezone = detectBrowserTimeZone(),
   onRecordPayment,
   onConfirmPaymentReceipt,
   onOpenSupplierCredits,
