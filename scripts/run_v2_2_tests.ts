@@ -924,17 +924,30 @@ test('Supplier Draft Container & Allocate', 'Aligns shipping permission, enforce
     'profileSupplierCanShip must not grant shipping bypass via quote permission',
   );
 
-  const allocCreateBlock = rulesText.match(/function canCreateAllocationWithProfile\(p\) \{[\s\S]*?\n    \}/);
-  assert.ok(allocCreateBlock, 'canCreateAllocationWithProfile must exist');
+  const allocCreateBlock = rulesText.match(/function canCreateAllocationFast\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(allocCreateBlock, 'canCreateAllocationFast must exist');
   assert.ok(
     allocCreateBlock[0].includes('shp.supplier_id == p.supplier_id') &&
-      allocCreateBlock[0].includes('let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;'),
-    'Supplier allocation must verify target Shipment belongs to supplier company with deduplicated getAfter',
+      allocCreateBlock[0].includes('let shp = get(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;'),
+    'Supplier allocation must verify target Shipment belongs to supplier company with direct get()',
   );
   assert.ok(
     allocCreateBlock[0].includes('po.supplier_id == p.supplier_id') &&
-      allocCreateBlock[0].includes('let po = getAfter(/databases/$(database)/documents/records/$(incoming().po_id)).data;'),
-    'Supplier allocation must verify target PO belongs to supplier company with deduplicated getAfter',
+      allocCreateBlock[0].includes('let po = get(/databases/$(database)/documents/records/$(incoming().po_id)).data;'),
+    'Supplier allocation must verify target PO belongs to supplier company with direct get()',
+  );
+  assert.equal(
+    allocCreateBlock[0].includes('getAfter('),
+    false,
+    'canCreateAllocationFast must not use getAfter() inside allocation transactions',
+  );
+
+  const poUpdateBlock = rulesText.match(/function canUpdatePoFast\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(poUpdateBlock, 'canUpdatePoFast must exist');
+  assert.ok(
+    poUpdateBlock[0].includes("profilePermTrue(p, 'orders')") &&
+      poUpdateBlock[0].includes("(!('amount' in existing()) || incoming().amount == existing().amount)"),
+    'canUpdatePoFast must support supplier shipping/confirm/production/admin-allocated orders and safe amount guard',
   );
 
   assert.ok(
@@ -946,7 +959,7 @@ test('Supplier Draft Container & Allocate', 'Aligns shipping permission, enforce
     'ConsolidateFreightModal must await submission so failures keep modal & selections open with inline error',
   );
 
-  return 'Verified supplier shipping permission alignment, cross-company PO/Shipment isolation, deduplicated getAfter budget optimization, and inline modal error handling';
+  return 'Verified supplier shipping permission alignment, cross-company PO/Shipment isolation, flattened fast transaction rules, and inline modal error handling';
 });
 
 // 14. Custom Docs Multi-Row All-File-Types + Private Attachment Auth Security
@@ -1532,6 +1545,61 @@ test(
     assert.ok(serverText.includes("app.post('/api/uploads/bind'"), 'Server must expose /api/uploads/bind for disk fallback files');
 
     return 'Verified Firestore /private_files persistent chunk storage, strict tenant isolation, RFQ save binding, and Express fallback';
+  },
+);
+
+// 20. Supplier Add-to-Booked-Shipment Transaction Fields & Admin-Allocated Roles/Authorities Parity
+test(
+  'Supplier Booked Allocation & Role Parity',
+  'Validates supplier Add to Booked Shipment payload fields, PO update keys, and admin-allocated authority parity across all 5 roles',
+  () => {
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    const permText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/permissions.ts'), 'utf8');
+
+    // Every role can receive every authority when allocated by Administrator
+    assert.ok(
+      permText.includes('export function getAuthorityKeysForRole(_role?: BaseRole): PermissionKey[] {\n  return ALL_AUTHORITY_KEYS;\n}'),
+      'getAuthorityKeysForRole must expose all 16 authorities for admin allocation across every user/role',
+    );
+
+    // Rules honour admin-allocated shipping across all 5 team_roles in create shipment + create allocation + update PO
+    const createShpBlock = rulesText.match(/function canCreateShipmentWithProfileFast\(p, d\) \{[\s\S]*?\n    \}/);
+    assert.ok(createShpBlock && createShpBlock[0].includes("profilePermTrue(p, 'shipping')"));
+
+    const createAllocBlock = rulesText.match(/function canCreateAllocationFast\(p\) \{[\s\S]*?\n    \}/);
+    assert.ok(
+      createAllocBlock &&
+        createAllocBlock[0].includes("profilePermTrue(p, 'shipping')") &&
+        createAllocBlock[0].includes("profilePermTrue(p, 'orders')"),
+    );
+
+    // Defensive field bounds in firestoreStore.ts match isValidAllocation
+    assert.ok(storeText.includes("const safeFreightMode =\n              (alloc.freight_mode || liveShipment.freight_mode) === 'Air Freight' ? 'Air Freight' : 'Container';"));
+    assert.ok(storeText.includes("const safeCreatedBy = (alloc.created_by || 'User').trim().slice(0, 120) || 'User';"));
+    assert.ok(storeText.includes("const safeCbm = String(alloc.cbm ?? '0').trim().slice(0, 32) || '0';"));
+    assert.ok(storeText.includes('[AllocateReadyItems] Transaction failed:'));
+
+    // Required allocation keys exist in firestoreStore tx.set
+    for (const reqKey of [
+      'id:',
+      'shipment_id:',
+      'supplier_id:',
+      'po_id:',
+      'po_line_id:',
+      'allocated_qty:',
+      'cartons:',
+      'cbm:',
+      'gross_kg:',
+      'net_kg:',
+      'created_by:',
+      'created_at:',
+      'createdAt:',
+    ]) {
+      assert.ok(storeText.includes(reqKey), `Allocation tx.set missing required key ${reqKey}`);
+    }
+
+    return 'Verified supplier Add to Booked Shipment rules, defensive allocation field guards, and admin-allocated authority parity across all roles';
   },
 );
 

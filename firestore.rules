@@ -231,30 +231,37 @@ service cloud.firestore {
         );
     }
 
-    function canUpdatePoTargetedWithProfile(p) {
-      return (
+    function canUpdatePoFast(p) {
+      return p.approval_status == 'approved' && (
+        (
+          (p.role == 'importer' || p.role == 'employee') &&
           (
-            profileIsImporterAdmin(p) ||
-            profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-            profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing']) ||
-            profileStaffCanShip(p)
+            (p.role == 'importer' && p.team_role == 'admin') ||
+            (!profilePermFalse(p, 'orders') && ((('team_role' in p) && p.team_role in ['admin', 'purchasing']) || profilePermTrue(p, 'orders'))) ||
+            (!profilePermFalse(p, 'confirm') && ((('team_role' in p) && p.team_role in ['admin', 'purchasing']) || profilePermTrue(p, 'confirm'))) ||
+            (!profilePermFalse(p, 'shipping') && ((('team_role' in p) && p.team_role in ['admin', 'accounts', 'sales', 'logistics']) || profilePermTrue(p, 'shipping')))
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
           ])
         ) ||
         (
-          profileIsOwnSupplier(p, existing().supplier_id) &&
+          p.role == 'supplier' &&
+          p.supplier_id is string &&
+          p.supplier_id.size() >= 1 &&
+          p.supplier_id == existing().supplier_id &&
           (
-            profileSupplierHasPerm(p, 'confirm', ['admin', 'purchasing', 'sales', 'logistics']) ||
-            profileSupplierHasPerm(p, 'production', ['admin', 'purchasing', 'sales', 'logistics']) ||
-            profileSupplierCanShip(p)
+            (!profilePermFalse(p, 'confirm') && ((('team_role' in p) && p.team_role in ['admin', 'purchasing', 'sales', 'logistics']) || profilePermTrue(p, 'confirm'))) ||
+            (!profilePermFalse(p, 'production') && ((('team_role' in p) && p.team_role in ['admin', 'purchasing', 'sales', 'logistics']) || profilePermTrue(p, 'production'))) ||
+            (!profilePermFalse(p, 'shipping') && ((('team_role' in p) && p.team_role in ['admin', 'accounts', 'sales', 'logistics']) || profilePermTrue(p, 'shipping'))) ||
+            profilePermTrue(p, 'orders')
           ) &&
-          incoming().amount == existing().amount &&
+          (!('amount' in existing()) || incoming().amount == existing().amount) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'po_lines', 'status', 'progress', 'updated_at', 'updatedAt'
           ])
-        );
+        )
+      );
     }
 
     function canUpdateShipmentFast(p) {
@@ -379,27 +386,40 @@ service cloud.firestore {
         );
     }
 
-    function canCreateAllocationWithProfile(p) {
-      let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
-      let po = getAfter(/databases/$(database)/documents/records/$(incoming().po_id)).data;
-      return shp.kind == 'Shipment' &&
+    function canCreateAllocationFast(p) {
+      let shp = get(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
+      let po = get(/databases/$(database)/documents/records/$(incoming().po_id)).data;
+      return p.approval_status == 'approved' &&
+        shp.kind == 'Shipment' &&
         po.kind == 'PO' &&
         (
-          profileStaffCanShip(p) ||
-          profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
           (
-            profileIsOwnSupplier(p, incoming().supplier_id) &&
-            profileSupplierCanShip(p) &&
+            (p.role == 'importer' || p.role == 'employee') &&
+            (
+              (p.role == 'importer' && p.team_role == 'admin') ||
+              (!profilePermFalse(p, 'shipping') && ((('team_role' in p) && p.team_role in ['admin', 'accounts', 'sales', 'logistics']) || profilePermTrue(p, 'shipping'))) ||
+              (!profilePermFalse(p, 'orders') && ((('team_role' in p) && p.team_role in ['admin', 'purchasing']) || profilePermTrue(p, 'orders')))
+            )
+          ) ||
+          (
+            p.role == 'supplier' &&
+            p.supplier_id is string &&
+            p.supplier_id.size() >= 1 &&
+            incoming().supplier_id == p.supplier_id &&
             shp.supplier_id == p.supplier_id &&
-            po.supplier_id == p.supplier_id
+            po.supplier_id == p.supplier_id &&
+            (
+              (!profilePermFalse(p, 'shipping') && ((('team_role' in p) && p.team_role in ['admin', 'accounts', 'sales', 'logistics']) || profilePermTrue(p, 'shipping'))) ||
+              profilePermTrue(p, 'orders')
+            )
           )
         );
     }
 
     function canSupplierUpdateAllocationWithProfile(p) {
-      let shp = getAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
+      let shp = get(/databases/$(database)/documents/records/$(incoming().shipment_id)).data;
       return profileIsOwnSupplier(p, existing().supplier_id) &&
-        profileSupplierCanShip(p) &&
+        (profileSupplierCanShip(p) || profilePermTrue(p, 'orders')) &&
         shp.kind == 'Shipment' &&
         shp.supplier_id == p.supplier_id;
     }
@@ -847,15 +867,16 @@ service cloud.firestore {
     }
 
     function isValidPoUpdateFields(data) {
-      return isReqStr(data, 'status', 1, 64) &&
+      return data.keys().size() <= 40 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 64 &&
         (!('progress' in data) || data.progress == null || (data.progress is number && data.progress >= 0 && data.progress <= 100)) &&
-        isOptStr(data, 'amount', 32) &&
-        isOptStr(data, 'due', 40) &&
-        isOptStr(data, 'eta', 40) &&
-        isOptStr(data, 'details', 10000) &&
-        isOptStr(data, 'catalogue_synced_at', 64) &&
-        isOptMapList(data, 'po_lines', 500) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
+        (!('amount' in data) || data.amount == null || (data.amount is string && data.amount.size() <= 64)) &&
+        (!('due' in data) || data.due == null || (data.due is string && data.due.size() <= 64)) &&
+        (!('eta' in data) || data.eta == null || (data.eta is string && data.eta.size() <= 64)) &&
+        (!('details' in data) || data.details == null || (data.details is string && data.details.size() <= 20000)) &&
+        (!('catalogue_synced_at' in data) || data.catalogue_synced_at == null || (data.catalogue_synced_at is string && data.catalogue_synced_at.size() <= 64)) &&
+        (!('po_lines' in data) || data.po_lines == null || (data.po_lines is list && data.po_lines.size() <= 500)) &&
+        (!('updated_at' in data) || (data.updated_at is string && data.updated_at.size() <= 64)) &&
         ('updatedAt' in data) && data.updatedAt is timestamp;
     }
 
@@ -1086,26 +1107,20 @@ service cloud.firestore {
           'created_by', 'created_at', 'createdAt', 'updatedAt'
         ]) &&
         data.id == allocationId &&
-        isReqStr(data, 'shipment_id', 1, 128) && isValidId(data.shipment_id) &&
-        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isValidId(data.shipment_id) &&
+        isValidId(data.supplier_id) &&
+        isValidId(data.po_id) &&
         (!('freight_mode' in data) || data.freight_mode == null || data.freight_mode in ['Container', 'Air Freight']) &&
-        isOptStr(data, 'container_id', 128) &&
-        isReqStr(data, 'po_id', 1, 128) && isValidId(data.po_id) &&
-        isReqStr(data, 'po_line_id', 1, 128) &&
-        isReqStr(data, 'allocated_qty', 1, 32) &&
+        (!('container_id' in data) || data.container_id == null || (data.container_id is string && data.container_id.size() <= 128)) &&
+        data.po_line_id is string && data.po_line_id.size() >= 1 && data.po_line_id.size() <= 128 &&
+        data.allocated_qty is string && data.allocated_qty.size() >= 1 && data.allocated_qty.size() <= 32 &&
         data.cartons is number && data.cartons >= 0 && data.cartons <= 1000000 &&
-        isReqStr(data, 'cbm', 1, 32) &&
-        isReqStr(data, 'gross_kg', 1, 32) &&
-        isReqStr(data, 'net_kg', 1, 32) &&
-        isOptStr(data, 'received_qty', 32) &&
-        isOptStr(data, 'damaged_qty', 32) &&
-        isOptStr(data, 'missing_qty', 32) &&
-        isOptStr(data, 'wrong_item_qty', 32) &&
-        isOptStr(data, 'receiving_notes', 1000) &&
-        isOptStr(data, 'received_by', 120) &&
-        isOptStr(data, 'received_at', 64) &&
-        isReqStr(data, 'created_by', 1, 120) &&
-        isReqStr(data, 'created_at', 1, 64) &&
+        data.cbm is string && data.cbm.size() >= 1 && data.cbm.size() <= 32 &&
+        data.gross_kg is string && data.gross_kg.size() >= 1 && data.gross_kg.size() <= 32 &&
+        data.net_kg is string && data.net_kg.size() >= 1 && data.net_kg.size() <= 32 &&
+        (!('receiving_notes' in data) || data.receiving_notes == null || (data.receiving_notes is string && data.receiving_notes.size() <= 1000)) &&
+        data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 120 &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64 &&
         data.createdAt is timestamp &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -1845,7 +1860,7 @@ service cloud.firestore {
                   'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
                 ])
               ) ||
-              (hasProfile() && canUpdatePoTargetedWithProfile(myProfile()))
+              (hasProfile() && canUpdatePoFast(myProfile()))
             )
           ) ||
           (
@@ -1895,10 +1910,10 @@ service cloud.firestore {
         (
           (
             isBootstrapAdmin() &&
-            existsAfter(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
-            existsAfter(/databases/$(database)/documents/records/$(incoming().po_id))
+            exists(/databases/$(database)/documents/records/$(incoming().shipment_id)) &&
+            exists(/databases/$(database)/documents/records/$(incoming().po_id))
           ) ||
-          (hasProfile() && canCreateAllocationWithProfile(myProfile()))
+          (hasProfile() && canCreateAllocationFast(myProfile()))
         );
 
       allow update: if isEmailVerified() &&

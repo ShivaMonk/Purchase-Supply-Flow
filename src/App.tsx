@@ -2442,6 +2442,13 @@ export default function App() {
       mergedMultiSupplierIds: isStaff
         ? Array.from(new Set([shp?.supplier_id || supId, ...(shp?.multi_supplier_ids || []), supId].filter(Boolean)))
         : [supId],
+      actorDiagnostics: {
+        role: activeProfile.role,
+        team_role: activeProfile.team_role,
+        approval_status: activeProfile.approval_status,
+        shipping_perm: activeProfile.permissions?.shipping,
+        email_verified: Boolean(authUser?.emailVerified),
+      },
     });
 
     logActivity(
@@ -2925,6 +2932,13 @@ export default function App() {
         actorSide: isStaff ? 'importer' : 'supplier',
         actorSupplierId: isStaff ? null : effectiveSupplierId,
         mergedMultiSupplierIds: multiSupIds,
+        actorDiagnostics: {
+          role: activeProfile.role,
+          team_role: activeProfile.team_role,
+          approval_status: activeProfile.approval_status,
+          shipping_perm: activeProfile.permissions?.shipping,
+          email_verified: Boolean(authUser?.emailVerified),
+        },
       });
     } else if (newShipmentRecord) {
       await createShipmentBookingInFirestore({

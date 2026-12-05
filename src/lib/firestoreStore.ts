@@ -1125,6 +1125,13 @@ export interface AtomicAllocateReadyItemsParams {
   actorSupplierId?: string | null;
   resetTargetConfirmation?: boolean;
   mergedMultiSupplierIds?: string[];
+  actorDiagnostics?: {
+    role?: string;
+    team_role?: string;
+    approval_status?: string;
+    shipping_perm?: boolean | undefined;
+    email_verified?: boolean;
+  };
 }
 
 /**
@@ -1155,6 +1162,7 @@ export async function allocateReadyItemsTransactionInFirestore(
     actorSupplierId,
     resetTargetConfirmation,
     mergedMultiSupplierIds,
+    actorDiagnostics,
   } = params;
 
   if (actorSide === 'supplier') {
@@ -1185,6 +1193,7 @@ export async function allocateReadyItemsTransactionInFirestore(
       actorSide,
       actorSupplierId,
       existingRecordIds,
+      actorDiagnostics,
     });
   }
 
@@ -1308,26 +1317,32 @@ export async function allocateReadyItemsTransactionInFirestore(
 
           // 3. Write each new allocation document
           for (const alloc of pendingChunk) {
+            const safeFreightMode =
+              (alloc.freight_mode || liveShipment.freight_mode) === 'Air Freight' ? 'Air Freight' : 'Container';
+            const safeCreatedBy = (alloc.created_by || 'User').trim().slice(0, 120) || 'User';
+            const safeCbm = String(alloc.cbm ?? '0').trim().slice(0, 32) || '0';
+            const safeGrossKg = String(alloc.gross_kg ?? '0').trim().slice(0, 32) || '0';
+            const safeNetKg = String(alloc.net_kg ?? '0').trim().slice(0, 32) || '0';
             tx.set(
               doc(db, 'allocations', alloc.id),
               stripUndefined({
                 id: alloc.id,
                 shipment_id: alloc.shipment_id,
                 supplier_id: alloc.supplier_id,
-                freight_mode: alloc.freight_mode || liveShipment.freight_mode || 'Container',
+                freight_mode: safeFreightMode,
                 container_id:
-                  (alloc.freight_mode || liveShipment.freight_mode) === 'Air Freight'
+                  safeFreightMode === 'Air Freight'
                     ? null
                     : alloc.container_id || liveShipment.containers?.[0]?.id || null,
                 po_id: alloc.po_id,
                 po_line_id: alloc.po_line_id,
-                allocated_qty: String(alloc.allocated_qty),
-                cartons: Number(alloc.cartons || 0),
-                cbm: String(alloc.cbm),
-                gross_kg: String(alloc.gross_kg),
-                net_kg: String(alloc.net_kg),
-                created_by: alloc.created_by.slice(0, 120),
-                created_at: alloc.created_at,
+                allocated_qty: String(alloc.allocated_qty).slice(0, 32),
+                cartons: Math.max(0, Math.min(1000000, Number(alloc.cartons || 0))),
+                cbm: safeCbm,
+                gross_kg: safeGrossKg,
+                net_kg: safeNetKg,
+                created_by: safeCreatedBy,
+                created_at: (alloc.created_at || now).slice(0, 64),
                 createdAt: serverTimestamp(),
               }),
             );
@@ -1424,12 +1439,24 @@ export async function allocateReadyItemsTransactionInFirestore(
         if (rawMsg.startsWith('Step failed (')) {
           throw error instanceof Error ? error : new Error(rawMsg);
         }
+        const diagSummary = actorDiagnostics
+          ? ` [role=${actorDiagnostics.role || '?'}, team=${actorDiagnostics.team_role || '?'}, approved=${actorDiagnostics.approval_status || '?'}, shipPerm=${String(actorDiagnostics.shipping_perm)}, verified=${String(actorDiagnostics.email_verified)}, sup=${actorSupplierId || chunk[0]?.supplier_id || '?'}]`
+          : '';
+        console.error('[AllocateReadyItems] Transaction failed:', {
+          chunkAllocPaths,
+          poId,
+          targetShipmentId,
+          code,
+          actorSide,
+          actorSupplierId,
+          actorDiagnostics,
+        });
         if (code === 'permission-denied' || rawMsg.toLowerCase().includes('permission')) {
           throw new Error(
-            `Step failed (Save Allocations ${chunkAllocPaths} & Update PO records/${poId} -> Booking records/${targetShipmentId}) [${code}]: ${rawMsg}. Verify your account has shipping permission and all selected PO lines and bookings belong to your company.`,
+            `Step failed (Save Allocations ${chunkAllocPaths} & Update PO records/${poId} -> Booking records/${targetShipmentId}) [${code}]: ${rawMsg}.${diagSummary} Verify your account has shipping permission and all selected PO lines and bookings belong to your company.`,
           );
         }
-        throw new Error(`Step failed (Save Allocations ${chunkAllocPaths} / records/${poId}) [${code}]: ${rawMsg}`);
+        throw new Error(`Step failed (Save Allocations ${chunkAllocPaths} / records/${poId}) [${code}]: ${rawMsg}${diagSummary}`);
       }
     }
   }
