@@ -10,18 +10,23 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  isConfirmedPurchaseOrder,
+  isNewSkuPlaceholder,
+  isSameCatalogueProductForPoLine,
   normalizeSku,
   skuIndexDocId,
   upsertSupplierSkuMapping,
   type CleanupCandidate,
 } from './catalogueEngine';
 import {
+  computeShipmentReceivingUpdates,
   derivePOHeaderStatus,
   derivePOLineStatus,
   getPOLineQuantityBreakdown,
   isShipmentEligibleForAllocation,
   parseNonNegativeQty,
   parsePositiveQty,
+  type ReceivingLineInput,
 } from './procurementWorkflow';
 import type {
   AccessRequest,
@@ -549,9 +554,14 @@ export async function syncSupplierProductsForMasterProduct(product: CataloguePro
     try {
       const existingSnap = await getDoc(spRef);
       if (existingSnap.exists()) {
-        const { id: _id, product_id: _pid, supplier_id: _sid, created_at: _c, ...updateFields } = projection;
-        await updateDoc(spRef, {
-          ...updateFields,
+        const existingSp = existingSnap.data() as Record<string, unknown>;
+        await setDoc(spRef, {
+          ...projection,
+          created_at:
+            typeof existingSp.created_at === 'string' && existingSp.created_at.trim()
+              ? existingSp.created_at
+              : projection.created_at,
+          createdAt: existingSp.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -629,6 +639,9 @@ export function sanitizeProductForFirestore(product: CatalogueProduct): Record<s
 }
 
 export async function saveProductInFirestore(product: CatalogueProduct, isUpdate: boolean): Promise<void> {
+  if (isNewSkuPlaceholder(product.internal_sku)) {
+    throw new Error('INVALID_SKU: Internal SKU cannot be a placeholder ("new" / "New SKU"). Please enter a unique SKU.');
+  }
   const path = `products/${product.id}`;
   const base = sanitizeProductForFirestore(product);
   const skuKey = skuIndexDocId(product.internal_sku);
@@ -667,14 +680,18 @@ export async function saveProductInFirestore(product: CatalogueProduct, isUpdate
               `DUPLICATE_SKU: Internal SKU "${normalizeSku(product.internal_sku)}" already exists in the Product Catalogue.`,
             );
           }
+          const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
           tx.set(idxRef, {
             id: skuKey,
             normalized_sku: normalizeSku(product.internal_sku),
             internal_sku: product.internal_sku.trim().slice(0, 80),
             product_id: product.id,
-            created_at: product.created_at,
+            created_at:
+              existingIdx && typeof existingIdx.created_at === 'string' && existingIdx.created_at.trim()
+                ? existingIdx.created_at
+                : product.created_at,
             updated_at: product.updated_at,
-            createdAt: serverTimestamp(),
+            createdAt: existingIdx?.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
@@ -1543,16 +1560,7 @@ export async function transferAllocationInFirestore(params: {
   }
 }
 
-export interface ReceivingLineInput {
-  allocationId: string;
-  poId: string;
-  poLineId: string;
-  receivedQty: number;
-  damagedQty: number;
-  missingQty: number;
-  wrongItemQty: number;
-  notes: string;
-}
+export type { ReceivingLineInput };
 
 export async function recordShipmentReceivingBatchInFirestore(params: {
   shipmentId: string;
@@ -1560,33 +1568,29 @@ export async function recordShipmentReceivingBatchInFirestore(params: {
   receivingLines: ReceivingLineInput[];
   affectedPOs: SFRecord[];
   allAllocations: ShipmentAllocation[];
+  allShipments?: SFRecord[];
   alert: AlertItem & { supplier_id: string };
   activity: ActivityEntry & { supplier_id: string };
 }): Promise<{ completedPoRefs: string[]; updatedPoRefs: string[] }> {
-  const { shipmentId, receiverName, receivingLines, affectedPOs, allAllocations, alert, activity } = params;
+  const { shipmentId, receiverName, receivingLines, affectedPOs, allAllocations, allShipments, alert, activity } = params;
   const now = new Date().toISOString();
+  const safeReceiver = (receiverName || 'Importer').trim().slice(0, 120) || 'Importer';
   const batch = writeBatch(db);
-  const completedPoRefs: string[] = [];
-  const updatedPoRefs: string[] = [];
 
-  // 1. Update each allocation with receiving details
-  const receivingByAllocId = new Map(receivingLines.map((r) => [r.allocationId, r]));
-  const updatedAllAllocations: ShipmentAllocation[] = allAllocations.map((a) => {
-    const rec = receivingByAllocId.get(a.id);
-    if (!rec) return a;
-    return {
-      ...a,
-      received_qty: String(parseNonNegativeQty(rec.receivedQty)),
-      damaged_qty: String(parseNonNegativeQty(rec.damagedQty)),
-      missing_qty: String(parseNonNegativeQty(rec.missingQty)),
-      wrong_item_qty: String(parseNonNegativeQty(rec.wrongItemQty)),
-      receiving_notes: rec.notes.slice(0, 600),
-      received_by: receiverName.slice(0, 120),
-      received_at: now,
-    };
+  const computed = computeShipmentReceivingUpdates({
+    shipmentId,
+    supplierId: alert.supplier_id,
+    receiverName: safeReceiver,
+    receivingLines,
+    affectedPOs,
+    allAllocations,
+    allShipments,
+    now,
+    sanitizeImage: sanitizeAttachmentForFirestore,
   });
 
-  for (const r of receivingLines) {
+  // 1. Update each allocation with receiving details + required updatedAt serverTimestamp
+  for (const r of computed.dedupedReceivingLines) {
     batch.update(
       doc(db, 'allocations', r.allocationId),
       stripUndefined({
@@ -1594,86 +1598,32 @@ export async function recordShipmentReceivingBatchInFirestore(params: {
         damaged_qty: String(parseNonNegativeQty(r.damagedQty)),
         missing_qty: String(parseNonNegativeQty(r.missingQty)),
         wrong_item_qty: String(parseNonNegativeQty(r.wrongItemQty)),
-        receiving_notes: r.notes.slice(0, 600),
-        received_by: receiverName.slice(0, 120),
+        receiving_notes: (r.notes || '').slice(0, 600),
+        received_by: safeReceiver,
         received_at: now,
+        updatedAt: serverTimestamp(),
       }),
     );
   }
 
-  // 2. Update Shipment to Delivered
+  // 2. Update Shipment to Delivered (Importer-only)
   batch.update(doc(db, 'records', shipmentId), {
     status: 'Delivered',
     progress: 100,
     delivered_at: now,
-    delivered_by: receiverName.slice(0, 120),
+    delivered_by: safeReceiver,
     updated_at: now,
     updatedAt: serverTimestamp(),
   });
 
   // 3. Recompute each affected PO's cumulative received/discrepancy quantities and status
-  const deliveredShipmentMap = new Map<string, SFRecord>([
-    [
-      shipmentId,
-      {
-        id: shipmentId,
-        kind: 'Shipment',
-        reference: shipmentId,
-        title: shipmentId,
-        supplier_id: alert.supplier_id || '',
-        status: 'Delivered',
-        currency: 'USD',
-        progress: 100,
-        amount: '0',
-        created_at: now,
-        updated_at: now,
-      },
-    ],
-  ]);
-  for (const po of affectedPOs) {
-    const nextLines = (po.po_lines || []).map((line) => {
-      const lineAllocs = updatedAllAllocations.filter((a) => a.po_line_id === line.id);
-      const totalReceived = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.received_qty), 0);
-      const totalDamaged = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.damaged_qty), 0);
-      const totalMissing = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.missing_qty), 0);
-      const totalWrong = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.wrong_item_qty), 0);
-      const touched = receivingLines.some((r) => r.poLineId === line.id);
-      if (!touched) return line;
-
-      const updatedLine = {
-        ...line,
-        received_qty: String(totalReceived),
-        damaged_qty: String(totalDamaged),
-        missing_qty: String(totalMissing),
-        wrong_item_qty: String(totalWrong),
-        received_at: now,
-        received_by: receiverName.slice(0, 120),
-        product_image: line.product_image ? sanitizeAttachmentForFirestore(line.product_image) : null,
-      };
-      const breakdown = getPOLineQuantityBreakdown(updatedLine, updatedAllAllocations, deliveredShipmentMap);
-      return stripUndefined({
-        ...updatedLine,
-        production_status: breakdown.effectiveStatus,
-      });
-    }) as SFRecord['po_lines'];
-
-    const derived = derivePOHeaderStatus(
-      { ...po, po_lines: nextLines },
-      updatedAllAllocations,
-      deliveredShipmentMap,
-    );
-    if (derived.status === 'Completed') {
-      completedPoRefs.push(po.reference);
-    } else {
-      updatedPoRefs.push(po.reference);
-    }
-
+  for (const poUpdate of computed.poUpdates) {
     batch.update(
-      doc(db, 'records', po.id),
+      doc(db, 'records', poUpdate.poId),
       stripUndefined({
-        po_lines: nextLines,
-        status: derived.status,
-        progress: derived.progress,
+        po_lines: poUpdate.nextLines.map((l) => stripUndefined(l)),
+        status: poUpdate.status,
+        progress: poUpdate.progress,
         updated_at: now,
         updatedAt: serverTimestamp(),
       }),
@@ -1723,7 +1673,10 @@ export async function recordShipmentReceivingBatchInFirestore(params: {
     handleFirestoreError(error, OperationType.WRITE, `records/${shipmentId}`);
   }
 
-  return { completedPoRefs, updatedPoRefs };
+  return {
+    completedPoRefs: computed.completedPoRefs,
+    updatedPoRefs: computed.updatedPoRefs,
+  };
 }
 
 export async function createCustomDocInFirestore(entry: CustomDocument): Promise<void> {
@@ -2275,7 +2228,7 @@ export async function updateClaimWorkflowBatchInFirestore(
     );
   }
 
-  if (replRef && replacementPatch && replSnap?.exists()) {
+  if (replRef && replacementPatch && replSnap !== null && replSnap.exists()) {
     batch.update(
       replRef,
       stripUndefined({
@@ -2284,14 +2237,14 @@ export async function updateClaimWorkflowBatchInFirestore(
         updatedAt: serverTimestamp(),
       }),
     );
-  } else if (replRef && replacementFallback && !replSnap?.exists()) {
+  } else if (replRef && replacementFallback && replSnap !== null && !replSnap.exists()) {
     const cleanFallback = stripUndefined({
       id: replacementFallback.id,
       claim_id: replacementFallback.claim_id,
-      claim_ref: replacementFallback.claim_ref.slice(0, 120),
+      claim_ref: (replacementFallback.claim_ref || replacementFallback.claim_id).slice(0, 120),
       supplier_id: replacementFallback.supplier_id,
-      internal_sku: replacementFallback.internal_sku.slice(0, 80),
-      product_name: replacementFallback.product_name.slice(0, 200),
+      internal_sku: (replacementFallback.internal_sku || 'UNSPECIFIED-SKU').slice(0, 80),
+      product_name: (replacementFallback.product_name || 'Claimed Item').slice(0, 200),
       quantity: Math.max(1, Math.round(Number(replacementFallback.quantity || 1))),
       linked_po_id: replacementFallback.linked_po_id
         ? replacementFallback.linked_po_id.slice(0, 128)
@@ -2300,11 +2253,11 @@ export async function updateClaimWorkflowBatchInFirestore(
       linked_shipment_id: replacementFallback.linked_shipment_id
         ? replacementFallback.linked_shipment_id.slice(0, 128)
         : null,
-      shipment_ref: replacementFallback.shipment_ref.slice(0, 120),
+      shipment_ref: (replacementFallback.shipment_ref || 'Pending Shipment Allocation').slice(0, 120),
       status: replacementFallback.status,
       affects_po_payable: false,
       notes: (replacementFallback.notes || '').slice(0, 2000),
-      submitted_by: replacementFallback.submitted_by.slice(0, 120),
+      submitted_by: (replacementFallback.submitted_by || 'User').slice(0, 120),
       submitted_by_id: replacementFallback.submitted_by_id.slice(0, 128),
       submitted_at: replacementFallback.submitted_at.slice(0, 64),
       updated_at: replacementFallback.updated_at.slice(0, 64),
@@ -2335,8 +2288,8 @@ export async function updateClaimWorkflowBatchInFirestore(
       id: activity.id,
       happened_at: activity.happened_at,
       actor_id: activity.actor_id,
-      actor_name: activity.actor_name.slice(0, 120),
-      actor_role: activity.actor_role.slice(0, 80),
+      actor_name: (activity.actor_name || 'User').slice(0, 120),
+      actor_role: (activity.actor_role || 'Member').slice(0, 80),
       actor_country: activity.actor_country?.slice(0, 80),
       actor_timezone: activity.actor_timezone?.slice(0, 80),
       actor_local_datetime: activity.actor_local_datetime?.slice(0, 80),
@@ -2568,6 +2521,7 @@ export interface SyncConfirmedPoResult {
   createdSkus: string[];
   updatedSkus: string[];
   flaggedSpecMismatchSkus: string[];
+  skippedPlaceholderSkus: string[];
   linkedLineProductIds: Record<string, string>;
 }
 
@@ -2576,7 +2530,8 @@ export interface SyncConfirmedPoResult {
  * when a Purchase Order is Confirmed. Uses Firestore `runTransaction` on
  * `/sku_index/{skuKey}`, `/products/{productId}`, and deterministic
  * `/price_history/ph-cpo-{poId}-{lineId}` so repeat runs never duplicate
- * catalogue products or purchase history entries.
+ * catalogue products or purchase history entries, and never creates a
+ * catalogue entry named "New SKU".
  */
 export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
   po: SFRecord;
@@ -2589,6 +2544,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
   const createdSkus: string[] = [];
   const updatedSkus: string[] = [];
   const flaggedSpecMismatchSkus: string[] = [];
+  const skippedPlaceholderSkus: string[] = [];
   const linkedLineProductIds: Record<string, string> = {};
   const now = new Date().toISOString();
 
@@ -2600,8 +2556,15 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
   }
 
   for (const line of lines) {
+    if (isNewSkuPlaceholder(line.internal_sku)) {
+      skippedPlaceholderSkus.push(String(line.internal_sku || 'New SKU').trim());
+      continue;
+    }
     const normSku = normalizeSku(line.internal_sku).slice(0, 80);
-    if (!normSku) continue;
+    if (!normSku || isNewSkuPlaceholder(normSku)) {
+      if (normSku) skippedPlaceholderSkus.push(normSku);
+      continue;
+    }
     const skuKey = skuIndexDocId(normSku);
     const idxRef = doc(db, 'sku_index', skuKey);
     const fallbackExisting = existingByNorm.get(normSku);
@@ -2703,14 +2666,18 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
             updated_at: now,
           };
 
+          const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
           tx.set(idxRef, {
             id: skuKey,
             normalized_sku: normSku,
             internal_sku: normSku,
             product_id: targetProductId,
-            created_at: now,
+            created_at:
+              existingIdx && typeof existingIdx.created_at === 'string' && existingIdx.created_at.trim()
+                ? existingIdx.created_at
+                : now,
             updated_at: now,
-            createdAt: serverTimestamp(),
+            createdAt: existingIdx?.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
           tx.set(prodRef, {
@@ -2843,8 +2810,8 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
           updated_at: now,
         };
 
+        const existingProdRaw = prodSnap.data() as Record<string, unknown>;
         const sanitized = sanitizeProductForFirestore(mergedProduct);
-        const { id: _id, created_at: _c, ...updateFields } = sanitized;
 
         if (!idxSnap.exists()) {
           tx.set(idxRef, {
@@ -2852,14 +2819,23 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
             normalized_sku: normSku,
             internal_sku: existingProd.internal_sku,
             product_id: targetProductId,
-            created_at: existingProd.created_at || now,
+            created_at:
+              typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+                ? existingProd.created_at
+                : now,
             updated_at: now,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
-        tx.update(prodRef, {
-          ...updateFields,
+        tx.set(prodRef, {
+          ...sanitized,
+          id: targetProductId,
+          created_at:
+            typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+              ? existingProd.created_at
+              : now,
+          createdAt: existingProdRaw.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
         if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
@@ -2903,17 +2879,586 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
     }
   }
 
-  // Link resolved product_ids back to the PO lines and mark catalogue_synced_at
+  // Link resolved product_ids back to the PO lines and mark catalogue_synced_at only when no placeholder lines remain
   const updatedLines = lines.map((l) =>
     linkedLineProductIds[l.id] ? { ...l, product_id: linkedLineProductIds[l.id] } : l,
   );
-  await updateRecordInFirestore(po.id, {
+  const poPatch: Record<string, unknown> = {
     po_lines: updatedLines,
-    catalogue_synced_at: now,
     updated_at: now,
-  });
+  };
+  if (skippedPlaceholderSkus.length === 0) {
+    poPatch.catalogue_synced_at = now;
+  }
+  await updateRecordInFirestore(po.id, poPatch);
 
-  return { createdSkus, updatedSkus, flaggedSpecMismatchSkus, linkedLineProductIds };
+  return {
+    createdSkus,
+    updatedSkus,
+    flaggedSpecMismatchSkus,
+    skippedPlaceholderSkus,
+    linkedLineProductIds,
+  };
+}
+
+export interface RepairPoPlaceholderSkuResult {
+  repaired: boolean;
+  poId: string;
+  poRef: string;
+  lineId: string;
+  oldInternalSku: string;
+  newInternalSku: string;
+  productId: string | null;
+  catalogueMode: 'created' | 'updated' | 'skipped_unconfirmed';
+  cleanedPlaceholderProductId: string | null;
+  updatedSourceRfq: boolean;
+}
+
+/**
+ * Repairs an existing PO line whose Internal SKU is a placeholder ("new" / "New SKU")
+ * while keeping the existing PO line ID and all shipment/claim links intact:
+ * 1. Checks live Firestore (`/sku_index`, `/products`) and cached catalogue for a conflict first.
+ * 2. If the proposed SKU belongs to a DIFFERENT catalogue product (and was not explicitly linked
+ *    by the importer), throws `SKU_CONFLICT` so the importer can resolve it explicitly.
+ * 3. If the SKU is free or belongs to the same product (or explicitly linked), updates the PO line
+ *    in place (keeping `line.id`), reconciles the confirmed-PO catalogue entry (`products`, `sku_index`,
+ *    `supplier_products`, and deterministic `price_history`) without duplicating product or purchase
+ *    history, and removes any obsolete placeholder catalogue entry (`prod-sku_NEW` / `sku_NEW`).
+ */
+export async function repairPoPlaceholderSkuInFirestore(params: {
+  po: SFRecord;
+  lineId: string;
+  targetInternalSku: string;
+  linkExistingProductId?: string | null;
+  supplierName: string;
+  actorName: string;
+  existingCatalogue: CatalogueProduct[];
+  allRecords: SFRecord[];
+  isAdmin: boolean;
+}): Promise<RepairPoPlaceholderSkuResult> {
+  const {
+    po,
+    lineId,
+    targetInternalSku,
+    linkExistingProductId = null,
+    supplierName,
+    actorName,
+    existingCatalogue,
+    allRecords,
+    isAdmin,
+  } = params;
+
+  const trimmedTarget = String(targetInternalSku || '').trim();
+  const normSku = normalizeSku(trimmedTarget).slice(0, 80);
+  if (!normSku || isNewSkuPlaceholder(trimmedTarget) || isNewSkuPlaceholder(normSku)) {
+    throw new Error('INVALID_SKU: Please enter a valid non-placeholder Internal SKU.');
+  }
+
+  const lines = po.po_lines || [];
+  const targetLine = lines.find((l) => l.id === lineId);
+  if (!targetLine) {
+    throw new Error(`PO line ${lineId} not found on ${po.reference}.`);
+  }
+
+  const oldInternalSku = String(targetLine.internal_sku || '').trim();
+  const now = new Date().toISOString();
+  const skuKey = skuIndexDocId(normSku);
+  const idxRef = doc(db, 'sku_index', skuKey);
+  const deterministicProdId = `prod-${skuKey}`.slice(0, 128);
+  const safeLineSuffix = targetLine.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const safePoSuffix = po.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  const phId = `ph-cpo-${safePoSuffix}-${safeLineSuffix}`;
+  const phRef = doc(db, 'price_history', phId);
+
+  // 1. Live catalogue conflict check before writing anything
+  let existingTargetProduct: CatalogueProduct | null = null;
+  const cachedBySku =
+    existingCatalogue.find((p) => normalizeSku(p.normalized_sku || p.internal_sku) === normSku) || null;
+  try {
+    const liveIdxSnap = await getDoc(idxRef);
+    if (liveIdxSnap.exists()) {
+      const liveProdId = String(liveIdxSnap.data()?.product_id || '');
+      if (liveProdId) {
+        const liveProdSnap = await getDoc(doc(db, 'products', liveProdId));
+        if (liveProdSnap.exists()) {
+          existingTargetProduct = liveProdSnap.data() as CatalogueProduct;
+        }
+      }
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `sku_index/${skuKey}`);
+  }
+  if (!existingTargetProduct && cachedBySku) {
+    existingTargetProduct = cachedBySku;
+  }
+
+  if (existingTargetProduct) {
+    const explicitlyLinked = Boolean(linkExistingProductId && linkExistingProductId === existingTargetProduct.id);
+    const sameProduct =
+      explicitlyLinked || isSameCatalogueProductForPoLine(existingTargetProduct, po, targetLine, normSku);
+    if (!sameProduct) {
+      throw new Error(
+        `SKU_CONFLICT: Internal SKU "${normSku}" already belongs to catalogue product ${existingTargetProduct.internal_sku} (${existingTargetProduct.name}). Link that existing product or enter a unique Internal SKU.`,
+      );
+    }
+  }
+
+  // Locate any obsolete placeholder catalogue product (e.g. prod-sku_NEW) created for this placeholder line
+  const obsoleteCandidates: CatalogueProduct[] = [];
+  if (targetLine.product_id) {
+    const linked = existingCatalogue.find((p) => p.id === targetLine.product_id);
+    if (linked && isNewSkuPlaceholder(linked.internal_sku)) obsoleteCandidates.push(linked);
+  }
+  if (isNewSkuPlaceholder(oldInternalSku)) {
+    const oldNorm = normalizeSku(oldInternalSku);
+    const byOldSku = existingCatalogue.find(
+      (p) =>
+        isNewSkuPlaceholder(p.internal_sku) &&
+        normalizeSku(p.normalized_sku || p.internal_sku) === oldNorm &&
+        !obsoleteCandidates.some((c) => c.id === p.id),
+    );
+    if (byOldSku) obsoleteCandidates.push(byOldSku);
+  }
+  const obsoletePlaceholderProd = obsoleteCandidates[0] || null;
+
+  let resolvedProductId: string | null = existingTargetProduct?.id || null;
+  let catalogueMode: 'created' | 'updated' | 'skipped_unconfirmed' = 'skipped_unconfirmed';
+  let cleanedPlaceholderProductId: string | null = null;
+
+  // 2. If PO is confirmed, reconcile Master Catalogue & deterministic price_history without duplicating
+  if (isConfirmedPurchaseOrder(po)) {
+    let preservedRecordedAt = now;
+    let hadExistingPriceHistoryForLine = false;
+    let deletedPlaceholderPriceHistory = false;
+
+    try {
+      const existingPhSnap = await getDoc(phRef);
+      if (existingPhSnap.exists()) {
+        hadExistingPriceHistoryForLine = true;
+        const phData = existingPhSnap.data() as Record<string, unknown>;
+        if (typeof phData.recorded_at === 'string' && phData.recorded_at.trim()) {
+          preservedRecordedAt = phData.recorded_at;
+        }
+        const phSku = String(phData.internal_sku || '');
+        const phProdId = String(phData.product_id || '');
+        const needsPhReplace =
+          isNewSkuPlaceholder(phSku) ||
+          normalizeSku(phSku) !== normSku ||
+          Boolean(obsoletePlaceholderProd && phProdId === obsoletePlaceholderProd.id);
+        if (needsPhReplace && isAdmin) {
+          // `price_history` is append-only (update: false, admin delete: true); replace the exact deterministic doc ID
+          await deleteDoc(phRef);
+          deletedPlaceholderPriceHistory = true;
+        }
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `price_history/${phId}`);
+    }
+
+    const effectiveSupplierSku = (targetLine.supplier_sku || trimmedTarget || '').trim();
+    const unitPriceStr = String(targetLine.unit_price || '0.00');
+    const numericPrice = Number(unitPriceStr);
+    const numericQty = Math.max(0, Number(targetLine.quantity || 0));
+
+    let syncedProduct: CatalogueProduct | null = null;
+
+    try {
+      const txOutcome = await runTransaction(db, async (tx) => {
+        const idxSnap = await tx.get(idxRef);
+        const phSnap = await tx.get(phRef);
+
+        let targetProdId =
+          (existingTargetProduct?.id || '') ||
+          (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
+          deterministicProdId;
+
+        let prodRef = doc(db, 'products', targetProdId);
+        let prodSnap = await tx.get(prodRef);
+
+        if (!prodSnap.exists() && existingTargetProduct && existingTargetProduct.id !== targetProdId) {
+          targetProdId = existingTargetProduct.id;
+          prodRef = doc(db, 'products', targetProdId);
+          prodSnap = await tx.get(prodRef);
+        }
+
+        if (!prodSnap.exists()) {
+          const initialMappings = effectiveSupplierSku
+            ? [
+                {
+                  supplier_id: po.supplier_id,
+                  supplier_name: supplierName || po.supplier_id,
+                  supplier_sku: effectiveSupplierSku,
+                  introduced_at: preservedRecordedAt,
+                  active: true,
+                  last_unit_price: unitPriceStr,
+                  currency: po.currency,
+                  source_ref: po.reference,
+                  confirmed_by: actorName,
+                  specs_note: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
+                  specs_mismatch_pending: false,
+                },
+              ]
+            : [];
+
+          const newProduct: CatalogueProduct = {
+            id: targetProdId,
+            internal_sku: normSku,
+            normalized_sku: normSku,
+            supplier_sku: effectiveSupplierSku,
+            name: (targetLine.name || obsoletePlaceholderProd?.name || normSku).trim(),
+            category: obsoletePlaceholderProd?.category,
+            description: obsoletePlaceholderProd?.description,
+            specifications: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
+            photo: targetLine.product_image || obsoletePlaceholderProd?.photo || null,
+            supplier_id: po.supplier_id || null,
+            supplier_ids: po.supplier_id ? [po.supplier_id] : [],
+            supplier_sku_mappings: initialMappings,
+            unit: targetLine.unit || obsoletePlaceholderProd?.unit || 'pcs',
+            default_currency: po.currency,
+            last_unit_price: unitPriceStr,
+            last_price_source: po.reference,
+            last_price_date: preservedRecordedAt.slice(0, 10),
+            last_lead_time: targetLine.lead_time || obsoletePlaceholderProd?.last_lead_time || undefined,
+            moq: targetLine.moq || obsoletePlaceholderProd?.moq || undefined,
+            units_per_carton: Math.max(1, Number(targetLine.units_per_carton) || obsoletePlaceholderProd?.units_per_carton || 1),
+            carton_dimensions: targetLine.carton_dimensions || obsoletePlaceholderProd?.carton_dimensions || undefined,
+            carton_cbm: String(targetLine.carton_cbm || obsoletePlaceholderProd?.carton_cbm || '0.0000'),
+            carton_gross_kg: String(targetLine.carton_gross_kg || obsoletePlaceholderProd?.carton_gross_kg || '0.00'),
+            carton_net_kg: String(targetLine.carton_net_kg || obsoletePlaceholderProd?.carton_net_kg || '0.00'),
+            hs_code: targetLine.hs_code || obsoletePlaceholderProd?.hs_code || undefined,
+            country_of_origin: targetLine.country_of_origin || obsoletePlaceholderProd?.country_of_origin || undefined,
+            creation_source: 'Confirmed PO',
+            purchase_summary: {
+              first_purchase_date: preservedRecordedAt,
+              latest_purchase_date: preservedRecordedAt,
+              first_purchase_price: unitPriceStr,
+              latest_purchase_price: unitPriceStr,
+              lowest_purchase_price: unitPriceStr,
+              average_purchase_price: unitPriceStr,
+              weighted_average_purchase_price: unitPriceStr,
+              purchase_currency: po.currency,
+              total_purchased_qty: numericQty,
+              confirmed_po_count: 1,
+              last_supplier_id: po.supplier_id,
+              last_supplier_name: supplierName || po.supplier_id,
+              last_supplier_sku: effectiveSupplierSku,
+              last_po_ref: po.reference,
+              last_rfq_ref: targetLine.source_rfq_ref || undefined,
+            },
+            status: 'Active',
+            created_at: obsoletePlaceholderProd?.created_at || preservedRecordedAt,
+            updated_at: now,
+          };
+
+          const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
+          tx.set(idxRef, {
+            id: skuKey,
+            normalized_sku: normSku,
+            internal_sku: normSku,
+            product_id: targetProdId,
+            created_at:
+              existingIdx && typeof existingIdx.created_at === 'string' && existingIdx.created_at.trim()
+                ? existingIdx.created_at
+                : now,
+            updated_at: now,
+            createdAt: existingIdx?.createdAt || serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          tx.set(prodRef, {
+            ...sanitizeProductForFirestore(newProduct),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+            tx.set(
+              phRef,
+              stripUndefined({
+                id: phId,
+                product_id: targetProdId,
+                internal_sku: normSku,
+                supplier_sku: effectiveSupplierSku.slice(0, 80),
+                supplier_id: po.supplier_id || null,
+                supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
+                currency: po.currency,
+                unit_price: (unitPriceStr || '0').slice(0, 32),
+                quantity: String(numericQty).slice(0, 32),
+                po_id: po.id,
+                rfq_ref: targetLine.source_rfq_ref?.slice(0, 120),
+                confirmed_po: true,
+                source_type: 'PO',
+                source_ref: (po.reference || po.id || 'PO').slice(0, 120),
+                recorded_at: preservedRecordedAt,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          }
+
+          return { mode: 'created' as const, productId: targetProdId, product: newProduct };
+        }
+
+        // Existing product (same product or explicitly linked) -> reconcile without duplicating purchase counts
+        const existingProd = prodSnap.data() as CatalogueProduct;
+        const currentMappings = Array.isArray(existingProd.supplier_sku_mappings)
+          ? [...existingProd.supplier_sku_mappings]
+          : existingProd.supplier_id && existingProd.supplier_sku
+          ? [
+              {
+                supplier_id: existingProd.supplier_id,
+                supplier_name: existingProd.supplier_id,
+                supplier_sku: existingProd.supplier_sku,
+                introduced_at: existingProd.created_at || now,
+                active: true,
+                last_unit_price: existingProd.last_unit_price,
+                currency: existingProd.default_currency,
+                source_ref: existingProd.last_price_source || 'Catalogue',
+              },
+            ]
+          : [];
+
+        const mapResult = upsertSupplierSkuMapping({
+          existingMappings: currentMappings,
+          supplierId: po.supplier_id,
+          supplierName: supplierName || po.supplier_id,
+          supplierSku: effectiveSupplierSku || existingProd.supplier_sku || '',
+          unitPrice: unitPriceStr,
+          currency: po.currency,
+          sourceRef: po.reference,
+          confirmedBy: actorName,
+          existingProductName: existingProd.name,
+          incomingProductName: targetLine.name,
+          existingSpecs: existingProd.specifications || existingProd.description,
+          incomingSpecs: targetLine.specifications,
+          nowIso: preservedRecordedAt,
+        });
+
+        const nextSupplierIds = Array.from(
+          new Set([
+            ...(existingProd.supplier_ids || []),
+            ...(existingProd.supplier_id ? [existingProd.supplier_id] : []),
+            ...(po.supplier_id ? [po.supplier_id] : []),
+          ]),
+        ).slice(0, 50);
+
+        const prevSummary = existingProd.purchase_summary || {};
+        const alreadyCountedPo =
+          hadExistingPriceHistoryForLine ||
+          deletedPlaceholderPriceHistory ||
+          prevSummary.last_po_ref === po.reference;
+        const shouldIncrementPurchaseStats = !phSnap.exists() && !alreadyCountedPo;
+        const nextTotalQty = shouldIncrementPurchaseStats
+          ? Number(prevSummary.total_purchased_qty || 0) + numericQty
+          : Math.max(numericQty, Number(prevSummary.total_purchased_qty || 0));
+        const nextPoCount = shouldIncrementPurchaseStats
+          ? Number(prevSummary.confirmed_po_count || 0) + 1
+          : Math.max(1, Number(prevSummary.confirmed_po_count || 1));
+
+        const mergedProduct: CatalogueProduct = {
+          ...existingProd,
+          id: targetProdId,
+          internal_sku: existingProd.internal_sku,
+          normalized_sku: normalizeSku(existingProd.internal_sku),
+          supplier_sku:
+            existingProd.supplier_id === po.supplier_id && effectiveSupplierSku
+              ? effectiveSupplierSku
+              : existingProd.supplier_sku || effectiveSupplierSku,
+          supplier_id: existingProd.supplier_id || po.supplier_id || null,
+          supplier_ids: nextSupplierIds,
+          supplier_sku_mappings: mapResult.mappings,
+          photo: existingProd.photo || targetLine.product_image || obsoletePlaceholderProd?.photo || null,
+          specifications: existingProd.specifications || targetLine.specifications,
+          carton_dimensions: existingProd.carton_dimensions || targetLine.carton_dimensions,
+          hs_code: existingProd.hs_code || targetLine.hs_code,
+          country_of_origin: existingProd.country_of_origin || targetLine.country_of_origin,
+          last_lead_time: targetLine.lead_time || existingProd.last_lead_time,
+          moq: targetLine.moq || existingProd.moq,
+          last_unit_price: Number.isFinite(numericPrice) && numericPrice > 0 ? unitPriceStr : existingProd.last_unit_price,
+          default_currency: po.currency || existingProd.default_currency,
+          last_price_source: po.reference,
+          last_price_date: preservedRecordedAt.slice(0, 10),
+          purchase_summary: {
+            ...prevSummary,
+            first_purchase_date: prevSummary.first_purchase_date || preservedRecordedAt,
+            latest_purchase_date: prevSummary.latest_purchase_date || preservedRecordedAt,
+            first_purchase_price: prevSummary.first_purchase_price || unitPriceStr,
+            latest_purchase_price: unitPriceStr,
+            purchase_currency: po.currency,
+            total_purchased_qty: nextTotalQty,
+            confirmed_po_count: nextPoCount,
+            last_supplier_id: po.supplier_id,
+            last_supplier_name: supplierName || po.supplier_id,
+            last_supplier_sku: effectiveSupplierSku,
+            last_po_ref: po.reference,
+            last_rfq_ref: targetLine.source_rfq_ref || prevSummary.last_rfq_ref,
+          },
+          updated_at: now,
+        };
+
+        const existingProdRaw = prodSnap.data() as Record<string, unknown>;
+        const sanitized = sanitizeProductForFirestore(mergedProduct);
+
+        if (!idxSnap.exists()) {
+          tx.set(idxRef, {
+            id: skuKey,
+            normalized_sku: normSku,
+            internal_sku: existingProd.internal_sku,
+            product_id: targetProdId,
+            created_at:
+              typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+                ? existingProd.created_at
+                : now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        tx.set(prodRef, {
+          ...sanitized,
+          id: targetProdId,
+          created_at:
+            typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+              ? existingProd.created_at
+              : now,
+          createdAt: existingProdRaw.createdAt || serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          tx.set(
+            phRef,
+            stripUndefined({
+              id: phId,
+              product_id: targetProdId,
+              internal_sku: normalizeSku(existingProd.internal_sku),
+              supplier_sku: effectiveSupplierSku.slice(0, 80),
+              supplier_id: po.supplier_id || null,
+              supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
+              currency: po.currency,
+              unit_price: (unitPriceStr || '0').slice(0, 32),
+              quantity: String(numericQty).slice(0, 32),
+              po_id: po.id,
+              rfq_ref: targetLine.source_rfq_ref?.slice(0, 120),
+              confirmed_po: true,
+              source_type: 'PO',
+              source_ref: (po.reference || po.id || 'PO').slice(0, 120),
+              recorded_at: preservedRecordedAt,
+              createdAt: serverTimestamp(),
+            }),
+          );
+        }
+
+        return { mode: 'updated' as const, productId: targetProdId, product: mergedProduct };
+      });
+
+      resolvedProductId = txOutcome.productId;
+      catalogueMode = txOutcome.mode;
+      syncedProduct = txOutcome.product;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `products/repair_${normSku}`);
+    }
+
+    if (syncedProduct) {
+      await syncSupplierProductsForMasterProduct(syncedProduct);
+    }
+
+    // 3. Remove obsolete placeholder product ("NEW" / "New SKU") if admin & distinct from resolved product
+    if (
+      isAdmin &&
+      obsoletePlaceholderProd &&
+      obsoletePlaceholderProd.id !== resolvedProductId &&
+      isNewSkuPlaceholder(obsoletePlaceholderProd.internal_sku)
+    ) {
+      const oldSkuKey = skuIndexDocId(obsoletePlaceholderProd.internal_sku);
+      const oldSupplierIds = collectDistinctProductSupplierIds(obsoletePlaceholderProd);
+      for (const sid of oldSupplierIds) {
+        const spId = supplierProductDocId(sid, obsoletePlaceholderProd.id);
+        if (!spId) continue;
+        try {
+          const spSnap = await getDoc(doc(db, 'supplier_products', spId));
+          if (spSnap.exists()) {
+            await deleteDoc(doc(db, 'supplier_products', spId));
+          }
+        } catch (err) {
+          console.warn(`Could not delete obsolete placeholder supplier_products/${spId}:`, err);
+        }
+      }
+      if (oldSkuKey && oldSkuKey !== skuKey) {
+        try {
+          const oldIdxSnap = await getDoc(doc(db, 'sku_index', oldSkuKey));
+          if (oldIdxSnap.exists() && String(oldIdxSnap.data()?.product_id || '') === obsoletePlaceholderProd.id) {
+            await deleteDoc(doc(db, 'sku_index', oldSkuKey));
+          }
+        } catch (err) {
+          console.warn(`Could not delete obsolete placeholder sku_index/${oldSkuKey}:`, err);
+        }
+      }
+      try {
+        await deleteDoc(doc(db, 'products', obsoletePlaceholderProd.id));
+        cleanedPlaceholderProductId = obsoletePlaceholderProd.id;
+      } catch (err) {
+        console.warn(`Could not delete obsolete placeholder products/${obsoletePlaceholderProd.id}:`, err);
+      }
+    }
+  }
+
+  // 4. Update the PO line IN PLACE — preserving line.id and ALL shipment/claim links
+  const finalInternalSku = existingTargetProduct ? existingTargetProduct.internal_sku : normSku;
+  const updatedLines = lines.map((l) =>
+    l.id === lineId
+      ? {
+          ...l,
+          internal_sku: finalInternalSku,
+          product_id: resolvedProductId || l.product_id,
+        }
+      : l,
+  );
+  const stillHasPlaceholders = updatedLines.some((l) => isNewSkuPlaceholder(l.internal_sku));
+  const poUpdatePatch: Record<string, unknown> = {
+    po_lines: updatedLines,
+    updated_at: now,
+  };
+  if (isConfirmedPurchaseOrder(po) && !stillHasPlaceholders) {
+    poUpdatePatch.catalogue_synced_at = now;
+  }
+  await updateRecordInFirestore(po.id, poUpdatePatch);
+
+  // 5. Also keep source RFQ line consistent if it still has a placeholder SKU (non-fatal)
+  let updatedSourceRfq = false;
+  if (targetLine.source_rfq_id && targetLine.source_rfq_line_id) {
+    const sourceRfq = allRecords.find((r) => r.kind === 'RFQ' && r.id === targetLine.source_rfq_id);
+    const rfqLine = sourceRfq?.rfq_lines?.find((rl) => rl.id === targetLine.source_rfq_line_id);
+    if (sourceRfq && rfqLine && isNewSkuPlaceholder(rfqLine.internal_sku)) {
+      try {
+        const nextRfqLines = (sourceRfq.rfq_lines || []).map((rl) =>
+          rl.id === targetLine.source_rfq_line_id
+            ? {
+                ...rl,
+                internal_sku: finalInternalSku,
+                product_id: resolvedProductId || rl.product_id,
+              }
+            : rl,
+        );
+        await updateRecordInFirestore(sourceRfq.id, {
+          rfq_lines: nextRfqLines,
+          updated_at: now,
+        });
+        updatedSourceRfq = true;
+      } catch (err) {
+        console.warn(`Could not backfill source RFQ ${sourceRfq.reference} placeholder SKU:`, err);
+      }
+    }
+  }
+
+  return {
+    repaired: true,
+    poId: po.id,
+    poRef: po.reference,
+    lineId: targetLine.id,
+    oldInternalSku,
+    newInternalSku: finalInternalSku,
+    productId: resolvedProductId,
+    catalogueMode,
+    cleanedPlaceholderProductId,
+    updatedSourceRfq,
+  };
 }
 
 // =============================================================================

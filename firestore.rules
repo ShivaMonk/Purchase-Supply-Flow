@@ -216,23 +216,29 @@ service cloud.firestore {
         );
     }
 
+    function isClaimOpen(claimId) {
+      return isValidId(claimId) &&
+        exists(/databases/$(database)/documents/records/$(claimId)) &&
+        !(get(/databases/$(database)/documents/records/$(claimId)).data.status in ['Closed', 'Resolved']);
+    }
+
     function isClaimShipmentAllocationValid(existingData, incomingData) {
-      let changingShipment =
-        incomingData.diff(existingData).affectedKeys().hasAny([
-          'claim_replacement_shipment_id',
-          'claim_replacement_status'
-        ]) &&
-        (!('claim_replacement_shipment_id' in existingData) ||
-          incomingData.claim_replacement_shipment_id != existingData.claim_replacement_shipment_id);
-      return !changingShipment || (
-        !(existingData.status in ['Closed', 'Resolved']) &&
-        (
-          (('claim_outcome' in existingData) && existingData.claim_outcome == 'Replacement Issued') ||
-          (('claim_outcome' in incomingData) && incomingData.claim_outcome == 'Replacement Issued')
-        ) &&
-        (
-          !('claim_replacement_shipment_id' in incomingData) ||
-          incomingData.claim_replacement_shipment_id == null ||
+      let hasNewShipment = ('claim_replacement_shipment_id' in incomingData) &&
+        incomingData.claim_replacement_shipment_id != null;
+      let shipmentChanged = hasNewShipment && (
+        !('claim_replacement_shipment_id' in existingData) ||
+        incomingData.claim_replacement_shipment_id != existingData.claim_replacement_shipment_id
+      );
+      let shipmentCleared = ('claim_replacement_shipment_id' in existingData) &&
+        existingData.claim_replacement_shipment_id != null &&
+        (!('claim_replacement_shipment_id' in incomingData) || incomingData.claim_replacement_shipment_id == null);
+      return (!shipmentCleared || !(existingData.status in ['Closed', 'Resolved'])) && (
+        !shipmentChanged || (
+          !(existingData.status in ['Closed', 'Resolved']) &&
+          (
+            (('claim_outcome' in existingData) && existingData.claim_outcome == 'Replacement Issued') ||
+            (('claim_outcome' in incomingData) && incomingData.claim_outcome == 'Replacement Issued')
+          ) &&
           isEligibleReplacementShipment(incomingData.claim_replacement_shipment_id, existingData.supplier_id)
         )
       );
@@ -302,6 +308,7 @@ service cloud.firestore {
             profilePermTrue(p, 'orders')
           ) &&
           (!('amount' in existing()) || incoming().amount == existing().amount) &&
+          (!(incoming().status in ['Completed', 'Delivered']) || existing().status == incoming().status) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'po_lines', 'status', 'progress', 'updated_at', 'updatedAt'
           ])
@@ -320,6 +327,10 @@ service cloud.firestore {
             !('importer_confirmed' in incoming()) ||
             incoming().importer_confirmed == false ||
             (('importer_confirmed' in existing()) && incoming().importer_confirmed == existing().importer_confirmed)
+          ) &&
+          (
+            !(incoming().status in ['Delivered', 'Received']) ||
+            existing().status == incoming().status
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
@@ -422,22 +433,21 @@ service cloud.firestore {
       let shipmentChanged = ('linked_shipment_id' in incoming()) &&
         incoming().linked_shipment_id != null &&
         (!('linked_shipment_id' in existing()) || incoming().linked_shipment_id != existing().linked_shipment_id);
-      let parentClaimOpen = !(get(/databases/$(database)/documents/records/$(existing().claim_id)).data.status in ['Closed', 'Resolved']);
       return incoming().affects_po_payable == false &&
-        (!shipmentChanged || (parentClaimOpen && isClaimReplacementShipmentValid(incoming()))) &&
+        (!shipmentChanged || (isClaimOpen(existing().claim_id) && isClaimReplacementShipmentValid(incoming()))) &&
         (
           (
             profileIsImporterAdmin(p) &&
             (
               incoming().status == 'Received' ||
-              (existing().status != 'Received' && parentClaimOpen)
+              (existing().status != 'Received' && isClaimOpen(existing().claim_id))
             )
           ) ||
           (
             profileIsOwnSupplier(p, existing().supplier_id) &&
             profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
             existing().status != 'Received' &&
-            parentClaimOpen &&
+            isClaimOpen(existing().claim_id) &&
             incoming().status in ['Replacement Pending', 'Replacement In Transit', 'Cancelled'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'internal_sku', 'product_name', 'quantity',
@@ -450,10 +460,10 @@ service cloud.firestore {
             profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
             (
               incoming().status == 'Received' ||
-              (existing().status != 'Received' && parentClaimOpen)
+              (existing().status != 'Received' && isClaimOpen(existing().claim_id))
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'linked_shipment_id', 'shipment_ref', 'status',
+              'linked_shipment_id', 'shipment_ref', 'status', 'affects_po_payable',
               'received_by', 'received_at', 'notes', 'updated_at', 'updatedAt'
             ])
           )
@@ -647,6 +657,10 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxLen && (data[field].size() == 0 || data[field][0] is map));
     }
 
+    function isNotPlaceholderSku(val) {
+      return val is string && !val.matches('(?i)^\\s*new([\\s\\-]+sku)?\\s*$');
+    }
+
     // =========================================================================
     // ENTITY VALIDATION BLUEPRINTS (STATIC ONLY - NO resource / diff / get)
     // =========================================================================
@@ -725,8 +739,8 @@ service cloud.firestore {
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         data.id == skuKey &&
-        isReqStr(data, 'normalized_sku', 1, 80) &&
-        isReqStr(data, 'internal_sku', 1, 80) &&
+        isReqStr(data, 'normalized_sku', 1, 80) && isNotPlaceholderSku(data.normalized_sku) &&
+        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
         isReqStr(data, 'product_id', 1, 128) && isValidId(data.product_id) &&
         isReqStr(data, 'created_at', 1, 64) &&
         isReqStr(data, 'updated_at', 1, 64) &&
@@ -752,8 +766,8 @@ service cloud.firestore {
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         data.id == productId &&
-        isReqStr(data, 'internal_sku', 1, 80) &&
-        isOptStr(data, 'normalized_sku', 80) &&
+        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
+        isOptStr(data, 'normalized_sku', 80) && (!('normalized_sku' in data) || data.normalized_sku == null || isNotPlaceholderSku(data.normalized_sku)) &&
         isReqStr(data, 'supplier_sku', 0, 80) &&
         isReqStr(data, 'name', 1, 200) &&
         isOptStr(data, 'category', 80) &&
@@ -808,8 +822,8 @@ service cloud.firestore {
         data.id == mappingId &&
         isValidId(data.product_id) &&
         isValidId(data.supplier_id) &&
-        isReqStr(data, 'internal_sku', 1, 80) &&
-        isOptStr(data, 'normalized_sku', 80) &&
+        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
+        isOptStr(data, 'normalized_sku', 80) && (!('normalized_sku' in data) || data.normalized_sku == null || isNotPlaceholderSku(data.normalized_sku)) &&
         isReqStr(data, 'supplier_sku', 0, 80) &&
         isReqStr(data, 'name', 1, 200) &&
         isOptStr(data, 'category', 80) &&
@@ -871,7 +885,7 @@ service cloud.firestore {
         ]) &&
         data.id == entryId &&
         isOptStr(data, 'product_id', 128) &&
-        isReqStr(data, 'internal_sku', 1, 80) &&
+        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
         isOptStr(data, 'supplier_sku', 80) &&
         (data.supplier_id == null || (data.supplier_id is string && data.supplier_id.size() <= 128)) &&
         isOptStr(data, 'supplier_name', 160) &&
@@ -1170,7 +1184,7 @@ service cloud.firestore {
       return data.keys().hasAll([
           'id', 'shipment_id', 'supplier_id', 'po_id', 'po_line_id',
           'allocated_qty', 'cartons', 'cbm', 'gross_kg', 'net_kg',
-          'created_by', 'created_at', 'createdAt'
+          'created_by', 'created_at'
         ]) &&
         data.keys().hasOnly([
           'id', 'shipment_id', 'supplier_id', 'freight_mode', 'container_id',
@@ -1192,10 +1206,16 @@ service cloud.firestore {
         data.cbm is string && data.cbm.size() >= 1 && data.cbm.size() <= 32 &&
         data.gross_kg is string && data.gross_kg.size() >= 1 && data.gross_kg.size() <= 32 &&
         data.net_kg is string && data.net_kg.size() >= 1 && data.net_kg.size() <= 32 &&
+        (!('received_qty' in data) || data.received_qty == null || (data.received_qty is string && data.received_qty.size() <= 32)) &&
+        (!('damaged_qty' in data) || data.damaged_qty == null || (data.damaged_qty is string && data.damaged_qty.size() <= 32)) &&
+        (!('missing_qty' in data) || data.missing_qty == null || (data.missing_qty is string && data.missing_qty.size() <= 32)) &&
+        (!('wrong_item_qty' in data) || data.wrong_item_qty == null || (data.wrong_item_qty is string && data.wrong_item_qty.size() <= 32)) &&
         (!('receiving_notes' in data) || data.receiving_notes == null || (data.receiving_notes is string && data.receiving_notes.size() <= 1000)) &&
+        (!('received_by' in data) || data.received_by == null || (data.received_by is string && data.received_by.size() <= 120)) &&
+        (!('received_at' in data) || data.received_at == null || (data.received_at is string && data.received_at.size() <= 64)) &&
         data.created_by is string && data.created_by.size() >= 1 && data.created_by.size() <= 120 &&
         data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64 &&
-        data.createdAt is timestamp &&
+        (!('createdAt' in data) || data.createdAt is timestamp) &&
         (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
@@ -1747,7 +1767,7 @@ service cloud.firestore {
         isValidId(productId) &&
         isValidProduct(incoming(), productId) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isBootstrapAdmin() ||
@@ -1795,9 +1815,15 @@ service cloud.firestore {
         isValidId(skuKey) &&
         isValidSkuIndex(incoming(), skuKey) &&
         incoming().id == existing().id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
-        isImporterAdmin();
+        (
+          isImporterAdmin() ||
+          (
+            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
+            !exists(/databases/$(database)/documents/products/$(existing().product_id))
+          )
+        );
 
       allow delete: if isEmailVerified() && isValidId(skuKey) && isImporterAdmin();
     }
@@ -1831,7 +1857,7 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().product_id == existing().product_id &&
         incoming().supplier_id == existing().supplier_id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isBootstrapAdmin() ||
@@ -2007,11 +2033,21 @@ service cloud.firestore {
         incoming().supplier_id == existing().supplier_id &&
         incoming().po_id == existing().po_id &&
         incoming().po_line_id == existing().po_line_id &&
-        incoming().createdAt == existing().createdAt &&
+        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           (
-            (isBootstrapAdmin() || (hasProfile() && (profileIsImporterAdmin(myProfile()) || profileStaffCanShip(myProfile()) || profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing'])))) &&
+            (
+              isBootstrapAdmin() ||
+              (
+                hasProfile() && (
+                  profileIsImporterAdmin(myProfile()) ||
+                  profileStaffCanShip(myProfile()) ||
+                  profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing']) ||
+                  profileStaffHasPerm(myProfile(), 'confirm', ['admin', 'purchasing'])
+                )
+              )
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'shipment_id', 'container_id', 'freight_mode',
               'received_qty', 'damaged_qty', 'missing_qty', 'wrong_item_qty',
@@ -2258,7 +2294,7 @@ service cloud.firestore {
         isValidSupplierCredit(incoming(), creditId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
+        exists(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
         (
           isBootstrapAdmin() ||
           (hasProfile() && canCreateSupplierCreditWithProfile(myProfile()))
@@ -2297,7 +2333,7 @@ service cloud.firestore {
         incoming().affects_po_payable == false &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
+        exists(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
         (
           (isBootstrapAdmin() && isClaimReplacementShipmentValid(incoming())) ||
           (hasProfile() && canCreateClaimReplacementWithProfile(myProfile()))
@@ -2320,7 +2356,7 @@ service cloud.firestore {
               incoming().linked_shipment_id == null ||
               (('linked_shipment_id' in existing()) && incoming().linked_shipment_id == existing().linked_shipment_id) ||
               (
-                !(get(/databases/$(database)/documents/records/$(existing().claim_id)).data.status in ['Closed', 'Resolved']) &&
+                isClaimOpen(existing().claim_id) &&
                 isClaimReplacementShipmentValid(incoming())
               )
             )

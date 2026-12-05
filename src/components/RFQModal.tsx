@@ -2,11 +2,15 @@ import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Check, Clock, Download, Expand, FileUp, ImageOff, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
 import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
 import {
+  applyResolvedRfqLineSkuForApproval,
   buildRfqAutoPopulateFromProduct,
   findProductByNormalizedSku,
   findSupplierSkuConflict,
+  isNewSkuPlaceholder,
   normalizeSku,
+  resolveRfqLineInternalSku,
   resolveSupplierSkuForProduct,
+  type RfqLineApprovalOverride,
 } from '../lib/catalogueEngine';
 import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
 import { isRfqLineQuoted } from '../lib/procurementWorkflow';
@@ -54,6 +58,7 @@ interface RFQModalProps {
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     negotiationNote?: string,
     transferMode?: RFQApprovalTransferMode,
+    lineOverridesById?: Record<string, RfqLineApprovalOverride>,
   ) => void;
 }
 
@@ -106,12 +111,26 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const [negotiateNoteInput, setNegotiateNoteInput] = useState('');
   const [imageError, setImageError] = useState('');
   const [skuError, setSkuError] = useState('');
+  const [editedInternalSkuLineIds, setEditedInternalSkuLineIds] = useState<Set<string>>(new Set());
+  const internalSkuInputRefs = React.useRef<Record<string, HTMLInputElement | null>>({});
+
+  const originalPlaceholderLineIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const l of rfq?.rfq_lines || []) {
+      if (isNewSkuPlaceholder(l.internal_sku)) {
+        ids.add(l.id);
+      }
+    }
+    return ids;
+  }, [rfq?.id, rfq?.updated_at, rfq?.rfq_lines]);
 
   React.useEffect(() => {
     if (rfq?.rfq_lines?.length) {
       setLines(rfq.rfq_lines.map((l) => ({ ...l })));
     }
     setPhotoUnavailableByLineId({});
+    setEditedInternalSkuLineIds(new Set());
+    setSkuError('');
   }, [rfq?.id, rfq?.updated_at]);
 
   const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
@@ -152,6 +171,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
       const byId = catalogue.find((p) => p.id === line.product_id);
       if (byId) return byId;
     }
+    if (isNewSkuPlaceholder(line.internal_sku)) return undefined;
     return findProductByNormalizedSku(catalogue, line.internal_sku);
   };
 
@@ -318,6 +338,15 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           : line,
       ),
     );
+    const linkedLineId = lines[index]?.id;
+    if (linkedLineId) {
+      setEditedInternalSkuLineIds((prev) => {
+        const next = new Set(prev);
+        next.add(linkedLineId);
+        return next;
+      });
+    }
+    setSkuError('');
     setActiveSuggestIndex(null);
   };
 
@@ -354,6 +383,47 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     setSelectedLineIds(next);
   };
 
+  const buildApprovalLineOverrides = (targetIds: string[]): {
+    ok: true;
+    resolvedById: Map<string, RFQLine>;
+    overridesById: Record<string, RfqLineApprovalOverride>;
+  } | {
+    ok: false;
+    error: string;
+  } => {
+    const resolvedById = new Map<string, RFQLine>();
+    const overridesById: Record<string, RfqLineApprovalOverride> = {};
+
+    for (const id of targetIds) {
+      const line = lines.find((l) => l.id === id);
+      if (!line || isLineTransferred(line)) continue;
+      const startedAsPlaceholder =
+        originalPlaceholderLineIds.has(line.id) || isNewSkuPlaceholder(line.internal_sku);
+      const res = applyResolvedRfqLineSkuForApproval(line, catalogue, undefined, startedAsPlaceholder);
+      if (!res.ok) {
+        return { ok: false, error: res.error };
+      }
+      resolvedById.set(id, res.line);
+      overridesById[id] = {
+        internal_sku: res.line.internal_sku,
+        product_id: res.line.product_id ?? null,
+        description: res.line.description,
+        supplier_sku: res.line.supplier_sku,
+        unit: res.line.unit,
+        units_per_carton: res.line.units_per_carton,
+        carton_cbm: res.line.carton_cbm,
+        carton_gross_kg: res.line.carton_gross_kg,
+        carton_net_kg: res.line.carton_net_kg,
+        carton_dimensions: res.line.carton_dimensions,
+        hs_code: res.line.hs_code,
+        country_of_origin: res.line.country_of_origin,
+        specifications: res.line.specifications,
+      };
+    }
+
+    return { ok: true, resolvedById, overridesById };
+  };
+
   const handleBulkDecision = (
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     transferMode: RFQApprovalTransferMode = 'immediate',
@@ -361,6 +431,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     setSkuError('');
     const ids = activeSelectedIds;
     if (!ids.length) return;
+    let overridesById: Record<string, RfqLineApprovalOverride> | undefined;
+    let resolvedById: Map<string, RFQLine> | undefined;
     if (decision === 'Approved') {
       const unquoted = lines.filter((l) => ids.includes(l.id) && !isRfqLineQuoted(l));
       if (unquoted.length > 0) {
@@ -369,12 +441,19 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         );
         return;
       }
+      const skuCheck = buildApprovalLineOverrides(ids);
+      if (!skuCheck.ok) {
+        setSkuError(skuCheck.error);
+        return;
+      }
+      overridesById = skuCheck.overridesById;
+      resolvedById = skuCheck.resolvedById;
     }
     setLines((prev) =>
       prev.map((l) =>
         ids.includes(l.id) && !isLineTransferred(l)
           ? {
-              ...l,
+              ...(resolvedById?.get(l.id) || l),
               approval_status: decision,
               approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
               approved_by: currentUserName,
@@ -391,6 +470,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         decision,
         decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined,
         decision === 'Approved' ? transferMode : undefined,
+        overridesById,
       );
     }
     setSelectedLineIds(new Set());
@@ -403,17 +483,28 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   ) => {
     setSkuError('');
     if (isLineTransferred(line)) return;
-    if (decision === 'Approved' && !isRfqLineQuoted(line)) {
-      setSkuError(
-        `Cannot approve "${line.internal_sku || line.description}": supplier has not submitted a quoted unit price yet.`,
-      );
-      return;
+    let overridesById: Record<string, RfqLineApprovalOverride> | undefined;
+    let resolvedLine: RFQLine = line;
+    if (decision === 'Approved') {
+      if (!isRfqLineQuoted(line)) {
+        setSkuError(
+          `Cannot approve "${line.internal_sku || line.description}": supplier has not submitted a quoted unit price yet.`,
+        );
+        return;
+      }
+      const skuCheck = buildApprovalLineOverrides([line.id]);
+      if (!skuCheck.ok) {
+        setSkuError(skuCheck.error);
+        return;
+      }
+      overridesById = skuCheck.overridesById;
+      resolvedLine = skuCheck.resolvedById.get(line.id) || line;
     }
     setLines((prev) =>
       prev.map((l) =>
         l.id === line.id && !isLineTransferred(l)
           ? {
-              ...l,
+              ...resolvedLine,
               approval_status: decision,
               approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
               approved_by: currentUserName,
@@ -430,6 +521,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         decision,
         decision === 'Negotiate' ? negotiateNoteInput.trim() : undefined,
         decision === 'Approved' ? transferMode : undefined,
+        overridesById,
       );
     }
   };
@@ -446,6 +538,13 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         const missingLine = lines[missingIdx];
         setSkuError(
           `Line ${missingIdx + 1} (${missingLine.description || missingLine.internal_sku || 'New Product'}) is a new product — please enter your Supplier SKU before submitting your quotation.`,
+        );
+        return;
+      }
+      const placeholderSupIdx = lines.findIndex((l) => isNewSkuPlaceholder(l.supplier_sku));
+      if (placeholderSupIdx !== -1) {
+        setSkuError(
+          `Line ${placeholderSupIdx + 1}: Supplier SKU cannot be a placeholder ("new" / "New SKU"). Please enter your actual factory/supplier SKU.`,
         );
         return;
       }
@@ -689,8 +788,23 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           <div className="space-y-3">
             {lines.map((line, idx) => {
               const matchedProd = findMatchedProduct(line);
-              const prevPrice = findPreviousPrice(line.internal_sku);
-              const latestLc = getLatestLandedCostForSku(line.internal_sku);
+              const startedAsPlaceholder =
+                originalPlaceholderLineIds.has(line.id) || isNewSkuPlaceholder(line.internal_sku);
+              const skuResolution = resolveRfqLineInternalSku({
+                line,
+                catalogue,
+                startedAsPlaceholder,
+              });
+              const showProposedFromSupplier =
+                isStaff &&
+                skuResolution.isProposedFromSupplier &&
+                !editedInternalSkuLineIds.has(line.id);
+              const displayedInternalSku = showProposedFromSupplier
+                ? skuResolution.proposedInternalSku
+                : line.internal_sku;
+              const effectiveSkuForLookups = skuResolution.proposedInternalSku || line.internal_sku;
+              const prevPrice = findPreviousPrice(effectiveSkuForLookups);
+              const latestLc = getLatestLandedCostForSku(effectiveSkuForLookups);
               const isNewProduct = isNewProductLine(line);
               const isNewSupplierMapping = isNewSupplierForExistingProduct(line);
               const needsSupplierSku = (isNewProduct || isNewSupplierMapping) && !String(line.supplier_sku || '').trim();
@@ -698,13 +812,13 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 catalogue,
                 supplierId,
                 line.supplier_sku,
-                line.internal_sku,
+                effectiveSkuForLookups,
                 matchedProd?.id,
               );
               const lineTransferred = isLineTransferred(line);
               const lineHeld = line.approval_status === 'Approved' && !lineTransferred;
               const linePoRef = getLinePoRef(line);
-              const suggestions = activeSuggestIndex === idx && requestEditable && !lineTransferred ? getSuggestions(line.internal_sku || line.description) : [];
+              const suggestions = activeSuggestIndex === idx && requestEditable && !lineTransferred ? getSuggestions(displayedInternalSku || line.description) : [];
               const metrics = calculateLineMetrics({
                 quantity: line.quantity,
                 unit_price: isStaff ? line.price || line.target || '0' : line.price || '0',
@@ -865,16 +979,39 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                     <label className="block text-xs font-medium text-[#334155]">
                       <span className="flex items-center justify-between gap-1">
                         <span>Internal SKU *</span>
-                        <span className="text-[10px] font-normal text-[#64748B]">Importer</span>
+                        <span
+                          className={`text-[10px] ${
+                            isStaff && skuResolution.conflictingCatalogueProduct
+                              ? 'font-semibold text-red-700'
+                              : showProposedFromSupplier
+                              ? 'font-semibold text-[#1D5CF0]'
+                              : 'font-normal text-[#64748B]'
+                          }`}
+                        >
+                          {isStaff && skuResolution.conflictingCatalogueProduct
+                            ? 'Conflict · Action Required'
+                            : showProposedFromSupplier
+                            ? 'Proposed from Supplier SKU'
+                            : 'Importer'}
+                        </span>
                       </span>
                       <input
+                        ref={(el) => {
+                          internalSkuInputRefs.current[line.id] = el;
+                        }}
                         required
-                        disabled={!requestEditable}
-                        value={line.internal_sku}
-                        onFocus={() => requestEditable && setActiveSuggestIndex(idx)}
+                        disabled={!requestEditable || lineTransferred}
+                        value={displayedInternalSku}
+                        onFocus={() => requestEditable && !lineTransferred && setActiveSuggestIndex(idx)}
                         onChange={(e) => {
+                          setSkuError('');
                           setActiveSuggestIndex(idx);
                           const nextSku = e.target.value;
+                          setEditedInternalSkuLineIds((prev) => {
+                            const next = new Set(prev);
+                            next.add(line.id);
+                            return next;
+                          });
                           const matchedCat = line.product_id
                             ? catalogue.find((p) => p.id === line.product_id)
                             : undefined;
@@ -891,8 +1028,14 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                               : {}),
                           });
                         }}
-                        placeholder="Search or enter Internal SKU (e.g. GW-MAR-1001)"
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569]"
+                        placeholder="Search or enter Internal SKU (or 'New SKU')"
+                        className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569] ${
+                          isStaff && skuResolution.conflictingCatalogueProduct
+                            ? 'border-red-400 bg-red-50/40 ring-1 ring-red-300/60'
+                            : showProposedFromSupplier
+                            ? 'border-[#1D5CF0] bg-blue-50/40 ring-1 ring-[#1D5CF0]/25'
+                            : 'border-[#CBD5E1]'
+                        }`}
                       />
                     </label>
                     <label className="block text-xs font-medium text-[#334155]">
@@ -945,7 +1088,67 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                       />
                     </label>
 
-                    {supplierSkuConflict && (
+                    {isStaff && !lineTransferred && showProposedFromSupplier && !skuResolution.conflictingCatalogueProduct && (
+                      <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BFDBFE] bg-blue-50/70 px-3 py-2 text-xs text-[#1E3A8A]">
+                        <div>
+                          <span className="font-semibold">Proposed Internal SKU:</span>{' '}
+                          <span className="font-mono-tabular font-bold">{skuResolution.proposedInternalSku}</span>{' '}
+                          <span className="text-[#334155]">
+                            (from Supplier SKU — will replace &ldquo;{line.internal_sku.trim() || 'New SKU'}&rdquo; on approval and PO transfer, or edit above to use a different SKU).
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    {isStaff && !lineTransferred && skuResolution.conflictingCatalogueProduct && (
+                      <div className="md:col-span-3 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-xs text-red-900">
+                        <div className="flex items-start gap-2 min-w-0 flex-1">
+                          <AlertTriangle className="h-4 w-4 shrink-0 text-red-700 mt-0.5" />
+                          <div>
+                            <span className="font-semibold">Catalogue SKU Conflict:</span>{' '}
+                            Proposed Internal SKU{' '}
+                            <span className="font-mono-tabular font-bold">{skuResolution.proposedInternalSku}</span>{' '}
+                            already belongs to catalogue product{' '}
+                            <span className="font-mono-tabular font-semibold">
+                              {skuResolution.conflictingCatalogueProduct.internal_sku}
+                            </span>{' '}
+                            ({skuResolution.conflictingCatalogueProduct.name}). Link the existing product or choose a unique Internal SKU before approving or transferring to a PO.
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => applyCatalogueMatch(idx, skuResolution.conflictingCatalogueProduct!)}
+                            className="rounded-lg bg-[#1D5CF0] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                          >
+                            Link to {skuResolution.conflictingCatalogueProduct.internal_sku}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditedInternalSkuLineIds((prev) => {
+                                const next = new Set(prev);
+                                next.add(line.id);
+                                return next;
+                              });
+                              if (isNewSkuPlaceholder(line.internal_sku)) {
+                                updateLine(idx, { internal_sku: skuResolution.proposedInternalSku });
+                              }
+                              setTimeout(() => {
+                                const el = internalSkuInputRefs.current[line.id];
+                                el?.focus();
+                                el?.select();
+                              }, 0);
+                            }}
+                            className="rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
+                          >
+                            Enter Unique SKU
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {supplierSkuConflict && !skuResolution.conflictingCatalogueProduct && (
                       <div className="md:col-span-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                         <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
                         <div>

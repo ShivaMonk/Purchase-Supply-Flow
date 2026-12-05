@@ -1,18 +1,24 @@
 import React, { useMemo, useState } from 'react';
-import { Layers, X } from 'lucide-react';
+import { AlertTriangle, Layers, X } from 'lucide-react';
 import { moneyText, roundedCents } from '../lib/calculations';
+import {
+  applyResolvedRfqLineSkuForApproval,
+  isNewSkuPlaceholder,
+  resolveRfqLineInternalSku,
+} from '../lib/catalogueEngine';
 import {
   getHeldConsolidationGroups,
   getHeldConsolidationLines,
   getTransferredRfqLineIds,
 } from '../lib/rfqConsolidation';
-import type { CurrencyCode, POLine, SFRecord, Supplier } from '../lib/types';
+import type { CatalogueProduct, CurrencyCode, POLine, SFRecord, Supplier } from '../lib/types';
 
 const CURRENCIES: CurrencyCode[] = ['USD', 'NZD', 'CNY'];
 
 interface ConsolidatePOModalProps {
   rfqs: SFRecord[];
   purchaseOrders?: SFRecord[];
+  catalogue?: CatalogueProduct[];
   suppliers: Supplier[];
   currentUserName?: string;
   onClose: () => void;
@@ -31,6 +37,7 @@ interface ConsolidatePOModalProps {
 export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
   rfqs,
   purchaseOrders = [],
+  catalogue = [],
   suppliers,
   currentUserName,
   onClose,
@@ -81,6 +88,9 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
     () => new Set(candidateLines.map((c) => c.line.id)),
   );
   const [qtyOverrides, setQtyOverrides] = useState<Record<string, string>>({});
+  const [skuOverrides, setSkuOverrides] = useState<Record<string, string>>({});
+  const [productIdOverrides, setProductIdOverrides] = useState<Record<string, string | null | undefined>>({});
+  const [skuError, setSkuError] = useState('');
 
   const selectAllForPair = (nextSupId: string, nextCurr: CurrencyCode) => {
     const nextCandidates = getHeldConsolidationLines(rfqs, {
@@ -175,42 +185,85 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
           </div>
         )}
 
+        {skuError && (
+          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+            {skuError}
+          </div>
+        )}
+
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            setSkuError('');
             if (!selectedItems.length || submitting) return;
+
+            const resolvedPayloads: Array<{
+              rfq: SFRecord;
+              line: (typeof selectedItems)[number]['line'];
+              resolvedInternalSku: string;
+              resolvedProductId: string | null | undefined;
+            }> = [];
+
+            for (const item of selectedItems) {
+              const overrideSku = skuOverrides[item.line.id];
+              const hasProductOverride = Object.prototype.hasOwnProperty.call(productIdOverrides, item.line.id);
+              const res = applyResolvedRfqLineSkuForApproval(
+                item.line,
+                catalogue,
+                overrideSku !== undefined || hasProductOverride
+                  ? {
+                      internal_sku: overrideSku !== undefined ? overrideSku : item.line.internal_sku,
+                      product_id: hasProductOverride ? productIdOverrides[item.line.id] : item.line.product_id,
+                    }
+                  : undefined,
+                isNewSkuPlaceholder(item.line.internal_sku),
+              );
+              if (!res.ok) {
+                setSkuError(res.error);
+                return;
+              }
+              resolvedPayloads.push({
+                rfq: item.rfq,
+                line: res.line,
+                resolvedInternalSku: res.line.internal_sku,
+                resolvedProductId: res.line.product_id,
+              });
+            }
+
             setSubmitting(true);
             const now = new Date().toISOString();
-            const lines: Omit<POLine, 'po_id'>[] = selectedItems.map(({ rfq, line }, index) => ({
-              id: `pol-${Date.now()}-${index + 1}`,
-              line_no: index + 1,
-              source_rfq_id: rfq.id,
-              source_rfq_ref: rfq.reference,
-              source_rfq_line_id: line.id,
-              product_id: line.product_id,
-              internal_sku: line.internal_sku,
-              supplier_sku: line.supplier_sku,
-              name: line.description,
-              specifications: line.specifications,
-              product_image: line.product_image || null,
-              quantity: qtyOverrides[line.id] ?? line.approved_qty ?? line.quantity,
-              unit: line.unit,
-              unit_price: line.price || line.target || '0.00',
-              moq: line.moq,
-              lead_time: line.lead_time,
-              units_per_carton: line.units_per_carton || 1,
-              carton_dimensions: line.carton_dimensions,
-              carton_cbm: line.carton_cbm || '0.0000',
-              carton_gross_kg: line.carton_gross_kg || '0.00',
-              carton_net_kg: line.carton_net_kg || '0.00',
-              hs_code: line.hs_code,
-              country_of_origin: line.country_of_origin,
-              supplier_confirmed: false,
-              importer_confirmed: true,
-              importer_confirmed_by: currentUserName || 'Importer',
-              importer_confirmed_at: now,
-              remarks: `Consolidated from ${rfq.reference}`,
-            }));
+            const lines: Omit<POLine, 'po_id'>[] = resolvedPayloads.map(
+              ({ rfq, line, resolvedInternalSku, resolvedProductId }, index) => ({
+                id: `pol-${Date.now()}-${index + 1}`,
+                line_no: index + 1,
+                source_rfq_id: rfq.id,
+                source_rfq_ref: rfq.reference,
+                source_rfq_line_id: line.id,
+                product_id: resolvedProductId,
+                internal_sku: resolvedInternalSku,
+                supplier_sku: line.supplier_sku,
+                name: line.description,
+                specifications: line.specifications,
+                product_image: line.product_image || null,
+                quantity: qtyOverrides[line.id] ?? line.approved_qty ?? line.quantity,
+                unit: line.unit,
+                unit_price: line.price || line.target || '0.00',
+                moq: line.moq,
+                lead_time: line.lead_time,
+                units_per_carton: line.units_per_carton || 1,
+                carton_dimensions: line.carton_dimensions,
+                carton_cbm: line.carton_cbm || '0.0000',
+                carton_gross_kg: line.carton_gross_kg || '0.00',
+                carton_net_kg: line.carton_net_kg || '0.00',
+                hs_code: line.hs_code,
+                country_of_origin: line.country_of_origin,
+                supplier_confirmed: false,
+                importer_confirmed: true,
+                importer_confirmed_by: currentUserName || 'Importer',
+                importer_confirmed_at: now,
+                remarks: `Consolidated from ${rfq.reference}`,
+              }),
+            );
             onCreateConsolidatedPO({ supplier_id: supplierId, reference, title, currency, incoterms, pol, pod, lines });
           }}
           className="space-y-4"
@@ -329,44 +382,119 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                   const qty = qtyOverrides[line.id] ?? line.approved_qty ?? line.quantity;
                   const price = line.price || line.target || '0';
                   const lineCents = roundedCents(qty, price);
+                  const hasSkuOverride = skuOverrides[line.id] !== undefined;
+                  const hasProdOverride = Object.prototype.hasOwnProperty.call(productIdOverrides, line.id);
+                  const effectiveLine = {
+                    ...line,
+                    internal_sku: hasSkuOverride ? skuOverrides[line.id] : line.internal_sku,
+                    product_id: hasProdOverride ? productIdOverrides[line.id] : line.product_id,
+                  };
+                  const skuRes = resolveRfqLineInternalSku({
+                    line: effectiveLine,
+                    catalogue,
+                    startedAsPlaceholder: isNewSkuPlaceholder(line.internal_sku),
+                  });
+                  const needsSkuResolution =
+                    Boolean(skuRes.conflictingCatalogueProduct) ||
+                    skuRes.missingResolvedSku ||
+                    hasSkuOverride ||
+                    isNewSkuPlaceholder(line.internal_sku);
+
                   return (
-                    <tr key={line.id} className="hover:bg-[#F8FAFC]">
-                      <td className="px-3 py-2">
-                        <input
-                          type="checkbox"
-                          checked={pickedIds.has(line.id)}
-                          onChange={(e) => {
-                            const next = new Set(pickedIds);
-                            if (e.target.checked) next.add(line.id);
-                            else next.delete(line.id);
-                            setPickedIds(next);
-                          }}
-                        />
-                      </td>
-                      <td className="px-3 py-2 font-mono-tabular font-medium text-[#0F172A]">
-                        {rfq.reference}
-                        <span className="ml-1.5 text-[10px] font-semibold text-[#64748B]">{rfq.currency}</span>
-                      </td>
-                      <td className="px-3 py-2 font-mono-tabular font-semibold">{line.internal_sku}</td>
-                      <td className="px-3 py-2 font-mono-tabular text-[#475569]">{line.supplier_sku || '—'}</td>
-                      <td className="px-3 py-2">{line.description}</td>
-                      <td className="px-3 py-2 text-right">
-                        <input
-                          type="number"
-                          min="0.0001"
-                          step="any"
-                          value={qty}
-                          onChange={(e) => setQtyOverrides({ ...qtyOverrides, [line.id]: e.target.value })}
-                          className="w-24 rounded border border-[#CBD5E1] px-2 py-1 text-right font-mono-tabular"
-                        />
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tabular">
-                        {currency} {Number(price).toFixed(2)}
-                      </td>
-                      <td className="px-3 py-2 text-right font-mono-tabular font-semibold">
-                        {moneyText(lineCents, currency)}
-                      </td>
-                    </tr>
+                    <React.Fragment key={line.id}>
+                      <tr className="hover:bg-[#F8FAFC]">
+                        <td className="px-3 py-2">
+                          <input
+                            type="checkbox"
+                            checked={pickedIds.has(line.id)}
+                            onChange={(e) => {
+                              const next = new Set(pickedIds);
+                              if (e.target.checked) next.add(line.id);
+                              else next.delete(line.id);
+                              setPickedIds(next);
+                            }}
+                          />
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular font-medium text-[#0F172A]">
+                          {rfq.reference}
+                          <span className="ml-1.5 text-[10px] font-semibold text-[#64748B]">{rfq.currency}</span>
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular font-semibold">
+                          {needsSkuResolution ? (
+                            <div className="space-y-1">
+                              <input
+                                value={hasSkuOverride ? skuOverrides[line.id] : skuRes.proposedInternalSku}
+                                onChange={(e) => {
+                                  setSkuError('');
+                                  setSkuOverrides((prev) => ({ ...prev, [line.id]: e.target.value }));
+                                  setProductIdOverrides((prev) => ({ ...prev, [line.id]: null }));
+                                }}
+                                placeholder="Enter unique Internal SKU"
+                                className={`w-32 rounded border px-2 py-1 text-xs font-mono-tabular ${
+                                  skuRes.conflictingCatalogueProduct || skuRes.missingResolvedSku
+                                    ? 'border-red-400 bg-red-50/40'
+                                    : 'border-[#1D5CF0] bg-blue-50/30'
+                                }`}
+                              />
+                              {skuRes.isProposedFromSupplier && !skuRes.conflictingCatalogueProduct && (
+                                <div className="text-[10px] font-medium text-[#1D5CF0]">Proposed from Supplier SKU</div>
+                              )}
+                            </div>
+                          ) : (
+                            skuRes.proposedInternalSku || line.internal_sku
+                          )}
+                        </td>
+                        <td className="px-3 py-2 font-mono-tabular text-[#475569]">{line.supplier_sku || '—'}</td>
+                        <td className="px-3 py-2">{line.description}</td>
+                        <td className="px-3 py-2 text-right">
+                          <input
+                            type="number"
+                            min="0.0001"
+                            step="any"
+                            value={qty}
+                            onChange={(e) => setQtyOverrides({ ...qtyOverrides, [line.id]: e.target.value })}
+                            className="w-24 rounded border border-[#CBD5E1] px-2 py-1 text-right font-mono-tabular"
+                          />
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-tabular">
+                          {currency} {Number(price).toFixed(2)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-tabular font-semibold">
+                          {moneyText(lineCents, currency)}
+                        </td>
+                      </tr>
+                      {skuRes.conflictingCatalogueProduct && (
+                        <tr className="bg-red-50/80">
+                          <td colSpan={8} className="px-3 py-2">
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-red-900">
+                              <span className="inline-flex items-center gap-1.5">
+                                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-red-700" />
+                                <span>
+                                  Proposed SKU <strong className="font-mono-tabular">{skuRes.proposedInternalSku}</strong>{' '}
+                                  already belongs to catalogue product{' '}
+                                  <strong className="font-mono-tabular">
+                                    {skuRes.conflictingCatalogueProduct.internal_sku}
+                                  </strong>{' '}
+                                  ({skuRes.conflictingCatalogueProduct.name}). Link that product or enter a unique Internal SKU above before consolidation.
+                                </span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const cat = skuRes.conflictingCatalogueProduct!;
+                                  setSkuError('');
+                                  setSkuOverrides((prev) => ({ ...prev, [line.id]: cat.internal_sku }));
+                                  setProductIdOverrides((prev) => ({ ...prev, [line.id]: cat.id }));
+                                }}
+                                className="rounded bg-[#1D5CF0] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                              >
+                                Link to {skuRes.conflictingCatalogueProduct.internal_sku}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
                   );
                 })}
                 {candidateLines.length === 0 && (

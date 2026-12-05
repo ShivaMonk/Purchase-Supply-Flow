@@ -450,6 +450,7 @@ export function getPOLineQuantityBreakdown(
     received,
     damaged,
     missing,
+    wrongItem,
   });
 
   return {
@@ -487,6 +488,7 @@ export function derivePOLineStatus(
         received: number;
         damaged: number;
         missing: number;
+        wrongItem?: number;
       }
     | ShipmentAllocation[],
   shipmentById: Map<string, SFRecord> = new Map(),
@@ -497,10 +499,11 @@ export function derivePOLineStatus(
   const counts = countsOrAllocations;
   if (line.production_status === 'Cancelled') return 'Cancelled';
   const { ordered, ready, allocated, shipped, delivered, received, damaged, missing } = counts;
+  const wrongItem = counts.wrongItem ?? 0;
   const accounted = received + damaged + missing;
 
   if (ordered > 0 && accounted >= ordered && received > 0) {
-    return damaged > 0 || missing > 0 ? 'Delivered' : 'Completed';
+    return damaged > 0 || missing > 0 || wrongItem > 0 ? 'Delivered' : 'Completed';
   }
   if (ordered > 0 && delivered >= ordered) {
     return 'Delivered';
@@ -569,9 +572,7 @@ export function derivePOHeaderStatus(
   const totalDelivered = breakdowns.reduce((s, b) => s + b.delivered, 0);
   const totalReceived = breakdowns.reduce((s, b) => s + b.received, 0);
 
-  const allCompleted = breakdowns.every(
-    (b) => b.effectiveStatus === 'Completed' || (b.ordered > 0 && b.received >= b.ordered),
-  );
+  const allCompleted = breakdowns.every((b) => b.effectiveStatus === 'Completed');
   if (allCompleted && totalOrdered > 0) {
     return { status: 'Completed', progress: 100 };
   }
@@ -1101,3 +1102,174 @@ export function computeProcurementDashboardMetrics(params: {
     openClaimsCount,
   };
 }
+
+export interface ReceivingLineInput {
+  allocationId: string;
+  poId: string;
+  poLineId: string;
+  receivedQty: number;
+  damagedQty: number;
+  missingQty: number;
+  wrongItemQty: number;
+  notes: string;
+}
+
+export interface ComputedReceivingPoUpdate {
+  poId: string;
+  poRef: string;
+  nextLines: NonNullable<SFRecord['po_lines']>;
+  status: string;
+  progress: number;
+}
+
+/**
+ * Pure, idempotent computation for Goods Receiving across one or more shipments linked to affected POs.
+ * Replaces each receiving allocation's counts (never increments), so retrying the same confirmation never double-counts.
+ */
+export function computeShipmentReceivingUpdates(params: {
+  shipmentId: string;
+  supplierId?: string;
+  receiverName: string;
+  receivingLines: ReceivingLineInput[];
+  affectedPOs: SFRecord[];
+  allAllocations: ShipmentAllocation[];
+  allShipments?: SFRecord[];
+  now: string;
+  sanitizeImage?: (img: NonNullable<POLine['product_image']>) => NonNullable<POLine['product_image']>;
+}): {
+  dedupedReceivingLines: ReceivingLineInput[];
+  updatedAllAllocations: ShipmentAllocation[];
+  poUpdates: ComputedReceivingPoUpdate[];
+  completedPoRefs: string[];
+  updatedPoRefs: string[];
+} {
+  const {
+    shipmentId,
+    supplierId,
+    receiverName,
+    receivingLines,
+    affectedPOs,
+    allAllocations,
+    allShipments = [],
+    now,
+    sanitizeImage,
+  } = params;
+
+  const safeReceiver = (receiverName || 'Importer').trim().slice(0, 120) || 'Importer';
+  const receivingByAllocId = new Map<string, ReceivingLineInput>();
+  for (const r of receivingLines) {
+    if (!r.allocationId) continue;
+    receivingByAllocId.set(r.allocationId, r);
+  }
+  const dedupedReceivingLines = Array.from(receivingByAllocId.values());
+
+  // Deduplicate allocations by ID so stale duplicates can never double-count PO totals
+  const uniqueAllocById = new Map<string, ShipmentAllocation>();
+  for (const a of allAllocations) {
+    uniqueAllocById.set(a.id, a);
+  }
+  const updatedAllAllocations: ShipmentAllocation[] = Array.from(uniqueAllocById.values()).map((a) => {
+    const rec = receivingByAllocId.get(a.id);
+    if (!rec) return a;
+    return {
+      ...a,
+      received_qty: String(parseNonNegativeQty(rec.receivedQty)),
+      damaged_qty: String(parseNonNegativeQty(rec.damagedQty)),
+      missing_qty: String(parseNonNegativeQty(rec.missingQty)),
+      wrong_item_qty: String(parseNonNegativeQty(rec.wrongItemQty)),
+      receiving_notes: (rec.notes || '').slice(0, 600),
+      received_by: safeReceiver,
+      received_at: now,
+    };
+  });
+
+  // Include ALL known shipments so multi-shipment POs evaluate prior delivered shipments accurately
+  const deliveredShipmentMap = new Map<string, SFRecord>();
+  for (const s of allShipments) {
+    if (s.kind === 'Shipment') {
+      deliveredShipmentMap.set(s.id, s);
+    }
+  }
+  const existingTargetShipment = deliveredShipmentMap.get(shipmentId);
+  deliveredShipmentMap.set(shipmentId, {
+    ...(existingTargetShipment || {
+      id: shipmentId,
+      kind: 'Shipment' as const,
+      reference: shipmentId,
+      title: shipmentId,
+      supplier_id: supplierId || '',
+      currency: 'USD' as const,
+      amount: '0',
+      created_at: now,
+    }),
+    status: 'Delivered',
+    progress: 100,
+    delivered_at: now,
+    delivered_by: safeReceiver,
+    updated_at: now,
+  });
+
+  const completedPoRefs: string[] = [];
+  const updatedPoRefs: string[] = [];
+  const poUpdates: ComputedReceivingPoUpdate[] = [];
+
+  for (const po of affectedPOs) {
+    const nextLines = (po.po_lines || []).map((line) => {
+      const lineAllocs = updatedAllAllocations.filter((a) => a.po_line_id === line.id);
+      const totalReceived = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.received_qty), 0);
+      const totalDamaged = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.damaged_qty), 0);
+      const totalMissing = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.missing_qty), 0);
+      const totalWrong = lineAllocs.reduce((sum, a) => sum + parseNonNegativeQty(a.wrong_item_qty), 0);
+      const touched = dedupedReceivingLines.some((r) => r.poLineId === line.id);
+      if (!touched) return line;
+
+      const updatedLine: POLine = {
+        ...line,
+        received_qty: String(totalReceived),
+        damaged_qty: String(totalDamaged),
+        missing_qty: String(totalMissing),
+        wrong_item_qty: String(totalWrong),
+        received_at: now,
+        received_by: safeReceiver,
+        product_image: line.product_image
+          ? sanitizeImage
+            ? sanitizeImage(line.product_image)
+            : line.product_image
+          : null,
+      };
+      const breakdown = getPOLineQuantityBreakdown(updatedLine, updatedAllAllocations, deliveredShipmentMap);
+      return {
+        ...updatedLine,
+        production_status: breakdown.effectiveStatus,
+      };
+    });
+
+    const derived = derivePOHeaderStatus(
+      { ...po, po_lines: nextLines },
+      updatedAllAllocations,
+      deliveredShipmentMap,
+    );
+    if (derived.status === 'Completed') {
+      completedPoRefs.push(po.reference);
+    } else {
+      updatedPoRefs.push(po.reference);
+    }
+
+    poUpdates.push({
+      poId: po.id,
+      poRef: po.reference,
+      nextLines,
+      status: derived.status,
+      progress: derived.progress,
+    });
+  }
+
+  return {
+    dedupedReceivingLines,
+    updatedAllAllocations,
+    poUpdates,
+    completedPoRefs,
+    updatedPoRefs,
+  };
+}
+

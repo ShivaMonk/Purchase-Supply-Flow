@@ -8,6 +8,9 @@ import {
   roundedCents,
 } from '../src/lib/calculations';
 import {
+  analyzePoPlaceholderLineSku,
+  applyResolvedRfqLineSkuForApproval,
+  buildGlobalSearchMatches,
   buildRfqAutoPopulateFromProduct,
   buildWorkspaceBackupPayload,
   classifyWorkspaceDataForCleanup,
@@ -15,7 +18,11 @@ import {
   findProductByNormalizedSku,
   findSupplierSkuConflict,
   isConfirmedPurchaseOrder,
+  isNewSkuPlaceholder,
+  matchProductSearch,
+  matchRecordSearch,
   normalizeSku,
+  resolveRfqLineInternalSku,
   skuIndexDocId,
   upsertSupplierSkuMapping,
 } from '../src/lib/catalogueEngine';
@@ -31,7 +38,7 @@ import {
   isStaffRole,
   resolvePermissions,
 } from '../src/lib/permissions';
-import { getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
+import { computeShipmentReceivingUpdates, getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
 import { buildRemainingTasks } from '../src/lib/remainingTasks';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
 import { formatCalendarDate, formatDateTimeInTimezone } from '../src/lib/timezone';
@@ -41,6 +48,7 @@ import type {
   CustomDocument,
   POLine,
   PriceHistoryEntry,
+  RFQLine,
   SFRecord,
   ShipmentAllocation,
   SkuLandedCostHistoryEntry,
@@ -1956,14 +1964,923 @@ test(
     // 4. Verify Importer + Supplier permission parity, original PO payable preservation, and cross-portal refresh sync
     assert.ok(appText.includes('canAllocateReplacement={isStaff ? isImporterAdmin || has(\'claims\') : has(\'claims\')}'));
     assert.ok(appText.includes('replacementFallback:'));
-    assert.ok(storeText.includes('else if (replRef && replacementFallback && !replSnap?.exists())'));
+    assert.ok(storeText.includes('else if (replRef && replacementFallback && replSnap !== null && !replSnap.exists())'));
     assert.ok(claimsViewText.includes('setAllocShipmentDraft(savedReplacementShipmentId);'));
+    assert.ok(
+      rulesText.includes("'linked_shipment_id', 'shipment_ref', 'status', 'affects_po_payable'"),
+      'Importer Staff claim_replacements allowlist must include affects_po_payable',
+    );
+    assert.ok(
+      rulesText.includes('let hasNewShipment = (\'claim_replacement_shipment_id\' in incomingData) &&'),
+      'isClaimShipmentAllocationValid must only gate non-null shipment assignment changes so Credit Added / Declined submissions succeed',
+    );
 
     const statusInfo = claimOutcomeMod.resolveNextStatusAfterSupplierOutcome('Replacement Issued', shp963);
     assert.equal(statusInfo.claimStatus, 'Replacement Pending');
     assert.equal(statusInfo.replacementStatus, 'Replacement Pending');
 
     return 'Verified CLM-2026-59 + SHP-2026-963 4-write batch, Importer & Supplier parity, cross-supplier/shipment rejection, PO payable immutability, and refresh sync';
+  },
+);
+
+// 23. New SKU Workflow (Supplier SKU WA2325 -> Proposed Internal SKU -> Approved RFQ -> PO -> Confirmed Catalogue Sync)
+test(
+  'New SKU Workflow',
+  'Placeholder "New SKU" proposes Supplier SKU WA2325, saves on approval/consolidation, preserves genuine SKUs, blocks conflicts, prevents "New SKU" catalogue entries, and retries idempotently',
+  async () => {
+    // 1. Placeholder detection ("new" and "New SKU", case-insensitive & ignores surrounding spaces)
+    assert.equal(isNewSkuPlaceholder('new'), true);
+    assert.equal(isNewSkuPlaceholder('  NEW  '), true);
+    assert.equal(isNewSkuPlaceholder('New'), true);
+    assert.equal(isNewSkuPlaceholder('New SKU'), true);
+    assert.equal(isNewSkuPlaceholder('  new sku  '), true);
+    assert.equal(isNewSkuPlaceholder('NEW   SKU'), true);
+    assert.equal(isNewSkuPlaceholder('NEW-SKU'), true);
+    assert.equal(isNewSkuPlaceholder('WA2325'), false);
+    assert.equal(isNewSkuPlaceholder('GW-MAR-1001'), false);
+    assert.equal(isNewSkuPlaceholder('NEW-100'), false);
+    assert.equal(isNewSkuPlaceholder('NEWTON'), false);
+    assert.equal(isNewSkuPlaceholder(''), false);
+
+    const existingCatalogue: CatalogueProduct[] = [
+      {
+        id: 'prod-existing-1',
+        internal_sku: 'GW-MAR-1001',
+        normalized_sku: 'GW-MAR-1001',
+        supplier_sku: 'SUP-EXISTING-1',
+        name: 'Existing Marine Cleat',
+        supplier_id: 'sup-pacific-rim',
+        supplier_ids: ['sup-pacific-rim'],
+        unit: 'pcs',
+        default_currency: 'USD',
+        last_unit_price: '10.00',
+        units_per_carton: 10,
+        carton_cbm: '0.0400',
+        carton_gross_kg: '12.00',
+        carton_net_kg: '10.80',
+        status: 'Active',
+        created_at: '2026-01-01T00:00:00.000Z',
+        updated_at: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+
+    // 2. Supplier submits quote for "  new sku  " line with Supplier SKU WA2325 -> proposed Internal SKU is WA2325
+    const quotedNewSkuLine: RFQLine = {
+      id: 'rfql-wa2325',
+      internal_sku: '  new sku  ',
+      supplier_sku: ' WA2325 ',
+      description: 'Insulated Water Bottle',
+      quantity: '50',
+      unit: 'pcs',
+      price: '12.50',
+      units_per_carton: 10,
+      carton_cbm: '0.0400',
+      carton_gross_kg: '12.00',
+      carton_net_kg: '10.80',
+      approval_status: 'Pending',
+    };
+
+    const resProposed = resolveRfqLineInternalSku({
+      line: quotedNewSkuLine,
+      catalogue: existingCatalogue,
+    });
+    assert.equal(resProposed.isPlaceholder, true);
+    assert.equal(resProposed.isProposedFromSupplier, true);
+    assert.equal(resProposed.proposedInternalSku, 'WA2325');
+    assert.equal(resProposed.conflictingCatalogueProduct, null);
+    assert.equal(resProposed.missingResolvedSku, false);
+
+    // 3. Importer approval (immediate transfer AND hold for consolidation) saves WA2325 on RFQ line & PO line
+    const approvedResult = applyResolvedRfqLineSkuForApproval(quotedNewSkuLine, existingCatalogue);
+    assert.equal(approvedResult.ok, true);
+    if (approvedResult.ok) {
+      assert.equal(approvedResult.line.internal_sku, 'WA2325');
+      assert.equal(approvedResult.line.supplier_sku, 'WA2325');
+    }
+
+    // Multi-RFQ consolidation also resolves a held line cleanly and uses WA2325
+    const { selectTransferableConsolidatedLines } = await import('../src/lib/rfqConsolidation');
+    const rfqHeld: SFRecord = {
+      id: 'rec-rfq-wa2325',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-WA2325',
+      title: 'Water Bottle Sourcing',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Approved',
+      currency: 'USD',
+      progress: 100,
+      amount: '625.00',
+      created_at: '2026-12-05T00:00:00.000Z',
+      updated_at: '2026-12-05T00:00:00.000Z',
+      rfq_lines: [
+        {
+          ...(approvedResult.ok ? approvedResult.line : quotedNewSkuLine),
+          approval_status: 'Approved',
+        },
+      ],
+    };
+    const { eligibleLines } = selectTransferableConsolidatedLines([rfqHeld], {
+      supplier_id: 'sup-pacific-rim',
+      currency: 'USD',
+      lines: [
+        {
+          id: 'pol-wa2325-1',
+          line_no: 1,
+          source_rfq_id: rfqHeld.id,
+          source_rfq_ref: rfqHeld.reference,
+          source_rfq_line_id: quotedNewSkuLine.id,
+          internal_sku: approvedResult.ok ? approvedResult.line.internal_sku : '',
+          supplier_sku: 'WA2325',
+          name: 'Insulated Water Bottle',
+          quantity: '50',
+          unit: 'pcs',
+          unit_price: '12.50',
+          units_per_carton: 10,
+          carton_cbm: '0.0400',
+          carton_gross_kg: '12.00',
+          carton_net_kg: '10.80',
+          supplier_confirmed: false,
+          importer_confirmed: true,
+        },
+      ],
+    });
+    assert.equal(eligibleLines.length, 1);
+    assert.equal(eligibleLines[0].internal_sku, 'WA2325');
+    assert.equal(eligibleLines[0].supplier_sku, 'WA2325');
+
+    // 4. Genuine Importer Internal SKU stays unchanged when Supplier quotes WA2325
+    const genuineImporterLine: RFQLine = {
+      ...quotedNewSkuLine,
+      id: 'rfql-genuine',
+      internal_sku: 'GW-WB-900',
+      supplier_sku: 'WA2325',
+    };
+    const genuineRes = applyResolvedRfqLineSkuForApproval(genuineImporterLine, existingCatalogue);
+    assert.equal(genuineRes.ok, true);
+    if (genuineRes.ok) {
+      assert.equal(genuineRes.line.internal_sku, 'GW-WB-900');
+      assert.equal(genuineRes.line.supplier_sku, 'WA2325');
+    }
+
+    // 5. Conflict guard: proposed SKU WA2325 already belongs to a different catalogue product -> blocked until linked or unique SKU entered
+    const catalogueWithWA2325: CatalogueProduct[] = [
+      ...existingCatalogue,
+      {
+        ...existingCatalogue[0],
+        id: 'prod-sku_WA2325',
+        internal_sku: 'WA2325',
+        normalized_sku: 'WA2325',
+        supplier_sku: 'WA2325',
+        name: 'Different Existing Bottle',
+      },
+    ];
+    const conflictCheck = applyResolvedRfqLineSkuForApproval(quotedNewSkuLine, catalogueWithWA2325);
+    assert.equal(conflictCheck.ok, false);
+    if (!conflictCheck.ok) {
+      assert.equal(conflictCheck.resolution.conflictingCatalogueProduct?.id, 'prod-sku_WA2325');
+      assert.ok(conflictCheck.error.includes('already belongs to catalogue product'));
+    }
+
+    // Resolving conflict by linking the existing product succeeds
+    const linkedResolve = applyResolvedRfqLineSkuForApproval(
+      quotedNewSkuLine,
+      catalogueWithWA2325,
+      { internal_sku: 'WA2325', product_id: 'prod-sku_WA2325' },
+      true,
+    );
+    assert.equal(linkedResolve.ok, true);
+    if (linkedResolve.ok) {
+      assert.equal(linkedResolve.line.product_id, 'prod-sku_WA2325');
+      assert.equal(linkedResolve.line.internal_sku, 'WA2325');
+    }
+
+    // Resolving conflict by choosing a unique Internal SKU succeeds
+    const uniqueResolve = applyResolvedRfqLineSkuForApproval(
+      quotedNewSkuLine,
+      catalogueWithWA2325,
+      { internal_sku: 'WA2325-V2', product_id: null },
+      true,
+    );
+    assert.equal(uniqueResolve.ok, true);
+    if (uniqueResolve.ok) {
+      assert.equal(uniqueResolve.line.internal_sku, 'WA2325-V2');
+    }
+
+    // 6. Unresolved "New SKU" without Supplier SKU is blocked — never allowed into PO or Catalogue
+    const unresolvedLine: RFQLine = {
+      ...quotedNewSkuLine,
+      id: 'rfql-empty-sup',
+      internal_sku: 'New SKU',
+      supplier_sku: '',
+    };
+    const unresolvedCheck = applyResolvedRfqLineSkuForApproval(unresolvedLine, existingCatalogue);
+    assert.equal(unresolvedCheck.ok, false);
+
+    // 7. Confirmed-PO catalogue sync deterministic keys & idempotent retry + Firestore rules verification
+    assert.equal(skuIndexDocId('WA2325'), 'sku_WA2325');
+    assert.equal(skuIndexDocId(' wa2325 '), 'sku_WA2325');
+    const firstMap = upsertSupplierSkuMapping({
+      existingMappings: [],
+      supplierId: 'sup-pacific-rim',
+      supplierName: 'Pacific Rim Manufacturing Ltd',
+      supplierSku: 'WA2325',
+      unitPrice: '12.50',
+      currency: 'USD',
+      sourceRef: 'PO-2026-WA2325',
+      confirmedBy: 'Biren Patel',
+      existingProductName: 'Insulated Water Bottle',
+      incomingProductName: 'Insulated Water Bottle',
+      nowIso: '2026-12-05T10:00:00.000Z',
+    });
+    const retryMap = upsertSupplierSkuMapping({
+      existingMappings: firstMap.mappings,
+      supplierId: 'sup-pacific-rim',
+      supplierName: 'Pacific Rim Manufacturing Ltd',
+      supplierSku: 'WA2325',
+      unitPrice: '12.50',
+      currency: 'USD',
+      sourceRef: 'PO-2026-WA2325',
+      confirmedBy: 'Biren Patel',
+      existingProductName: 'Insulated Water Bottle',
+      incomingProductName: 'Insulated Water Bottle',
+      nowIso: '2026-12-05T10:05:00.000Z',
+    });
+    assert.equal(retryMap.mappings.length, 1, 'Retry must not create duplicate supplier SKU mappings');
+
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    assert.ok(rulesText.includes('function isNotPlaceholderSku(val)'), 'firestore.rules must block placeholder "New SKU"');
+    assert.ok(
+      rulesText.includes("(!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)"),
+      'firestore.rules must allow safe createdAt preservation/healing on catalogue updates',
+    );
+    assert.ok(
+      storeText.includes('if (isNewSkuPlaceholder(line.internal_sku))'),
+      'Confirmed-PO sync must skip creating catalogue entries named "New SKU"',
+    );
+    assert.ok(
+      storeText.includes('createdAt: existingIdx?.createdAt || serverTimestamp()'),
+      'Confirmed-PO sync must preserve existing sku_index createdAt on retry/repair',
+    );
+    assert.ok(
+      storeText.includes('createdAt: existingProdRaw.createdAt || serverTimestamp()'),
+      'Confirmed-PO sync must preserve existing product createdAt and strip legacy fields on update',
+    );
+
+    return 'Verified WA2325 New SKU resolution across RFQ -> PO -> Consolidation -> Confirmed Catalogue Sync, conflict guard, genuine SKU preservation, and idempotent retry';
+  },
+);
+
+// 24. PO-2026-163 Existing Placeholder "new" -> WA2325 Repair, Conflict Check & Reconciliation
+test(
+  'PO Placeholder SKU Repair',
+  'Repairs PO-2026-163 water bottle line ("new" -> WA2325) when free or same product, blocks conflicts with different products, preserves PO line ID & shipment/claim links, and updates future "new" RFQs',
+  async () => {
+    // 1. Future RFQ with " new " placeholder proposes WA2325 and carries through approval & consolidation
+    const futureNewRfqLine: RFQLine = {
+      id: 'rfql-future-new',
+      internal_sku: ' new ',
+      supplier_sku: 'WA2325',
+      description: 'Water Bottle',
+      quantity: '20',
+      unit: 'pcs',
+      price: '12.50',
+      units_per_carton: 10,
+      carton_cbm: '0.0400',
+      carton_gross_kg: '12.00',
+      carton_net_kg: '10.80',
+      approval_status: 'Pending',
+    };
+    const futureRes = resolveRfqLineInternalSku({ line: futureNewRfqLine, catalogue: [] });
+    assert.equal(futureRes.isPlaceholder, true);
+    assert.equal(futureRes.isProposedFromSupplier, true);
+    assert.equal(futureRes.proposedInternalSku, 'WA2325');
+    const futureApproved = applyResolvedRfqLineSkuForApproval(futureNewRfqLine, []);
+    assert.equal(futureApproved.ok, true);
+    if (futureApproved.ok) {
+      assert.equal(futureApproved.line.internal_sku, 'WA2325');
+    }
+
+    // 2. Existing PO-2026-163 water bottle line ("new" / WA2325)
+    const po163Line: POLine = {
+      id: 'pol-1796457743343-1',
+      po_id: 'rec-po-1796457743343',
+      line_no: 1,
+      source_rfq_id: 'rec-rfq-gwl',
+      source_rfq_ref: 'GWL',
+      source_rfq_line_id: 'rfql-gwl-1',
+      internal_sku: 'new',
+      supplier_sku: 'WA2325',
+      name: 'Water Bottle',
+      quantity: '5',
+      unit: 'pcs',
+      unit_price: '12.5',
+      units_per_carton: 5,
+      carton_cbm: '0.0200',
+      carton_gross_kg: '4.00',
+      carton_net_kg: '3.50',
+      supplier_confirmed: true,
+      importer_confirmed: true,
+    };
+    const po163: SFRecord = {
+      id: 'rec-po-1796457743343',
+      kind: 'PO',
+      reference: 'PO-2026-163',
+      title: 'Water Bottle Order',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Confirmed',
+      currency: 'USD',
+      progress: 40,
+      amount: '62.50',
+      created_at: '2026-12-05T00:00:00.000Z',
+      updated_at: '2026-12-05T00:00:00.000Z',
+      po_lines: [po163Line],
+    };
+
+    // Case A: WA2325 is free in catalogue (and obsolete prod-sku_NEW exists) -> ready_free + identifies placeholder product
+    const stalePlaceholderProd: CatalogueProduct = {
+      id: 'prod-sku_NEW',
+      internal_sku: 'NEW',
+      normalized_sku: 'NEW',
+      supplier_sku: 'WA2325',
+      name: 'Water Bottle',
+      supplier_id: 'sup-pacific-rim',
+      supplier_ids: ['sup-pacific-rim'],
+      unit: 'pcs',
+      default_currency: 'USD',
+      last_unit_price: '12.5',
+      units_per_carton: 5,
+      carton_cbm: '0.0200',
+      carton_gross_kg: '4.00',
+      carton_net_kg: '3.50',
+      status: 'Active',
+      created_at: '2026-12-05T00:00:00.000Z',
+      updated_at: '2026-12-05T00:00:00.000Z',
+    };
+    const freeAnalysis = analyzePoPlaceholderLineSku({
+      po: po163,
+      line: po163Line,
+      catalogue: [stalePlaceholderProd],
+    });
+    assert.equal(freeAnalysis.status, 'ready_free');
+    assert.equal(freeAnalysis.normalizedProposedSku, 'WA2325');
+    assert.equal(freeAnalysis.placeholderCatalogueProduct?.id, 'prod-sku_NEW');
+
+    // Case B: WA2325 already belongs to the SAME Water Bottle product -> ready_same_product (reconcile without duplicate)
+    const sameWaterBottleProd: CatalogueProduct = {
+      ...stalePlaceholderProd,
+      id: 'prod-sku_WA2325',
+      internal_sku: 'WA2325',
+      normalized_sku: 'WA2325',
+      supplier_sku: 'WA2325',
+      name: 'Water Bottle',
+      supplier_sku_mappings: [
+        {
+          supplier_id: 'sup-pacific-rim',
+          supplier_name: 'Pacific Rim Manufacturing Ltd',
+          supplier_sku: 'WA2325',
+          introduced_at: '2026-12-05T00:00:00.000Z',
+          active: true,
+        },
+      ],
+    };
+    const sameAnalysis = analyzePoPlaceholderLineSku({
+      po: po163,
+      line: po163Line,
+      catalogue: [sameWaterBottleProd],
+    });
+    assert.equal(sameAnalysis.status, 'ready_same_product');
+    assert.equal(sameAnalysis.existingTargetProduct?.id, 'prod-sku_WA2325');
+
+    // Case C: WA2325 belongs to a DIFFERENT catalogue product -> conflict_different_product (ask importer)
+    const differentProd: CatalogueProduct = {
+      ...sameWaterBottleProd,
+      id: 'prod-other-wa2325',
+      name: 'Stainless Bilge Pump 24V',
+      supplier_id: 'sup-other',
+      supplier_ids: ['sup-other'],
+      supplier_sku: 'OTHER-99',
+      supplier_sku_mappings: [],
+    };
+    const conflictAnalysis = analyzePoPlaceholderLineSku({
+      po: po163,
+      line: po163Line,
+      catalogue: [differentProd],
+    });
+    assert.equal(conflictAnalysis.status, 'conflict_different_product');
+    assert.equal(conflictAnalysis.existingTargetProduct?.id, 'prod-other-wa2325');
+
+    // Resolving conflict by choosing a unique SKU succeeds
+    const uniqueResolution = analyzePoPlaceholderLineSku({
+      po: po163,
+      line: po163Line,
+      catalogue: [differentProd],
+      overrideSku: 'WA2325-WB',
+    });
+    assert.equal(uniqueResolution.status, 'ready_free');
+    assert.equal(uniqueResolution.normalizedProposedSku, 'WA2325-WB');
+
+    // Resolving conflict by explicitly linking existing product succeeds
+    const explicitLinkResolution = analyzePoPlaceholderLineSku({
+      po: po163,
+      line: po163Line,
+      catalogue: [differentProd],
+      explicitLinkProductId: differentProd.id,
+    });
+    assert.equal(explicitLinkResolution.status, 'ready_same_product');
+
+    // Verify Firestore rules block BOTH "new" and "New SKU" and repair function preserves PO line ID
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    assert.ok(
+      rulesText.includes("val.matches('(?i)^\\\\s*new([\\\\s\\\\-]+sku)?\\\\s*$')"),
+      'firestore.rules isNotPlaceholderSku must reject both "new" and "New SKU"',
+    );
+    assert.ok(
+      storeText.includes('export async function repairPoPlaceholderSkuInFirestore'),
+      'firestoreStore must expose conflict-checked repairPoPlaceholderSkuInFirestore',
+    );
+    assert.ok(
+      storeText.includes('l.id === lineId') && !storeText.includes('id: `pol-repair-'),
+      'repairPoPlaceholderSkuInFirestore must update the existing PO line in place without changing line.id',
+    );
+
+    return 'Verified PO-2026-163 ("new" -> WA2325) free/same-product/conflict analysis, future "new" RFQ resolution, and in-place line ID preservation';
+  },
+);
+
+// 25. Global Search (RFQ & PO line Internal/Supplier SKUs + Product Catalogue Supplier SKU Mappings + Access Restrictions)
+test(
+  'Global Search & Access Isolation',
+  'Matches Internal SKU and Supplier SKU on visible RFQ/PO lines and Product Catalogue supplier SKU mappings while preserving Importer/Supplier access restrictions',
+  () => {
+    const suppliers: Supplier[] = [
+      { id: 'sup-pacific-rim', name: 'Pacific Rim Manufacturing Ltd', country: 'China', email: 'sales@pacificrim.cn', updated_at: '2026-12-05T00:00:00Z' },
+      { id: 'sup-other', name: 'Other Marine Co', country: 'Taiwan', email: 'ops@other.tw', updated_at: '2026-12-05T00:00:00Z' },
+    ];
+    const supName = (id: string) => suppliers.find((s) => s.id === id)?.name || id;
+
+    const po163: SFRecord = {
+      id: 'rec-po-1796457743343',
+      kind: 'PO',
+      reference: 'PO-2026-163',
+      title: 'Bottle Replenishment',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Confirmed',
+      currency: 'USD',
+      progress: 50,
+      amount: '62.50',
+      created_at: '2026-12-05T00:00:00Z',
+      updated_at: '2026-12-05T00:00:00Z',
+      po_lines: [
+        {
+          id: 'pol-1796457743343-1',
+          po_id: 'rec-po-1796457743343',
+          line_no: 1,
+          internal_sku: 'WA2325',
+          supplier_sku: 'WA2325',
+          name: 'Water Bottle',
+          quantity: '5',
+          unit: 'pcs',
+          unit_price: '12.50',
+          units_per_carton: 5,
+          carton_cbm: '0.0200',
+          carton_gross_kg: '4.00',
+          carton_net_kg: '3.50',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+        },
+      ],
+    };
+
+    const rfqWithSupSku: SFRecord = {
+      id: 'rec-rfq-99',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-099',
+      title: 'Q1 Hydration Quote',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Quotation Submitted',
+      currency: 'USD',
+      progress: 60,
+      amount: '125.00',
+      created_at: '2026-12-05T00:00:00Z',
+      updated_at: '2026-12-05T00:00:00Z',
+      rfq_lines: [
+        {
+          id: 'rfql-99-1',
+          internal_sku: 'GW-HYD-10',
+          supplier_sku: 'FAC-HYD-88',
+          description: 'Thermal Flask',
+          quantity: '10',
+          unit: 'pcs',
+          price: '12.50',
+          units_per_carton: 10,
+          carton_cbm: '0.0300',
+          carton_gross_kg: '6.00',
+          carton_net_kg: '5.50',
+          approval_status: 'Pending',
+        },
+      ],
+    };
+
+    const otherSupplierPo: SFRecord = {
+      ...po163,
+      id: 'rec-po-other',
+      reference: 'PO-2026-999',
+      supplier_id: 'sup-other',
+      po_lines: [{ ...po163.po_lines![0], id: 'pol-other-1', po_id: 'rec-po-other', internal_sku: 'OTHER-SKU', supplier_sku: 'OTH-777' }],
+    };
+
+    const catBottle: CatalogueProduct = {
+      id: 'prod-sku_WA2325',
+      internal_sku: 'WA2325',
+      normalized_sku: 'WA2325',
+      supplier_sku: 'WA2325',
+      name: 'Water Bottle',
+      supplier_id: 'sup-pacific-rim',
+      supplier_ids: ['sup-pacific-rim'],
+      supplier_sku_mappings: [
+        {
+          supplier_id: 'sup-pacific-rim',
+          supplier_name: 'Pacific Rim Manufacturing Ltd',
+          supplier_sku: 'WA2325',
+          introduced_at: '2026-12-05T00:00:00Z',
+          active: true,
+        },
+      ],
+      unit: 'pcs',
+      default_currency: 'USD',
+      last_unit_price: '12.50',
+      units_per_carton: 5,
+      carton_cbm: '0.0200',
+      carton_gross_kg: '4.00',
+      carton_net_kg: '3.50',
+      status: 'Active',
+      created_at: '2026-12-05T00:00:00Z',
+      updated_at: '2026-12-05T00:00:00Z',
+    };
+
+    const multiSupplierCatProd: CatalogueProduct = {
+      ...catBottle,
+      id: 'prod-multi',
+      internal_sku: 'GW-MULTI-1',
+      normalized_sku: 'GW-MULTI-1',
+      supplier_sku: 'PRIMARY-01',
+      name: 'Multi-Supplier Deck Fitting',
+      supplier_id: null,
+      supplier_ids: ['sup-pacific-rim', 'sup-other'],
+      supplier_sku_mappings: [
+        {
+          supplier_id: 'sup-pacific-rim',
+          supplier_name: 'Pacific Rim Manufacturing Ltd',
+          supplier_sku: 'PAC-MAP-42',
+          introduced_at: '2026-12-05T00:00:00Z',
+          active: true,
+        },
+        {
+          supplier_id: 'sup-other',
+          supplier_name: 'Other Marine Co',
+          supplier_sku: 'OTH-SECRET-88',
+          introduced_at: '2026-12-05T00:00:00Z',
+          active: true,
+        },
+      ],
+    };
+
+    // 1. Importer searching WA2325 finds PO-2026-163 AND Water Bottle catalogue product
+    const importerWaMatches = buildGlobalSearchMatches({
+      query: 'wa2325',
+      visibleRecords: [po163, rfqWithSupSku, otherSupplierPo],
+      visibleProducts: [catBottle, multiSupplierCatProd],
+      visibleSuppliers: suppliers,
+      supplierName: supName,
+      isStaff: true,
+    });
+    assert.ok(
+      importerWaMatches.some((m) => m.entityType === 'record' && m.label === 'PO-2026-163'),
+      'Searching WA2325 must find PO-2026-163',
+    );
+    assert.ok(
+      importerWaMatches.some((m) => m.entityType === 'product' && m.entityId === 'prod-sku_WA2325'),
+      'Searching WA2325 must find the Water Bottle catalogue product',
+    );
+
+    // 2. Importer searching RFQ line Supplier SKU & Internal SKU finds RFQ-2026-099
+    assert.equal(matchRecordSearch(rfqWithSupSku, 'FAC-HYD-88', supName('sup-pacific-rim')).matched, true);
+    assert.equal(matchRecordSearch(rfqWithSupSku, 'GW-HYD-10', supName('sup-pacific-rim')).matched, true);
+
+    // 3. Importer searching mapped Supplier SKU in Product Catalogue finds multiSupplierCatProd
+    const mapMatches = buildGlobalSearchMatches({
+      query: 'PAC-MAP-42',
+      visibleRecords: [po163, rfqWithSupSku, otherSupplierPo],
+      visibleProducts: [catBottle, multiSupplierCatProd],
+      visibleSuppliers: suppliers,
+      supplierName: supName,
+      isStaff: true,
+    });
+    assert.ok(
+      mapMatches.some((m) => m.entityType === 'product' && m.entityId === 'prod-multi'),
+      'Global search must match Product Catalogue supplier_sku_mappings',
+    );
+
+    // 4. Tenant access restriction: Supplier A cannot match Supplier B's confidential supplier SKU mapping or records
+    assert.equal(
+      matchProductSearch(multiSupplierCatProd, 'PAC-MAP-42', {
+        isStaff: false,
+        viewerSupplierId: 'sup-pacific-rim',
+      }).matched,
+      true,
+      'Supplier can match their own supplier_sku_mapping',
+    );
+    assert.equal(
+      matchProductSearch(multiSupplierCatProd, 'OTH-SECRET-88', {
+        isStaff: false,
+        viewerSupplierId: 'sup-pacific-rim',
+      }).matched,
+      false,
+      'Supplier MUST NOT match another supplier confidential SKU mapping',
+    );
+
+    const supplierVisibleRecords = [po163, rfqWithSupSku]; // scoped via canAccessRecord
+    const supplierSearchOther = buildGlobalSearchMatches({
+      query: 'OTH-777',
+      visibleRecords: supplierVisibleRecords,
+      visibleProducts: [catBottle, multiSupplierCatProd],
+      visibleSuppliers: [suppliers[0]],
+      supplierName: supName,
+      isStaff: false,
+      viewerSupplierId: 'sup-pacific-rim',
+    });
+    assert.equal(supplierSearchOther.length, 0, 'Supplier cannot find another supplier PO or SKU via global search');
+
+    return 'Verified global search matches Internal/Supplier SKUs on visible RFQ & PO lines and catalogue supplier_sku_mappings with strict supplier isolation';
+  },
+);
+
+// =============================================================================
+// 26. CONFIRM GOODS RECEIVED & MARK DELIVERED (SHP-2026-963 / PO-2026-163)
+// =============================================================================
+test(
+  'Goods Receiving & Delivery',
+  'All 5 batch writes match firestore.rules, final receipt is Importer-only, full/partial/multi-shipment completion and retry idempotency work, and modal keeps quantities on error',
+  () => {
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const modalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ShipmentModal.tsx'), 'utf8');
+
+    // 1. Verify Write #1 (allocations/{allocationId}) in recordShipmentReceivingBatchInFirestore includes updatedAt: serverTimestamp()
+    const batchFnMatch = storeText.match(
+      /export async function recordShipmentReceivingBatchInFirestore[\s\S]*?export async function createCustomDocInFirestore/,
+    );
+    assert.ok(batchFnMatch, 'recordShipmentReceivingBatchInFirestore must exist');
+    const batchBody = batchFnMatch[0];
+    const allocUpdateMatch = batchBody.match(/batch\.update\(\s*doc\(db, 'allocations', r\.allocationId\),[\s\S]*?\);/);
+    assert.ok(allocUpdateMatch, 'allocations batch.update must exist');
+    assert.ok(
+      allocUpdateMatch[0].includes('updatedAt: serverTimestamp()'),
+      'allocations update MUST send updatedAt: serverTimestamp() to satisfy firestore.rules incoming().updatedAt == request.time',
+    );
+    for (const key of [
+      'received_qty', 'damaged_qty', 'missing_qty', 'wrong_item_qty',
+      'receiving_notes', 'received_by', 'received_at', 'updatedAt',
+    ]) {
+      assert.ok(allocUpdateMatch[0].includes(`${key}:`), `allocations update missing key ${key}`);
+    }
+
+    // 2. Verify firestore.rules allocations allow update allows Importer receiving & blocks Supplier receiving
+    const allocRulesMatch = rulesText.match(/match \/allocations\/\{allocationId\}[\s\S]*?allow delete:/);
+    assert.ok(allocRulesMatch, 'match /allocations rules block must exist');
+    assert.ok(
+      allocRulesMatch[0].includes("(!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)"),
+      'allocations allow update must guard optional legacy createdAt',
+    );
+    assert.ok(
+      allocRulesMatch[0].includes("incoming().updatedAt == request.time"),
+      'allocations allow update must enforce server timestamp on updatedAt',
+    );
+    const allocHasOnlyMatches = [...allocRulesMatch[0].matchAll(/affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/g)];
+    assert.equal(allocHasOnlyMatches.length, 2, 'Expected Importer and Supplier affectedKeys hasOnly blocks in allocations update');
+    const importerAllocKeys = [...allocHasOnlyMatches[0][1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    const supplierAllocKeys = [...allocHasOnlyMatches[1][1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+    for (const k of ['received_qty', 'damaged_qty', 'missing_qty', 'wrong_item_qty', 'receiving_notes', 'received_by', 'received_at', 'updatedAt']) {
+      assert.ok(importerAllocKeys.includes(k), `Importer allocations allowlist missing ${k}`);
+      if (k !== 'updatedAt') {
+        assert.ok(!supplierAllocKeys.includes(k), `Supplier MUST NOT be allowed to update allocation receiving field ${k}`);
+      }
+    }
+
+    // 3. Verify firestore.rules blocks Suppliers from setting Shipment Delivered/Received or PO Completed/Delivered
+    const shipFastMatch = rulesText.match(/function canUpdateShipmentFast\(p\) \{[\s\S]*?\n    \}/);
+    assert.ok(shipFastMatch, 'canUpdateShipmentFast must exist');
+    assert.ok(
+      shipFastMatch[0].includes("!(incoming().status in ['Delivered', 'Received'])"),
+      'Suppliers MUST be blocked from marking shipments Delivered or Received',
+    );
+    const poFastMatch = rulesText.match(/function canUpdatePoFast\(p\) \{[\s\S]*?\n    \}/);
+    assert.ok(poFastMatch, 'canUpdatePoFast must exist');
+    assert.ok(
+      poFastMatch[0].includes("!(incoming().status in ['Completed', 'Delivered'])"),
+      'Suppliers MUST be blocked from marking POs Completed or Delivered',
+    );
+
+    // 4. Full Receipt Repro: SHP-2026-963 (rec-shp-1796457908402-0r39q) linked to PO-2026-163 (5 shipped, 5 received, 0 issues)
+    const now = '2026-12-05T15:10:00.000Z';
+    const po163: SFRecord = {
+      id: 'rec-po-1796457743343',
+      kind: 'PO',
+      reference: 'PO-2026-163',
+      title: 'Water Bottle Order',
+      supplier_id: 'sup-pacific-rim',
+      status: 'In Transit',
+      currency: 'USD',
+      progress: 80,
+      amount: '62.50',
+      created_at: now,
+      updated_at: now,
+      po_lines: [
+        {
+          id: 'pol-163-1',
+          po_id: 'rec-po-1796457743343',
+          line_no: 1,
+          internal_sku: 'WA2325',
+          supplier_sku: 'WA2325',
+          name: 'Water Bottle',
+          quantity: '5',
+          unit: 'pcs',
+          unit_price: '12.50',
+          units_per_carton: 5,
+          carton_cbm: '0.05',
+          carton_gross_kg: '4.5',
+          carton_net_kg: '4.0',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+          production_status: 'Fully Shipped',
+          ready_qty: '5',
+          moved_to_shipments: true,
+        },
+      ],
+    };
+    const shp963: SFRecord = {
+      id: 'rec-shp-1796457908402-0r39q',
+      kind: 'Shipment',
+      reference: 'SHP-2026-963',
+      title: 'Booked Shipment SHP-2026-963',
+      supplier_id: 'sup-pacific-rim',
+      status: 'In Transit',
+      currency: 'USD',
+      progress: 80,
+      amount: '0',
+      created_at: now,
+      updated_at: now,
+    };
+    const alloc963: ShipmentAllocation = {
+      id: 'alloc-963-1',
+      shipment_id: shp963.id,
+      po_id: po163.id,
+      po_line_id: 'pol-163-1',
+      allocated_qty: '5',
+      cartons: 1,
+      cbm: '0.05',
+      gross_kg: '4.5',
+      net_kg: '4.0',
+      created_by: 'Importer Admin',
+      created_at: now,
+    };
+
+    const fullReceipt = computeShipmentReceivingUpdates({
+      shipmentId: shp963.id,
+      supplierId: shp963.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [
+        {
+          allocationId: alloc963.id,
+          poId: po163.id,
+          poLineId: 'pol-163-1',
+          receivedQty: 5,
+          damagedQty: 0,
+          missingQty: 0,
+          wrongItemQty: 0,
+          notes: '',
+        },
+      ],
+      affectedPOs: [po163],
+      allAllocations: [alloc963],
+      allShipments: [shp963],
+      now,
+    });
+    assert.deepEqual(fullReceipt.completedPoRefs, ['PO-2026-163'], 'Full 5/5 receipt must complete PO-2026-163');
+    assert.equal(fullReceipt.poUpdates[0].status, 'Completed');
+    assert.equal(fullReceipt.poUpdates[0].progress, 100);
+    assert.equal(fullReceipt.poUpdates[0].nextLines[0].received_qty, '5');
+    assert.equal(fullReceipt.poUpdates[0].nextLines[0].production_status, 'Completed');
+
+    // 5. Retry Idempotency: re-confirming 5 received on already-received PO & allocation MUST NOT double-count to 10
+    const po163AfterFirst: SFRecord = {
+      ...po163,
+      status: fullReceipt.poUpdates[0].status,
+      progress: fullReceipt.poUpdates[0].progress,
+      po_lines: fullReceipt.poUpdates[0].nextLines,
+    };
+    const retryReceipt = computeShipmentReceivingUpdates({
+      shipmentId: shp963.id,
+      supplierId: shp963.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [
+        {
+          allocationId: alloc963.id,
+          poId: po163.id,
+          poLineId: 'pol-163-1',
+          receivedQty: 5,
+          damagedQty: 0,
+          missingQty: 0,
+          wrongItemQty: 0,
+          notes: '',
+        },
+      ],
+      affectedPOs: [po163AfterFirst],
+      allAllocations: fullReceipt.updatedAllAllocations,
+      allShipments: [{ ...shp963, status: 'Delivered', progress: 100 }],
+      now: '2026-12-05T15:15:00.000Z',
+    });
+    assert.equal(retryReceipt.poUpdates[0].nextLines[0].received_qty, '5', 'Retry MUST keep received_qty at 5 (never 10)');
+    assert.equal(retryReceipt.poUpdates[0].status, 'Completed');
+
+    // 6. Partial Receipt Scenario A: Split shipment (10 ordered; SHP-1 delivers 5, then SHP-2 delivers remaining 5)
+    const poSplit: SFRecord = {
+      ...po163,
+      id: 'rec-po-split',
+      reference: 'PO-2026-SPLIT',
+      po_lines: [{ ...po163.po_lines![0], id: 'pol-split-1', po_id: 'rec-po-split', quantity: '10', ready_qty: '10' }],
+    };
+    const shpPart1: SFRecord = { ...shp963, id: 'rec-shp-part-1', reference: 'SHP-PART-1' };
+    const shpPart2: SFRecord = { ...shp963, id: 'rec-shp-part-2', reference: 'SHP-PART-2' };
+    const allocPart1: ShipmentAllocation = { ...alloc963, id: 'alloc-part-1', shipment_id: shpPart1.id, po_id: poSplit.id, po_line_id: 'pol-split-1', allocated_qty: '5' };
+    const allocPart2: ShipmentAllocation = { ...alloc963, id: 'alloc-part-2', shipment_id: shpPart2.id, po_id: poSplit.id, po_line_id: 'pol-split-1', allocated_qty: '5' };
+
+    const partialStep1 = computeShipmentReceivingUpdates({
+      shipmentId: shpPart1.id,
+      supplierId: poSplit.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [{ allocationId: allocPart1.id, poId: poSplit.id, poLineId: 'pol-split-1', receivedQty: 5, damagedQty: 0, missingQty: 0, wrongItemQty: 0, notes: 'First half arrived' }],
+      affectedPOs: [poSplit],
+      allAllocations: [allocPart1],
+      allShipments: [shpPart1],
+      now,
+    });
+    assert.equal(partialStep1.completedPoRefs.length, 0, 'Partial receipt (5 of 10) MUST NOT complete PO');
+    assert.equal(partialStep1.poUpdates[0].status, 'Partially Shipped');
+    assert.equal(partialStep1.poUpdates[0].nextLines[0].received_qty, '5');
+
+    const partialStep2 = computeShipmentReceivingUpdates({
+      shipmentId: shpPart2.id,
+      supplierId: poSplit.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [{ allocationId: allocPart2.id, poId: poSplit.id, poLineId: 'pol-split-1', receivedQty: 5, damagedQty: 0, missingQty: 0, wrongItemQty: 0, notes: 'Second half arrived' }],
+      affectedPOs: [{ ...poSplit, po_lines: partialStep1.poUpdates[0].nextLines, status: partialStep1.poUpdates[0].status }],
+      allAllocations: [...partialStep1.updatedAllAllocations, allocPart2],
+      allShipments: [{ ...shpPart1, status: 'Delivered', progress: 100 }, shpPart2],
+      now: '2026-12-06T10:00:00.000Z',
+    });
+    assert.deepEqual(partialStep2.completedPoRefs, ['PO-2026-SPLIT'], 'PO completes once all 10 units are received across SHP-1 + SHP-2');
+    assert.equal(partialStep2.poUpdates[0].nextLines[0].received_qty, '10');
+    assert.equal(partialStep2.poUpdates[0].status, 'Completed');
+
+    // 7. Partial Receipt Scenario B: Discrepancy (3 received + 2 damaged OR 5 received + 1 wrongItem) MUST NOT complete PO
+    const discrepancyReceipt = computeShipmentReceivingUpdates({
+      shipmentId: shp963.id,
+      supplierId: shp963.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [{ allocationId: alloc963.id, poId: po163.id, poLineId: 'pol-163-1', receivedQty: 3, damagedQty: 2, missingQty: 0, wrongItemQty: 0, notes: '2 cracked' }],
+      affectedPOs: [po163],
+      allAllocations: [alloc963],
+      allShipments: [shp963],
+      now,
+    });
+    assert.equal(discrepancyReceipt.completedPoRefs.length, 0, 'Damaged discrepancy MUST keep PO open (Delivered, not Completed)');
+    assert.equal(discrepancyReceipt.poUpdates[0].status, 'Delivered');
+
+    const wrongItemReceipt = computeShipmentReceivingUpdates({
+      shipmentId: shp963.id,
+      supplierId: shp963.supplier_id,
+      receiverName: 'Importer Admin',
+      receivingLines: [{ allocationId: alloc963.id, poId: po163.id, poLineId: 'pol-163-1', receivedQty: 5, damagedQty: 0, missingQty: 0, wrongItemQty: 1, notes: '1 wrong colour' }],
+      affectedPOs: [po163],
+      allAllocations: [alloc963],
+      allShipments: [shp963],
+      now,
+    });
+    assert.equal(wrongItemReceipt.completedPoRefs.length, 0, 'Wrong-item discrepancy MUST keep PO open (Delivered, not Completed)');
+    assert.equal(wrongItemReceipt.poUpdates[0].status, 'Delivered');
+
+    // 8. Verify App.tsx awaits directly (no runAsync crash) and ShipmentModal shows inline error while keeping form open
+    const handlerMatch = appText.match(/const handleConfirmGoodsReceived = async [\s\S]*?\n  \};/);
+    assert.ok(handlerMatch, 'handleConfirmGoodsReceived must exist');
+    assert.ok(!handlerMatch[0].includes('runAsync('), 'handleConfirmGoodsReceived must await directly instead of runAsync so ShipmentModal catches errors inline');
+    assert.ok(handlerMatch[0].includes('allShipments,'), 'handleConfirmGoodsReceived must pass allShipments for multi-shipment PO evaluation');
+    assert.ok(modalText.includes('setReceivingError(') && modalText.includes('Could not save goods receipt — your entered quantities were kept.'), 'ShipmentModal must display inline error and preserve entered quantities on failure');
+
+    return 'Verified all 5 receiving batch writes against firestore.rules, Importer-only delivery/completion rules, full 5/5 receipt, split/discrepancy partial receipts, idempotent retry (5 stays 5), and inline error preservation';
   },
 );
 

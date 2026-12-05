@@ -26,6 +26,7 @@ import {
   findSupplierSkuConflict,
   getProductSupplierIds,
   getProductSupplierMappings,
+  isNewSkuPlaceholder,
   normalizeSku,
   type ComputedProductMetrics,
 } from '../lib/catalogueEngine';
@@ -53,7 +54,12 @@ interface CatalogueViewProps {
   skuLandedCostHistory?: SkuLandedCostHistoryEntry[];
   isStaff: boolean;
   isAdmin?: boolean;
+  viewerSupplierId?: string | null;
   canWrite: boolean;
+  initialSearch?: string;
+  initialProductId?: string | null;
+  onConsumeInitialSearch?: () => void;
+  onConsumeInitialProductId?: () => void;
   loadError?: string | null;
   isLoading?: boolean;
   onRetry?: () => void;
@@ -95,7 +101,12 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   skuLandedCostHistory = [],
   isStaff,
   isAdmin = false,
+  viewerSupplierId = null,
   canWrite,
+  initialSearch,
+  initialProductId,
+  onConsumeInitialSearch,
+  onConsumeInitialProductId,
   loadError = null,
   isLoading = false,
   onRetry,
@@ -103,7 +114,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   onBulkImportProducts,
   onArchiveOrRestoreProduct,
 }) => {
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(initialSearch || '');
   const [supplierFilter, setSupplierFilter] = useState('ALL');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
   const [statusTab, setStatusTab] = useState<'Active' | 'Archived' | 'ALL'>('Active');
@@ -117,6 +128,24 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   const [detailTab, setDetailTab] = useState<'overview' | 'purchases' | 'suppliers' | 'landed'>('overview');
   const [importNotice, setImportNotice] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  React.useEffect(() => {
+    if (initialSearch) {
+      setSearch(initialSearch);
+      setStatusTab('ALL');
+      onConsumeInitialSearch?.();
+    }
+  }, [initialSearch, onConsumeInitialSearch]);
+
+  React.useEffect(() => {
+    if (!initialProductId) return;
+    const target = catalogue.find((p) => p.id === initialProductId);
+    if (target) {
+      setDetailProduct(target);
+      setDetailTab('overview');
+      onConsumeInitialProductId?.();
+    }
+  }, [initialProductId, catalogue, onConsumeInitialProductId]);
 
   const supplierMap = useMemo(() => new Map(suppliers.map((s) => [s.id, s])), [suppliers]);
 
@@ -162,11 +191,15 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
       }
       if (categoryFilter !== 'ALL' && (p.category || '').trim() !== categoryFilter) return false;
       if (!q) return true;
-      const mappedSkus = (p.supplier_sku_mappings || []).map((m) => m.supplier_sku);
-      const mappedNames = (p.supplier_sku_mappings || []).map((m) => m.supplier_name);
-      const primarySupName = p.supplier_id ? supplierMap.get(p.supplier_id)?.name || '' : '';
+      const scopedMappings = (p.supplier_sku_mappings || []).filter((m) =>
+        isStaff ? true : Boolean(viewerSupplierId && m.supplier_id === viewerSupplierId),
+      );
+      const mappedSkus = scopedMappings.map((m) => m.supplier_sku);
+      const mappedNames = isStaff ? scopedMappings.map((m) => m.supplier_name) : [];
+      const primarySupName = isStaff && p.supplier_id ? supplierMap.get(p.supplier_id)?.name || '' : '';
       return [
         p.internal_sku,
+        p.normalized_sku,
         p.supplier_sku,
         p.name,
         p.category,
@@ -177,7 +210,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
         ...mappedNames,
       ].some((v) => String(v || '').toLowerCase().includes(q));
     });
-  }, [catalogue, search, supplierFilter, categoryFilter, statusTab, supplierMap]);
+  }, [catalogue, search, supplierFilter, categoryFilter, statusTab, supplierMap, isStaff, viewerSupplierId]);
 
   const selectedList = useMemo(() => filtered.filter((p) => selectedIds.has(p.id)), [filtered, selectedIds]);
   const exportScope = selectedList.length > 0 ? selectedList : filtered;
@@ -247,6 +280,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
     const normSku = normalizeSku(rawInternal);
     if (!normSku || !form.name?.trim()) {
       setFormError('Internal SKU and Product Name are required.');
+      return;
+    }
+    if (isNewSkuPlaceholder(rawInternal) || isNewSkuPlaceholder(normSku)) {
+      setFormError('Internal SKU cannot be a placeholder ("new" / "New SKU"). Please enter a unique SKU.');
       return;
     }
 

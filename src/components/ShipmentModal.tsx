@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -186,9 +186,15 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   const [showMarineMap, setShowMarineMap] = useState(false);
   const [downloadingBL, setDownloadingBL] = useState(false);
   const [receivingSaving, setReceivingSaving] = useState(false);
+  const [receivingError, setReceivingError] = useState('');
+  const [receivingSuccessNote, setReceivingSuccessNote] = useState('');
   const [confirmBlockMsg, setConfirmBlockMsg] = useState('');
   const [metaSaving, setMetaSaving] = useState(false);
   const [metaError, setMetaError] = useState('');
+
+  useEffect(() => {
+    setStatusInput(shipment.status || 'Draft');
+  }, [shipment.status]);
 
   const isAirFreight = freightModeInput === 'Air Freight';
   const lockedForEdits = isShipmentLockedForEdits(shipment);
@@ -248,6 +254,27 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
     }
     return init;
   });
+
+  // Seed newly added allocations into receivingMap without overwriting user-entered quantities
+  useEffect(() => {
+    setReceivingMap((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const a of shipmentAllocations) {
+        if (!next[a.id]) {
+          next[a.id] = {
+            received: a.received_qty ?? a.allocated_qty,
+            damaged: a.damaged_qty ?? '0',
+            missing: a.missing_qty ?? '0',
+            wrong: a.wrong_item_qty ?? '0',
+            notes: a.receiving_notes ?? '',
+          };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [shipmentAllocations]);
 
   const cargoSummary = useMemo(
     () =>
@@ -1185,7 +1212,14 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 onChange={(e) => setStatusInput(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold"
               >
-                {Array.from(new Set([...CONTAINER_WORKFLOW_STATUSES, statusInput])).map((s) => (
+                {Array.from(
+                  new Set([
+                    ...(isStaff
+                      ? CONTAINER_WORKFLOW_STATUSES
+                      : CONTAINER_WORKFLOW_STATUSES.filter((s) => s !== 'Delivered')),
+                    statusInput,
+                  ]),
+                ).map((s) => (
                   <option key={s} value={s}>
                     {s}
                   </option>
@@ -1623,6 +1657,8 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 type="button"
                 disabled={receivingSaving}
                 onClick={async () => {
+                  setReceivingError('');
+                  setReceivingSuccessNote('');
                   setReceivingSaving(true);
                   try {
                     const payload: ReceivingLineDraft[] = shipmentAllocations.map((a) => {
@@ -1639,6 +1675,18 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                       };
                     });
                     await onConfirmGoodsReceived(shipment.id, payload);
+                    setReceivingSuccessNote('Goods receipt saved and shipment marked Delivered.');
+                  } catch (err) {
+                    let msg = err instanceof Error ? err.message : 'Unable to save goods receipt. Please try again.';
+                    try {
+                      const parsed = JSON.parse(msg) as { error?: string; path?: string };
+                      if (parsed && typeof parsed.error === 'string') {
+                        msg = parsed.path ? `${parsed.error} (${parsed.path})` : parsed.error;
+                      }
+                    } catch {
+                      // Keep plain error message
+                    }
+                    setReceivingError(msg);
                   } finally {
                     setReceivingSaving(false);
                   }
@@ -1649,6 +1697,33 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 {receivingSaving ? 'Saving Receiving...' : 'Confirm Goods Received & Mark Delivered'}
               </button>
             </div>
+
+            {receivingError && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+              >
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
+                <div>
+                  <div className="font-semibold">Could not save goods receipt — your entered quantities were kept.</div>
+                  <div className="mt-0.5 break-words">{receivingError}</div>
+                </div>
+              </div>
+            )}
+
+            {!receivingError && (receivingSuccessNote || shipment.status === 'Delivered') && (
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-xs text-emerald-800">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>
+                  {receivingSuccessNote ||
+                    `Delivered${shipment.delivered_by ? ` · Confirmed by ${shipment.delivered_by}` : ''}${
+                      shipment.delivered_at
+                        ? ` on ${formatDateTimeInTimezone(shipment.delivered_at, viewerTimezone || detectBrowserTimeZone())}`
+                        : ''
+                    }. Re-confirming safely updates receipt counts without double-counting.`}
+                </span>
+              </div>
+            )}
 
             <div className="overflow-x-auto rounded-lg border border-[#E2E8F0] bg-white">
               <table className="w-full text-left border-collapse text-xs">
@@ -1680,8 +1755,11 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                       parseNonNegativeQty(row.damaged) > 0 ||
                       parseNonNegativeQty(row.missing) > 0 ||
                       parseNonNegativeQty(row.wrong) > 0;
-                    const updateRow = (patch: Partial<typeof row>) =>
+                    const updateRow = (patch: Partial<typeof row>) => {
+                      if (receivingError) setReceivingError('');
+                      if (receivingSuccessNote) setReceivingSuccessNote('');
                       setReceivingMap((prev) => ({ ...prev, [a.id]: { ...row, ...patch } }));
+                    };
                     return (
                       <tr key={a.id}>
                         <td className="px-2.5 py-2 font-mono-tabular whitespace-nowrap">

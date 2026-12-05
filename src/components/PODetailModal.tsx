@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CheckCircle2,
   Download,
   ExternalLink,
@@ -13,6 +14,7 @@ import {
   Search,
   Ship,
   Truck,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -22,6 +24,7 @@ import {
   moneyText,
   summarizePOLines,
 } from '../lib/calculations';
+import { analyzePoPlaceholderLineSku, isNewSkuPlaceholder } from '../lib/catalogueEngine';
 import { exportCommercialInvoicePDF, exportPackingListPDF, exportPOLinesCSV } from '../lib/exports';
 import {
   PO_LINE_STATUSES,
@@ -77,6 +80,12 @@ interface PODetailModalProps {
   onViewAllCustomDocs?: (recordId: string) => void;
   onSendMessage: (recordId: string, body: string) => void;
   onLogDocument: (docType: 'Commercial Invoice' | 'Packing List', docNumber: string, po: SFRecord) => void;
+  onRepairPlaceholderSku?: (params: {
+    poId: string;
+    lineId: string;
+    targetInternalSku: string;
+    linkExistingProductId?: string | null;
+  }) => Promise<void>;
 }
 
 export const PODetailModal: React.FC<PODetailModalProps> = ({
@@ -104,6 +113,7 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   onViewAllCustomDocs,
   onSendMessage,
   onLogDocument,
+  onRepairPlaceholderSku,
 }) => {
   const PAGE_SIZE = 50;
   const lines = po.po_lines || [];
@@ -116,6 +126,9 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   const [bulkEstDate, setBulkEstDate] = useState('');
   const [bulkProgress, setBulkProgress] = useState('50');
   const [prodNotice, setProdNotice] = useState('');
+  const [repairSkuInputs, setRepairSkuInputs] = useState<Record<string, string>>({});
+  const [repairingLineId, setRepairingLineId] = useState<string | null>(null);
+  const [repairError, setRepairError] = useState('');
   const [invoiceMeta, setInvoiceMeta] = useState<InvoiceMeta>({
     invoice_no: `CI-${po.reference}`,
     invoice_date: new Date().toISOString().slice(0, 10),
@@ -125,6 +138,48 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
     pod: po.pod || 'Auckland, NZ',
     consignee: 'Global Waves Limited, Auckland, New Zealand',
   });
+
+  const placeholderLineAnalyses = useMemo(
+    () =>
+      lines
+        .filter((l) => isNewSkuPlaceholder(l.internal_sku))
+        .map((line) =>
+          analyzePoPlaceholderLineSku({
+            po,
+            line,
+            catalogue,
+            overrideSku: repairSkuInputs[line.id],
+          }),
+        ),
+    [lines, po, catalogue, repairSkuInputs],
+  );
+
+  const handleRunSkuRepair = async (
+    lineId: string,
+    targetInternalSku: string,
+    linkExistingProductId?: string | null,
+  ) => {
+    if (!onRepairPlaceholderSku) return;
+    setRepairError('');
+    setRepairingLineId(lineId);
+    try {
+      await onRepairPlaceholderSku({
+        poId: po.id,
+        lineId,
+        targetInternalSku,
+        linkExistingProductId: linkExistingProductId || null,
+      });
+      setRepairSkuInputs((prev) => {
+        const next = { ...prev };
+        delete next[lineId];
+        return next;
+      });
+    } catch (err) {
+      setRepairError(err instanceof Error ? err.message : 'Could not repair Internal SKU.');
+    } finally {
+      setRepairingLineId(null);
+    }
+  };
 
   const lineBreakdownById = useMemo(() => {
     const map = new Map<string, ReturnType<typeof getPOLineQuantityBreakdown>>();
@@ -598,6 +653,104 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Importer-Only Placeholder Internal SKU Reconciliation & Conflict Resolver */}
+        {isStaff && canWriteOrders && onRepairPlaceholderSku && placeholderLineAnalyses.length > 0 && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50/80 p-4 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
+              <div className="text-xs text-amber-950">
+                <div className="font-semibold">
+                  Placeholder Internal SKU Detected ({placeholderLineAnalyses.length} line
+                  {placeholderLineAnalyses.length === 1 ? '' : 's'})
+                </div>
+                <p className="mt-0.5 text-amber-900">
+                  Repair each placeholder SKU (&ldquo;new&rdquo; / &ldquo;New SKU&rdquo;) and reconcile the Master Product Catalogue while keeping the existing PO line ID, shipment allocations, and claim links intact.
+                </p>
+              </div>
+            </div>
+            {repairError && (
+              <div className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+                {repairError}
+              </div>
+            )}
+            <div className="space-y-2.5">
+              {placeholderLineAnalyses.map((item) => {
+                const inputVal = repairSkuInputs[item.line.id] ?? item.proposedSku;
+                const isBusy = repairingLineId === item.line.id;
+                const conflict = item.status === 'conflict_different_product' ? item.existingTargetProduct : null;
+                return (
+                  <div
+                    key={item.line.id}
+                    className={`rounded-lg border p-3 text-xs space-y-2 ${
+                      conflict ? 'border-red-300 bg-red-50/70' : 'border-amber-200 bg-white'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-semibold text-[#0F172A]">{item.line.name}</span>{' '}
+                        <span className="font-mono-tabular text-amber-800">
+                          (Current: &ldquo;{item.line.internal_sku}&rdquo; · Supplier SKU:{' '}
+                          {item.line.supplier_sku || '—'})
+                        </span>
+                      </div>
+                      <span className="font-mono-tabular text-[11px] text-[#64748B]">Line ID: {item.line.id}</span>
+                    </div>
+                    <p className={conflict ? 'text-red-900 font-medium' : 'text-[#475569]'}>{item.reason}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={inputVal}
+                        onChange={(e) => {
+                          setRepairError('');
+                          setRepairSkuInputs((prev) => ({ ...prev, [item.line.id]: e.target.value }));
+                        }}
+                        placeholder="Enter unique Internal SKU (e.g. WA2325)"
+                        className="w-56 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-[#0F172A]"
+                      />
+                      {conflict ? (
+                        <>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleRunSkuRepair(item.line.id, conflict.internal_sku, conflict.id)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
+                          >
+                            Link to {conflict.internal_sku} ({conflict.name})
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy || !inputVal.trim() || isNewSkuPlaceholder(inputVal)}
+                            onClick={() => handleRunSkuRepair(item.line.id, inputVal.trim(), null)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-50 cursor-pointer"
+                          >
+                            <Wrench className="h-3.5 w-3.5" />
+                            {isBusy ? 'Saving...' : 'Save Unique SKU & Reconcile'}
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isBusy || !inputVal.trim() || isNewSkuPlaceholder(inputVal)}
+                          onClick={() =>
+                            handleRunSkuRepair(
+                              item.line.id,
+                              inputVal.trim(),
+                              item.existingTargetProduct?.id || null,
+                            )
+                          }
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer"
+                        >
+                          <Wrench className="h-3.5 w-3.5" />
+                          {isBusy ? 'Reconciling...' : `Apply ${inputVal.trim() || 'SKU'} & Reconcile Catalogue`}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Supplier & Production Workflow Control Strip */}
         {canEditProduction && (

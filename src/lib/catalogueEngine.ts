@@ -14,6 +14,7 @@ import type {
   POLine,
   PriceHistoryEntry,
   ProductPurchaseSummary,
+  RFQLine,
   SFRecord,
   ShipmentAllocation,
   ShipmentExpense,
@@ -56,6 +57,549 @@ export function isSameNormalizedSku(a: string | null | undefined, b: string | nu
   const na = normalizeSku(a);
   const nb = normalizeSku(b);
   return Boolean(na && nb && na === nb);
+}
+
+/**
+ * Detects RFQ/PO placeholder Internal SKUs "new" and "New SKU" (ignoring case, surrounding spaces,
+ * and normalized hyphen form "NEW-SKU"). Genuine SKUs (e.g. "WA2325", "GW-MAR-1001", "NEW-100") return false.
+ */
+export function isNewSkuPlaceholder(raw: string | null | undefined): boolean {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return false;
+  return /^new$/i.test(trimmed) || /^new\s+sku$/i.test(trimmed) || /^new-sku$/i.test(trimmed);
+}
+
+export interface RfqLineSkuResolution {
+  /** True when the line's stored internal_sku is the placeholder "New SKU" */
+  isPlaceholder: boolean;
+  /** Trimmed Supplier SKU quoted by the supplier */
+  supplierSku: string;
+  /** Effective/proposed Internal SKU (Supplier SKU when placeholder & quoted; otherwise genuine internal_sku) */
+  proposedInternalSku: string;
+  /** True when proposedInternalSku is derived from Supplier SKU to replace a "New SKU" placeholder */
+  isProposedFromSupplier: boolean;
+  /** True when the line still has no valid non-placeholder Internal SKU */
+  missingResolvedSku: boolean;
+  /** Existing catalogue product that already owns proposedInternalSku when it is a different/unlinked product */
+  conflictingCatalogueProduct: CatalogueProduct | null;
+  /** Explicitly linked catalogue product (when line.product_id matches a catalogue entry) */
+  linkedCatalogueProduct: CatalogueProduct | null;
+}
+
+/**
+ * Resolves the proposed/effective Internal SKU for an RFQ line:
+ * - If internal_sku is the placeholder "New SKU" (case/whitespace-insensitive) and the supplier
+ *   provided a valid non-placeholder Supplier SKU, proposes Supplier SKU as the Internal SKU.
+ * - Preserves any genuine Internal SKU entered by the importer unchanged.
+ * - Detects when the proposed SKU already belongs to a different catalogue product so the importer
+ *   must either link that existing product or enter a unique Internal SKU before transfer.
+ */
+export function resolveRfqLineInternalSku(params: {
+  line: Pick<RFQLine, 'internal_sku' | 'supplier_sku' | 'product_id' | 'description'>;
+  catalogue: CatalogueProduct[];
+  startedAsPlaceholder?: boolean;
+}): RfqLineSkuResolution {
+  const { line, catalogue, startedAsPlaceholder = false } = params;
+  const trimmedInternal = String(line.internal_sku || '').trim();
+  const trimmedSupplier = String(line.supplier_sku || '').trim();
+  const isPlaceholder = isNewSkuPlaceholder(trimmedInternal);
+  const supplierSkuValid = Boolean(trimmedSupplier && !isNewSkuPlaceholder(trimmedSupplier));
+
+  const isProposedFromSupplier = isPlaceholder && supplierSkuValid;
+  const proposedInternalSku = isPlaceholder
+    ? supplierSkuValid
+      ? trimmedSupplier
+      : ''
+    : trimmedInternal;
+  const missingResolvedSku = !proposedInternalSku || isNewSkuPlaceholder(proposedInternalSku);
+
+  const linkedCatalogueProduct = line.product_id
+    ? catalogue.find((p) => p.id === line.product_id) || null
+    : null;
+
+  const matchedBySku = !missingResolvedSku
+    ? findProductByNormalizedSku(catalogue, proposedInternalSku) || null
+    : null;
+
+  let conflictingCatalogueProduct: CatalogueProduct | null = null;
+  if (matchedBySku) {
+    const isLinkedToMatched = Boolean(line.product_id && line.product_id === matchedBySku.id);
+    if (!isLinkedToMatched) {
+      if (isProposedFromSupplier || startedAsPlaceholder || Boolean(line.product_id)) {
+        conflictingCatalogueProduct = matchedBySku;
+      }
+    }
+  }
+
+  return {
+    isPlaceholder,
+    supplierSku: trimmedSupplier,
+    proposedInternalSku,
+    isProposedFromSupplier,
+    missingResolvedSku,
+    conflictingCatalogueProduct,
+    linkedCatalogueProduct,
+  };
+}
+
+export type RfqLineApprovalOverride = Partial<
+  Pick<
+    RFQLine,
+    | 'internal_sku'
+    | 'product_id'
+    | 'description'
+    | 'supplier_sku'
+    | 'unit'
+    | 'units_per_carton'
+    | 'carton_cbm'
+    | 'carton_gross_kg'
+    | 'carton_net_kg'
+    | 'carton_dimensions'
+    | 'hs_code'
+    | 'country_of_origin'
+    | 'specifications'
+  >
+>;
+
+export type ApplyRfqLineSkuResult =
+  | {
+      ok: true;
+      line: RFQLine;
+      resolution: RfqLineSkuResolution;
+    }
+  | {
+      ok: false;
+      error: string;
+      resolution: RfqLineSkuResolution;
+    };
+
+/**
+ * Validates and applies the resolved Internal SKU onto an RFQ line during Importer approval
+ * (both immediate PO transfer and hold-for-consolidation / multi-RFQ consolidation).
+ * Never allows the placeholder "New SKU" or a conflicting unlinked catalogue SKU to pass.
+ */
+export function applyResolvedRfqLineSkuForApproval(
+  line: RFQLine,
+  catalogue: CatalogueProduct[],
+  override?: RfqLineApprovalOverride,
+  startedAsPlaceholder?: boolean,
+): ApplyRfqLineSkuResult {
+  const originallyPlaceholder = startedAsPlaceholder ?? isNewSkuPlaceholder(line.internal_sku);
+  const merged: RFQLine = override
+    ? {
+        ...line,
+        ...override,
+        internal_sku:
+          override.internal_sku !== undefined ? override.internal_sku.trim() : line.internal_sku,
+        supplier_sku:
+          override.supplier_sku !== undefined
+            ? override.supplier_sku.trim()
+            : (line.supplier_sku || '').trim(),
+      }
+    : {
+        ...line,
+        internal_sku: (line.internal_sku || '').trim(),
+        supplier_sku: (line.supplier_sku || '').trim(),
+      };
+
+  const resolution = resolveRfqLineInternalSku({
+    line: merged,
+    catalogue,
+    startedAsPlaceholder: originallyPlaceholder,
+  });
+
+  if (resolution.missingResolvedSku) {
+    return {
+      ok: false,
+      resolution,
+      error: `Line "${merged.description || merged.id}" still has placeholder Internal SKU ("${merged.internal_sku || 'New SKU'}"). Wait for a valid Supplier SKU or enter a unique Internal SKU before approval or PO transfer.`,
+    };
+  }
+
+  if (resolution.conflictingCatalogueProduct) {
+    const conflict = resolution.conflictingCatalogueProduct;
+    return {
+      ok: false,
+      resolution,
+      error: `Proposed Internal SKU "${resolution.proposedInternalSku}" already belongs to catalogue product ${conflict.internal_sku} (${conflict.name}). Link that existing catalogue product or enter a unique Internal SKU before transfer.`,
+    };
+  }
+
+  return {
+    ok: true,
+    resolution,
+    line: {
+      ...merged,
+      internal_sku: resolution.proposedInternalSku,
+    },
+  };
+}
+
+// =============================================================================
+// EXISTING PO PLACEHOLDER SKU REPAIR & CONFLICT ANALYSIS
+// =============================================================================
+
+function normalizeProductNameForMatch(raw: string | null | undefined): string {
+  return String(raw || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+}
+
+/**
+ * Determines whether an existing catalogue product owning `proposedSku` represents
+ * the SAME product as the PO line being repaired (safe to reconcile without creating
+ * a duplicate), vs a DIFFERENT product (must ask the importer to resolve).
+ */
+export function isSameCatalogueProductForPoLine(
+  product: CatalogueProduct,
+  po: Pick<SFRecord, 'id' | 'reference' | 'supplier_id'>,
+  line: Pick<POLine, 'id' | 'product_id' | 'name' | 'supplier_sku'>,
+  proposedSku: string,
+): boolean {
+  if (line.product_id && line.product_id === product.id) return true;
+  if (product.purchase_summary?.last_po_ref && product.purchase_summary.last_po_ref === po.reference) {
+    return true;
+  }
+
+  const prodName = normalizeProductNameForMatch(product.name);
+  const lineName = normalizeProductNameForMatch(line.name);
+  const sameName = Boolean(prodName && lineName && prodName === lineName);
+
+  const sameSupplierSku =
+    (product.supplier_id === po.supplier_id && isSameNormalizedSku(product.supplier_sku, proposedSku)) ||
+    (product.supplier_sku_mappings || []).some(
+      (m) => m.supplier_id === po.supplier_id && isSameNormalizedSku(m.supplier_sku, proposedSku),
+    );
+
+  if (sameName && (sameSupplierSku || isSameNormalizedSku(product.internal_sku, proposedSku))) {
+    return true;
+  }
+  return false;
+}
+
+export interface PoPlaceholderLineAnalysis {
+  poId: string;
+  poRef: string;
+  line: POLine;
+  isPlaceholder: boolean;
+  proposedSku: string;
+  normalizedProposedSku: string;
+  existingTargetProduct: CatalogueProduct | null;
+  placeholderCatalogueProduct: CatalogueProduct | null;
+  status:
+    | 'not_placeholder'
+    | 'missing_sku'
+    | 'ready_free'
+    | 'ready_same_product'
+    | 'conflict_different_product';
+  reason: string;
+}
+
+/**
+ * Checks a PO line for a placeholder Internal SKU ("new" / "New SKU") and validates
+ * against the Master Product Catalogue before allowing automatic or manual repair.
+ */
+export function analyzePoPlaceholderLineSku(params: {
+  po: Pick<SFRecord, 'id' | 'reference' | 'supplier_id'>;
+  line: POLine;
+  catalogue: CatalogueProduct[];
+  overrideSku?: string;
+  explicitLinkProductId?: string | null;
+}): PoPlaceholderLineAnalysis {
+  const { po, line, catalogue, overrideSku, explicitLinkProductId } = params;
+  const isPlaceholder = isNewSkuPlaceholder(line.internal_sku);
+
+  const placeholderByLink = line.product_id
+    ? catalogue.find((p) => p.id === line.product_id && isNewSkuPlaceholder(p.internal_sku)) || null
+    : null;
+  const placeholderBySku = isPlaceholder
+    ? catalogue.find(
+        (p) =>
+          isNewSkuPlaceholder(p.internal_sku) &&
+          normalizeSku(p.normalized_sku || p.internal_sku) === normalizeSku(line.internal_sku),
+      ) || null
+    : null;
+  const placeholderCatalogueProduct = placeholderByLink || placeholderBySku;
+
+  if (!isPlaceholder && overrideSku === undefined) {
+    return {
+      poId: po.id,
+      poRef: po.reference,
+      line,
+      isPlaceholder: false,
+      proposedSku: String(line.internal_sku || '').trim(),
+      normalizedProposedSku: normalizeSku(line.internal_sku),
+      existingTargetProduct: findProductByNormalizedSku(catalogue, line.internal_sku) || null,
+      placeholderCatalogueProduct,
+      status: 'not_placeholder',
+      reason: 'Line already has a genuine Internal SKU.',
+    };
+  }
+
+  const candidateRaw =
+    overrideSku !== undefined ? String(overrideSku || '').trim() : String(line.supplier_sku || '').trim();
+  const candidateValid = Boolean(candidateRaw && !isNewSkuPlaceholder(candidateRaw));
+  const normalizedProposedSku = candidateValid ? normalizeSku(candidateRaw) : '';
+
+  if (!candidateValid || !normalizedProposedSku) {
+    return {
+      poId: po.id,
+      poRef: po.reference,
+      line,
+      isPlaceholder,
+      proposedSku: '',
+      normalizedProposedSku: '',
+      existingTargetProduct: null,
+      placeholderCatalogueProduct,
+      status: 'missing_sku',
+      reason: `Line "${line.name}" has placeholder Internal SKU "${line.internal_sku}" and no valid Supplier SKU. Enter a unique Internal SKU to reconcile.`,
+    };
+  }
+
+  const existingTargetProduct = findProductByNormalizedSku(catalogue, normalizedProposedSku) || null;
+  if (!existingTargetProduct) {
+    return {
+      poId: po.id,
+      poRef: po.reference,
+      line,
+      isPlaceholder,
+      proposedSku: candidateRaw,
+      normalizedProposedSku,
+      existingTargetProduct: null,
+      placeholderCatalogueProduct,
+      status: 'ready_free',
+      reason: `SKU "${normalizedProposedSku}" is free in the Product Catalogue and ready to repair and reconcile.`,
+    };
+  }
+
+  const explicitlyLinked = Boolean(explicitLinkProductId && explicitLinkProductId === existingTargetProduct.id);
+  const sameProduct =
+    explicitlyLinked || isSameCatalogueProductForPoLine(existingTargetProduct, po, line, normalizedProposedSku);
+
+  if (sameProduct) {
+    return {
+      poId: po.id,
+      poRef: po.reference,
+      line,
+      isPlaceholder,
+      proposedSku: candidateRaw,
+      normalizedProposedSku,
+      existingTargetProduct,
+      placeholderCatalogueProduct,
+      status: 'ready_same_product',
+      reason: `SKU "${normalizedProposedSku}" already belongs to the same product (${existingTargetProduct.name}) and can be reconciled without duplication.`,
+    };
+  }
+
+  return {
+    poId: po.id,
+    poRef: po.reference,
+    line,
+    isPlaceholder,
+    proposedSku: candidateRaw,
+    normalizedProposedSku,
+    existingTargetProduct,
+    placeholderCatalogueProduct,
+    status: 'conflict_different_product',
+    reason: `SKU "${normalizedProposedSku}" already belongs to a different catalogue product: ${existingTargetProduct.internal_sku} (${existingTargetProduct.name}). Link that existing product or enter a unique Internal SKU.`,
+  };
+}
+
+// =============================================================================
+// GLOBAL SEARCH MATCHING (RESPECTING EXISTING IMPORTER / SUPPLIER ACCESS)
+// =============================================================================
+
+export interface GlobalSearchMatch {
+  id: string;
+  entityType: 'record' | 'product' | 'supplier';
+  entityId: string;
+  recordKind?: SFRecord['kind'];
+  label: string;
+  sub: string;
+  matchedSku?: string;
+}
+
+/**
+ * Checks whether a visible record matches a global/table search query across header fields
+ * AND Internal SKU / Supplier SKU / description on visible RFQ and PO lines.
+ */
+export function matchRecordSearch(
+  record: SFRecord,
+  rawQuery: string,
+  supplierDisplayName: string,
+): { matched: boolean; matchedSku?: string } {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return { matched: false };
+
+  const headerFields = [
+    record.reference,
+    record.title,
+    record.status,
+    supplierDisplayName,
+    record.vessel,
+    record.vessel_imo,
+    record.vessel_mmsi,
+    record.carrier_name,
+    record.tracking_number,
+    record.flight_number,
+    record.pol,
+    record.pod,
+    record.eta,
+    record.claim_sku,
+    record.claim_product_name,
+    ...(record.containers || []).map((c) => `${c.container_no} ${c.size}`),
+  ];
+
+  // Check RFQ / PO line SKUs first so we can highlight matched SKU in search subtitles
+  if (record.kind === 'RFQ' && Array.isArray(record.rfq_lines)) {
+    for (const line of record.rfq_lines) {
+      if (String(line.internal_sku || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.internal_sku };
+      }
+      if (String(line.supplier_sku || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.supplier_sku };
+      }
+      if (String(line.description || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.internal_sku || line.supplier_sku || undefined };
+      }
+    }
+  }
+
+  if (record.kind === 'PO' && Array.isArray(record.po_lines)) {
+    for (const line of record.po_lines) {
+      if (String(line.internal_sku || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.internal_sku };
+      }
+      if (String(line.supplier_sku || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.supplier_sku };
+      }
+      if (String(line.name || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSku: line.internal_sku || line.supplier_sku || undefined };
+      }
+    }
+  }
+
+  if (headerFields.some((v) => String(v || '').toLowerCase().includes(q))) {
+    return { matched: true };
+  }
+
+  return { matched: false };
+}
+
+/**
+ * Checks whether a visible catalogue product matches a search query across Internal SKU,
+ * primary Supplier SKU, product name, and accessible `supplier_sku_mappings`.
+ * Strictly enforces tenant isolation: suppliers can ONLY match mappings belonging to their own supplier_id.
+ */
+export function matchProductSearch(
+  product: CatalogueProduct,
+  rawQuery: string,
+  options: { isStaff: boolean; viewerSupplierId?: string | null },
+): { matched: boolean; matchedSupplierSku?: string } {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return { matched: false };
+
+  const visibleMappings = (product.supplier_sku_mappings || []).filter((m) =>
+    options.isStaff ? true : Boolean(options.viewerSupplierId && m.supplier_id === options.viewerSupplierId),
+  );
+
+  for (const m of visibleMappings) {
+    if (String(m.supplier_sku || '').toLowerCase().includes(q)) {
+      return { matched: true, matchedSupplierSku: m.supplier_sku };
+    }
+  }
+
+  if (
+    [product.internal_sku, product.normalized_sku, product.supplier_sku, product.name].some((v) =>
+      String(v || '').toLowerCase().includes(q),
+    )
+  ) {
+    const supMatch = String(product.supplier_sku || '').toLowerCase().includes(q)
+      ? product.supplier_sku
+      : undefined;
+    return { matched: true, matchedSupplierSku: supMatch };
+  }
+
+  if (options.isStaff) {
+    for (const m of visibleMappings) {
+      if (String(m.supplier_name || '').toLowerCase().includes(q)) {
+        return { matched: true, matchedSupplierSku: m.supplier_sku };
+      }
+    }
+  }
+
+  return { matched: false };
+}
+
+/**
+ * Builds unified global search results over already access-filtered visible records, products,
+ * and suppliers, matching RFQ/PO line Internal & Supplier SKUs and catalogue supplier SKU mappings.
+ */
+export function buildGlobalSearchMatches(params: {
+  query: string;
+  visibleRecords: SFRecord[];
+  visibleProducts: CatalogueProduct[];
+  visibleSuppliers: Supplier[];
+  supplierName: (supplierId: string) => string;
+  isStaff: boolean;
+  viewerSupplierId?: string | null;
+}): GlobalSearchMatch[] {
+  const { query, visibleRecords, visibleProducts, visibleSuppliers, supplierName, isStaff, viewerSupplierId } =
+    params;
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+
+  const recordMatches: GlobalSearchMatch[] = [];
+  for (const r of visibleRecords) {
+    const res = matchRecordSearch(r, q, supplierName(r.supplier_id));
+    if (!res.matched) continue;
+    recordMatches.push({
+      id: `rec-${r.id}`,
+      entityType: 'record',
+      entityId: r.id,
+      recordKind: r.kind,
+      label: r.reference,
+      sub: res.matchedSku ? `${r.kind} · ${r.title} · SKU: ${res.matchedSku}` : `${r.kind} · ${r.title}`,
+      matchedSku: res.matchedSku,
+    });
+    if (recordMatches.length >= 8) break;
+  }
+
+  const productMatches: GlobalSearchMatch[] = [];
+  for (const p of visibleProducts) {
+    const res = matchProductSearch(p, q, { isStaff, viewerSupplierId });
+    if (!res.matched) continue;
+    const supSuffix =
+      res.matchedSupplierSku && !isSameNormalizedSku(res.matchedSupplierSku, p.internal_sku)
+        ? ` · Sup SKU: ${res.matchedSupplierSku}`
+        : '';
+    productMatches.push({
+      id: `prod-${p.id}`,
+      entityType: 'product',
+      entityId: p.id,
+      label: p.internal_sku,
+      sub: `Product · ${p.name}${supSuffix}`,
+      matchedSku: res.matchedSupplierSku || p.internal_sku,
+    });
+    if (productMatches.length >= 6) break;
+  }
+
+  const supplierMatches: GlobalSearchMatch[] = [];
+  for (const s of visibleSuppliers) {
+    if ([s.name, s.country, s.email].some((v) => String(v || '').toLowerCase().includes(q))) {
+      supplierMatches.push({
+        id: `sup-${s.id}`,
+        entityType: 'supplier',
+        entityId: s.id,
+        label: s.name,
+        sub: `Supplier · ${s.country}`,
+      });
+      if (supplierMatches.length >= 3) break;
+    }
+  }
+
+  return [...recordMatches, ...productMatches, ...supplierMatches];
 }
 
 // =============================================================================

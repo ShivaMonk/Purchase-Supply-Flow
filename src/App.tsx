@@ -67,10 +67,16 @@ import { ShipmentModal, type ReceivingLineDraft } from './components/ShipmentMod
 import { SupplierCreditsView } from './components/SupplierCreditsView';
 import { TeamManagementView } from './components/TeamManagementView';
 import {
+  analyzePoPlaceholderLineSku,
+  applyResolvedRfqLineSkuForApproval,
+  buildGlobalSearchMatches,
   getProductSupplierIds,
   isConfirmedPurchaseOrder,
+  isNewSkuPlaceholder,
+  matchRecordSearch,
   normalizeSku,
   type CleanupCandidate,
+  type RfqLineApprovalOverride,
 } from './lib/catalogueEngine';
 import {
   calculateFreightConsolidationSummary,
@@ -136,6 +142,7 @@ import {
   finaliseLandedCostBatchInFirestore,
   markAlertsSeenInFirestore,
   recordShipmentReceivingBatchInFirestore,
+  repairPoPlaceholderSkuInFirestore,
   reuploadCustomDocInFirestore,
   saveLandedCostSheetInFirestore,
   saveProductInFirestore,
@@ -343,10 +350,15 @@ export default function App() {
   const [poStatusFilter, setPoStatusFilter] = useState<'All' | 'In Production' | 'Confirmed' | 'Completed'>('All');
   const [showSupplierForm, setShowSupplierForm] = useState<Supplier | null | 'new'>(null);
   const [supForm, setSupForm] = useState({ name: '', country: '', email: '' });
+  const [catalogueInitialSearch, setCatalogueInitialSearch] = useState('');
+  const [catalogueInitialProductId, setCatalogueInitialProductId] = useState<string | null>(null);
 
   const activeUnsubsRef = useRef<Set<Unsubscribe>>(new Set());
   const signingOutRef = useRef(false);
   const inFlightCatalogueSyncPoIdsRef = useRef<Set<string>>(new Set());
+  const failedCatalogueSyncSignatureRef = useRef<Map<string, string>>(new Map());
+  const inFlightPoSkuRepairRef = useRef<Set<string>>(new Set());
+  const attemptedPoSkuRepairSigRef = useRef<Map<string, string>>(new Map());
 
   const trackUnsub = (unsub: Unsubscribe): Unsubscribe => {
     activeUnsubsRef.current.add(unsub);
@@ -1196,6 +1208,7 @@ export default function App() {
         existingCatalogue: products,
       });
 
+      failedCatalogueSyncSignatureRef.current.delete(po.id);
       const summaryParts: string[] = [];
       if (result.createdSkus.length > 0) {
         summaryParts.push(`auto-registered ${result.createdSkus.length} new SKU(s): ${result.createdSkus.join(', ')}`);
@@ -1218,10 +1231,122 @@ export default function App() {
         );
       }
     } catch (err) {
+      failedCatalogueSyncSignatureRef.current.set(po.id, po.updated_at || po.id);
       console.warn(`Could not sync Confirmed PO ${po.reference} to Master Catalogue:`, err);
       inFlightCatalogueSyncPoIdsRef.current.delete(po.id);
     }
   };
+
+  const handleRepairPoPlaceholderSku = async (params: {
+    poId: string;
+    lineId: string;
+    targetInternalSku: string;
+    linkExistingProductId?: string | null;
+  }) => {
+    if (!activeProfile || !isStaff || !(has('orders') || has('confirm'))) {
+      throw new Error('Only authorised importer users can repair PO Internal SKUs.');
+    }
+    const targetPo = records.find((r) => r.id === params.poId && r.kind === 'PO');
+    if (!targetPo) {
+      throw new Error('Purchase Order not found.');
+    }
+    const supName =
+      suppliers.find((s) => s.id === targetPo.supplier_id)?.name || targetPo.supplier_id || 'Supplier';
+    const result = await repairPoPlaceholderSkuInFirestore({
+      po: targetPo,
+      lineId: params.lineId,
+      targetInternalSku: params.targetInternalSku,
+      linkExistingProductId: params.linkExistingProductId || null,
+      supplierName: supName,
+      actorName: activeProfile.name,
+      existingCatalogue: products,
+      allRecords: records,
+      isAdmin: isImporterAdmin,
+    });
+    logActivity(
+      'PO',
+      targetPo.id,
+      targetPo.reference,
+      'PO_PLACEHOLDER_SKU_REPAIRED',
+      `Repaired placeholder Internal SKU "${result.oldInternalSku}" to "${result.newInternalSku}" on ${targetPo.reference} (line ${result.lineId} preserved) and reconciled Product Catalogue (${result.catalogueMode}).`,
+      targetPo.supplier_id,
+    );
+    notify(
+      `Repaired ${targetPo.reference}: "${result.oldInternalSku}" -> ${result.newInternalSku} and reconciled Product Catalogue.`,
+    );
+  };
+
+  // Safe, conflict-checked automatic repair for existing PO lines with placeholder SKUs ("new" / "New SKU")
+  // Runs ONLY after the full Product Catalogue has loaded, and ONLY when the proposed Supplier SKU is free
+  // or already belongs to the same product. Any conflict with a different product is left for importer resolution.
+  useEffect(() => {
+    if (!activeProfile || !isStaff || !productsLoaded || !(has('orders') || has('confirm'))) return;
+
+    const repairCandidates: Array<{ po: SFRecord; lineId: string; proposedSku: string; linkProductId: string | null; sig: string }> = [];
+    for (const rec of records) {
+      if (rec.kind !== 'PO' || !Array.isArray(rec.po_lines)) continue;
+      for (const line of rec.po_lines) {
+        if (!isNewSkuPlaceholder(line.internal_sku)) continue;
+        const analysis = analyzePoPlaceholderLineSku({
+          po: rec,
+          line,
+          catalogue: products,
+        });
+        if (analysis.status !== 'ready_free' && analysis.status !== 'ready_same_product') {
+          continue;
+        }
+        const key = `${rec.id}::${line.id}`;
+        const sig = `${rec.updated_at || rec.id}::${line.internal_sku}::${analysis.normalizedProposedSku}`;
+        if (inFlightPoSkuRepairRef.current.has(key) || attemptedPoSkuRepairSigRef.current.get(key) === sig) {
+          continue;
+        }
+        repairCandidates.push({
+          po: rec,
+          lineId: line.id,
+          proposedSku: analysis.normalizedProposedSku,
+          linkProductId: analysis.existingTargetProduct?.id || null,
+          sig,
+        });
+      }
+    }
+
+    if (repairCandidates.length === 0) return;
+
+    void (async () => {
+      for (const cand of repairCandidates) {
+        const key = `${cand.po.id}::${cand.lineId}`;
+        inFlightPoSkuRepairRef.current.add(key);
+        attemptedPoSkuRepairSigRef.current.set(key, cand.sig);
+        try {
+          const supName =
+            suppliers.find((s) => s.id === cand.po.supplier_id)?.name || cand.po.supplier_id || 'Supplier';
+          const result = await repairPoPlaceholderSkuInFirestore({
+            po: cand.po,
+            lineId: cand.lineId,
+            targetInternalSku: cand.proposedSku,
+            linkExistingProductId: cand.linkProductId,
+            supplierName: supName,
+            actorName: activeProfile.name,
+            existingCatalogue: products,
+            allRecords: records,
+            isAdmin: isImporterAdmin,
+          });
+          logActivity(
+            'PO',
+            cand.po.id,
+            cand.po.reference,
+            'PO_PLACEHOLDER_SKU_REPAIRED',
+            `Auto-repaired placeholder Internal SKU "${result.oldInternalSku}" to "${result.newInternalSku}" on ${cand.po.reference} (line ${result.lineId} and shipment/claim links preserved; catalogue ${result.catalogueMode}).`,
+            cand.po.supplier_id,
+          );
+        } catch (err) {
+          console.warn(`Could not auto-repair placeholder SKU on ${cand.po.reference} (${cand.lineId}):`, err);
+        } finally {
+          inFlightPoSkuRepairRef.current.delete(key);
+        }
+      }
+    })();
+  }, [activeProfile, isStaff, isImporterAdmin, productsLoaded, records, products, suppliers]);
 
   useEffect(() => {
     if (!activeProfile || !isStaff || !(has('orders') || has('confirm'))) return;
@@ -1230,7 +1355,9 @@ export default function App() {
         isConfirmedPurchaseOrder(r) &&
         !r.catalogue_synced_at &&
         (r.po_lines || []).length > 0 &&
-        !inFlightCatalogueSyncPoIdsRef.current.has(r.id),
+        !(r.po_lines || []).some((l) => isNewSkuPlaceholder(l.internal_sku)) &&
+        !inFlightCatalogueSyncPoIdsRef.current.has(r.id) &&
+        failedCatalogueSyncSignatureRef.current.get(r.id) !== (r.updated_at || r.id),
     );
     if (unsyncedConfirmedPos.length === 0) return;
 
@@ -1915,6 +2042,7 @@ export default function App() {
     decision: 'Approved' | 'Rejected' | 'Negotiate',
     negotiationNote?: string,
     transferMode: RFQApprovalTransferMode = 'immediate',
+    lineOverridesById?: Record<string, RfqLineApprovalOverride>,
   ) => {
     if (!activeProfile) return;
     const now = new Date().toISOString();
@@ -1943,21 +2071,39 @@ export default function App() {
     }
 
     const eligibleSet = new Set(eligibleIds);
-    const updatedLines = (targetRfq.rfq_lines || []).map((l) =>
-      eligibleSet.has(l.id)
-        ? {
-            ...l,
-            approval_status: decision,
-            approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
-            approved_by: activeProfile.name,
-            approved_at: now,
-            negotiation_note:
-              decision === 'Negotiate'
-                ? negotiationNote?.trim() || l.negotiation_note || 'Counter-offer requested by importer'
-                : l.negotiation_note,
-          }
-        : l,
-    );
+    const resolvedApprovedById = new Map<string, RFQLine>();
+    if (decision === 'Approved') {
+      for (const l of targetRfq.rfq_lines || []) {
+        if (!eligibleSet.has(l.id)) continue;
+        const skuRes = applyResolvedRfqLineSkuForApproval(
+          l,
+          products,
+          lineOverridesById?.[l.id],
+          isNewSkuPlaceholder(l.internal_sku),
+        );
+        if (!skuRes.ok) {
+          notify(skuRes.error);
+          return;
+        }
+        resolvedApprovedById.set(l.id, skuRes.line);
+      }
+    }
+
+    const updatedLines = (targetRfq.rfq_lines || []).map((l) => {
+      if (!eligibleSet.has(l.id)) return l;
+      const baseLine = resolvedApprovedById.get(l.id) || l;
+      return {
+        ...baseLine,
+        approval_status: decision,
+        approved_qty: decision === 'Approved' ? baseLine.approved_qty || baseLine.quantity : undefined,
+        approved_by: activeProfile.name,
+        approved_at: now,
+        negotiation_note:
+          decision === 'Negotiate'
+            ? negotiationNote?.trim() || baseLine.negotiation_note || 'Counter-offer requested by importer'
+            : baseLine.negotiation_note,
+      };
+    });
 
     runAsync(async () => {
       if (decision === 'Approved' && transferMode === 'hold') {
@@ -2191,9 +2337,57 @@ export default function App() {
       return;
     }
 
+    // Resolve and validate Internal SKUs (replacing "New SKU" placeholders with Supplier SKU / importer override
+    // and blocking unresolved placeholders or conflicting catalogue SKUs before transfer).
+    const sourceRfqLineById = new Map<string, RFQLine>();
+    for (const r of records) {
+      if (r.kind !== 'RFQ') continue;
+      for (const rl of r.rfq_lines || []) {
+        sourceRfqLineById.set(rl.id, rl);
+      }
+    }
+
+    const resolvedRfqSkuPatchByLineId = new Map<string, { internal_sku: string; product_id?: string | null }>();
+    const validatedEligibleLines: Omit<POLine, 'po_id'>[] = [];
+    for (const candidate of eligibleLines) {
+      const sourceLine = candidate.source_rfq_line_id
+        ? sourceRfqLineById.get(candidate.source_rfq_line_id)
+        : undefined;
+      if (sourceLine) {
+        const res = applyResolvedRfqLineSkuForApproval(
+          sourceLine,
+          products,
+          {
+            internal_sku: candidate.internal_sku,
+            product_id: candidate.product_id,
+          },
+          isNewSkuPlaceholder(sourceLine.internal_sku),
+        );
+        if (!res.ok) {
+          notify(res.error);
+          return;
+        }
+        resolvedRfqSkuPatchByLineId.set(sourceLine.id, {
+          internal_sku: res.line.internal_sku,
+          product_id: res.line.product_id ?? null,
+        });
+        validatedEligibleLines.push({
+          ...candidate,
+          internal_sku: res.line.internal_sku,
+          product_id: res.line.product_id,
+        });
+      } else {
+        if (isNewSkuPlaceholder(candidate.internal_sku)) {
+          notify(`Line "${candidate.name}" cannot be consolidated with placeholder Internal SKU "New SKU".`);
+          return;
+        }
+        validatedEligibleLines.push(candidate);
+      }
+    }
+
     const now = new Date().toISOString();
     const poId = `rec-po-${Date.now()}`;
-    const poLines: POLine[] = eligibleLines.map((l) => ({
+    const poLines: POLine[] = validatedEligibleLines.map((l) => ({
       ...l,
       po_id: poId,
       supplier_confirmed: false,
@@ -2238,9 +2432,20 @@ export default function App() {
       try {
         await createRecordInFirestore(newPO);
         for (const rfq of touchedRfqs) {
-          const nextLines = (rfq.rfq_lines || []).map((l) =>
-            usedRfqLineIds.has(l.id) ? { ...l, consolidated_po_id: poId } : l,
-          );
+          const nextLines = (rfq.rfq_lines || []).map((l) => {
+            if (!usedRfqLineIds.has(l.id)) return l;
+            const resolvedPatch = resolvedRfqSkuPatchByLineId.get(l.id);
+            return {
+              ...l,
+              ...(resolvedPatch
+                ? {
+                    internal_sku: resolvedPatch.internal_sku,
+                    product_id: resolvedPatch.product_id ?? l.product_id,
+                  }
+                : {}),
+              consolidated_po_id: poId,
+            };
+          });
           const { status: nextStatus, progress: nextProgress } =
             computeNextRfqStatusAndProgress(rfq.status, nextLines, updatedTransferredIds);
           await updateRecordInFirestore(rfq.id, {
@@ -3480,12 +3685,18 @@ export default function App() {
   };
 
   const handleConfirmGoodsReceived = async (shipmentId: string, lines: ReceivingLineDraft[]) => {
-    if (!activeProfile || !isStaff) return;
+    const canReceive = isStaff && (isImporterAdmin || has('shipping') || has('orders') || has('confirm'));
+    if (!activeProfile || !canReceive) {
+      throw new Error('Only authorised Importer staff can confirm goods received and mark shipments delivered.');
+    }
     const shp = records.find((r) => r.id === shipmentId);
-    if (!shp || lines.length === 0) return;
+    if (!shp || lines.length === 0) {
+      throw new Error('No allocated cargo lines were found to confirm for this shipment.');
+    }
     const now = new Date().toISOString();
     const affectedPoIds = new Set(lines.map((l) => l.poId));
     const affectedPOs = records.filter((r) => r.kind === 'PO' && affectedPoIds.has(r.id));
+    const allShipments = records.filter((r) => r.kind === 'Shipment');
     const totalRecv = lines.reduce((s, l) => s + l.receivedQty, 0);
     const totalIssues = lines.reduce((s, l) => s + l.damagedQty + l.missingQty + l.wrongItemQty, 0);
     const actEntry = buildActivityEntry(
@@ -3499,34 +3710,35 @@ export default function App() {
       shp.supplier_id,
       now,
     );
-    if (!actEntry) return;
+    if (!actEntry) {
+      throw new Error('Unable to record activity audit entry for goods receiving.');
+    }
 
-    runAsync(async () => {
-      const res = await recordShipmentReceivingBatchInFirestore({
-        shipmentId,
-        receiverName: activeProfile.name,
-        receivingLines: lines,
-        affectedPOs,
-        allAllocations: allocations,
-        alert: {
-          id: `al-recv-${Date.now()}`,
-          record_id: shipmentId,
-          supplier_id: shp.supplier_id,
-          user_id: activeProfile.id,
-          body: `Goods received confirmed on ${shp.reference} (${totalRecv} units${
-            totalIssues > 0 ? `, ${totalIssues} discrepancies` : ''
-          }).`,
-          seen: false,
-          created_at: now,
-        },
-        activity: actEntry,
-      });
-      notify(
-        res.completedPoRefs.length > 0
-          ? `Goods received confirmed for ${shp.reference}. Completed PO(s): ${res.completedPoRefs.join(', ')}.`
-          : `Goods received confirmed for ${shp.reference}. Linked POs remain open for remaining undelivered items.`,
-      );
+    const res = await recordShipmentReceivingBatchInFirestore({
+      shipmentId,
+      receiverName: activeProfile.name,
+      receivingLines: lines,
+      affectedPOs,
+      allAllocations: allocations,
+      allShipments,
+      alert: {
+        id: `al-recv-${Date.now()}`,
+        record_id: shipmentId,
+        supplier_id: shp.supplier_id,
+        user_id: activeProfile.id,
+        body: `Goods received confirmed on ${shp.reference} (${totalRecv} units${
+          totalIssues > 0 ? `, ${totalIssues} discrepancies` : ''
+        }).`,
+        seen: false,
+        created_at: now,
+      },
+      activity: actEntry,
     });
+    notify(
+      res.completedPoRefs.length > 0
+        ? `Goods received confirmed for ${shp.reference}. Completed PO(s): ${res.completedPoRefs.join(', ')}.`
+        : `Goods received confirmed for ${shp.reference}. Linked POs remain open for remaining undelivered items.`,
+    );
   };
 
   const handleRaiseClaimFromReceiving = (payload: {
@@ -5134,60 +5346,45 @@ export default function App() {
     },
   ];
 
-  // Global Quick Search Results (Products, RFQs, POs, Shipments, Claims, Suppliers)
+  // Global Quick Search Results (Products + supplier SKU mappings, RFQs/POs + line SKUs, Shipments, Claims, Suppliers)
+  // Strictly scoped to visibleRecords, visibleProducts, and visibleSuppliers with supplier mapping isolation.
   const quickSearchTerm = globalSearch.trim().toLowerCase();
   const quickSearchResults = quickSearchTerm
-    ? [
-        ...visibleRecords
-          .filter((r) =>
-            [r.reference, r.title, r.status, supplierName(r.supplier_id), r.vessel, r.tracking_number].some((v) =>
-              String(v || '').toLowerCase().includes(quickSearchTerm),
-            ),
-          )
-          .slice(0, 6)
-          .map((r) => ({
-            id: `rec-${r.id}`,
-            label: r.reference,
-            sub: `${r.kind} · ${r.title}`,
-            action: () => {
-              setGlobalSearch('');
-              setGlobalSearchOpen(false);
-              if (r.kind === 'RFQ') setActiveRFQ(r);
-              else if (r.kind === 'PO') setActivePOId(r.id);
-              else if (r.kind === 'Shipment') setActiveShipmentId(r.id);
-              else if (r.kind === 'Payment') setPage('Payments');
-              else setPage('Claims');
-            },
-          })),
-        ...visibleProducts
-          .filter((p) =>
-            [p.internal_sku, p.supplier_sku, p.name].some((v) => String(v || '').toLowerCase().includes(quickSearchTerm)),
-          )
-          .slice(0, 4)
-          .map((p) => ({
-            id: `prod-${p.id}`,
-            label: p.internal_sku,
-            sub: `Product · ${p.name}`,
-            action: () => {
-              setGlobalSearch('');
-              setGlobalSearchOpen(false);
-              setPage('Products');
-            },
-          })),
-        ...visibleSuppliers
-          .filter((s) => [s.name, s.country, s.email].some((v) => String(v || '').toLowerCase().includes(quickSearchTerm)))
-          .slice(0, 3)
-          .map((s) => ({
-            id: `sup-${s.id}`,
-            label: s.name,
-            sub: `Supplier · ${s.country}`,
-            action: () => {
-              setGlobalSearch('');
-              setGlobalSearchOpen(false);
-              setPage(isStaff ? 'Suppliers' : 'Dashboard');
-            },
-          })),
-      ]
+    ? buildGlobalSearchMatches({
+        query: globalSearch,
+        visibleRecords,
+        visibleProducts,
+        visibleSuppliers,
+        supplierName,
+        isStaff,
+        viewerSupplierId: activeProfile.supplier_id,
+      }).map((match) => ({
+        id: match.id,
+        label: match.label,
+        sub: match.sub,
+        action: () => {
+          setGlobalSearch('');
+          setGlobalSearchOpen(false);
+          if (match.entityType === 'record') {
+            const r = visibleRecords.find((rec) => rec.id === match.entityId);
+            if (!r) return;
+            if (r.kind === 'RFQ') setActiveRFQ(r);
+            else if (r.kind === 'PO') setActivePOId(r.id);
+            else if (r.kind === 'Shipment') setActiveShipmentId(r.id);
+            else if (r.kind === 'Payment') setPage('Payments');
+            else {
+              setActiveClaimIdToOpen(r.id);
+              setPage('Claims');
+            }
+          } else if (match.entityType === 'product') {
+            setCatalogueInitialSearch(match.label);
+            setCatalogueInitialProductId(match.entityId);
+            setPage('Products');
+          } else {
+            setPage(isStaff ? 'Suppliers' : 'Dashboard');
+          }
+        },
+      }))
     : [];
 
   const filteredTableRecords = (kind: SFRecord['kind']) => {
@@ -5213,27 +5410,7 @@ export default function App() {
         }
         return true;
       })
-      .filter(
-        (r) =>
-          !q ||
-          [
-            r.reference,
-            r.title,
-            r.status,
-            r.freight_mode,
-            r.vessel,
-            r.vessel_imo,
-            r.vessel_mmsi,
-            r.carrier_name,
-            r.tracking_number,
-            r.flight_number,
-            r.pol,
-            r.pod,
-            r.eta,
-            supplierName(r.supplier_id),
-            ...(r.containers || []).map((c) => `${c.container_no} ${c.size}`),
-          ].some((v) => String(v || '').toLowerCase().includes(q)),
-      );
+      .filter((r) => !q || matchRecordSearch(r, q, supplierName(r.supplier_id)).matched);
   };
 
   const orgDisplayTitle = isStaff ? 'Global Waves Limited' : supplierName(activeProfile.supplier_id || '');
@@ -5546,7 +5723,12 @@ export default function App() {
               skuLandedCostHistory={isStaff ? skuCostHistory : []}
               isStaff={isStaff}
               isAdmin={isImporterAdmin}
+              viewerSupplierId={activeProfile.supplier_id || null}
               canWrite={isStaff && (has('orders') || has('suppliers'))}
+              initialSearch={catalogueInitialSearch}
+              initialProductId={catalogueInitialProductId}
+              onConsumeInitialSearch={() => setCatalogueInitialSearch('')}
+              onConsumeInitialProductId={() => setCatalogueInitialProductId(null)}
               loadError={moduleErrors.products?.message || moduleErrors.supplier_products?.message || null}
               isLoading={!productsLoaded && !moduleErrors.products && !moduleErrors.supplier_products}
               onRetry={() => {
@@ -6724,6 +6906,7 @@ export default function App() {
         <ConsolidatePOModal
           rfqs={visibleRecords.filter((r) => r.kind === 'RFQ')}
           purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+          catalogue={visibleProducts}
           suppliers={visibleSuppliers}
           currentUserName={activeProfile.name}
           onClose={() => setShowConsolidator(false)}
@@ -6814,6 +6997,7 @@ export default function App() {
             );
             notify(`Downloaded ${docType} PDF.`);
           }}
+          onRepairPlaceholderSku={handleRepairPoPlaceholderSku}
         />
       )}
 
@@ -6862,7 +7046,11 @@ export default function App() {
             await registerDraftBLForShipment(shp);
             notify(`Downloaded Draft Excel B/L for ${shp.reference}.`);
           }}
-          onConfirmGoodsReceived={isStaff ? handleConfirmGoodsReceived : undefined}
+          onConfirmGoodsReceived={
+            isStaff && (isImporterAdmin || has('shipping') || has('orders') || has('confirm'))
+              ? handleConfirmGoodsReceived
+              : undefined
+          }
           onRaiseClaimFromReceiving={isStaff ? handleRaiseClaimFromReceiving : undefined}
         />
       )}
