@@ -614,33 +614,39 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
 
   const handleDownloadDoc = async (doc: CustomDocument) => {
     setDownloadError('');
-    if (doc.data_url) {
-      try {
-        await triggerAuthorizedDownload(doc.data_url, doc.filename, { recordId: doc.record_id });
-      } catch (err) {
-        setDownloadError(err instanceof Error ? err.message : 'Download failed.');
-      }
-      return;
-    }
-
     const rec = recordById.get(doc.record_id);
-    if (doc.doc_category === 'Draft Bill of Lading' && rec && rec.kind === 'Shipment') {
-      const supPOs = records.filter((r) => r.kind === 'PO' && r.supplier_id === rec.supplier_id);
-      const poLines = supPOs.flatMap((p) => p.po_lines || []);
+    if (
+      doc.doc_category === 'Draft Bill of Lading' &&
+      rec &&
+      rec.kind === 'Shipment' &&
+      (doc.auto_generated || !doc.data_url)
+    ) {
+      const allPOs = records.filter((r) => r.kind === 'PO');
+      const poLines = allPOs.flatMap((p) => p.po_lines || []);
       const shpAllocs = allocations.filter((a) => a.shipment_id === rec.id);
       const result = await buildDraftBillOfLadingXlsx({
         shipment: rec,
         supplier: suppliers.find((s) => s.id === rec.supplier_id),
+        suppliers,
         containers: rec.containers || [],
         allocations: shpAllocs,
         poLines,
-        purchaseOrders: supPOs,
+        purchaseOrders: allPOs,
       });
       triggerBytesDownload(
         result.filename,
         result.bytes,
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       );
+      return;
+    }
+
+    if (doc.data_url) {
+      try {
+        await triggerAuthorizedDownload(doc.data_url, doc.filename, { recordId: doc.record_id });
+      } catch (err) {
+        setDownloadError(err instanceof Error ? err.message : 'Download failed.');
+      }
       return;
     }
 
@@ -659,16 +665,17 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
   };
 
   const handleQuickDownloadDraftBL = async (shipment: SFRecord) => {
-    const supPOs = records.filter((r) => r.kind === 'PO' && r.supplier_id === shipment.supplier_id);
-    const poLines = supPOs.flatMap((p) => p.po_lines || []);
+    const allPOs = records.filter((r) => r.kind === 'PO');
+    const poLines = allPOs.flatMap((p) => p.po_lines || []);
     const shpAllocs = allocations.filter((a) => a.shipment_id === shipment.id);
     const result = await buildDraftBillOfLadingXlsx({
       shipment,
       supplier: suppliers.find((s) => s.id === shipment.supplier_id),
+      suppliers,
       containers: shipment.containers || [],
       allocations: shpAllocs,
       poLines,
-      purchaseOrders: supPOs,
+      purchaseOrders: allPOs,
     });
     triggerBytesDownload(
       result.filename,

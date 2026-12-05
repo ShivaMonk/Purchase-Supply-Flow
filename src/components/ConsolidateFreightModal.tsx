@@ -602,7 +602,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Supplier Scope & Mode Switch (only shown if mode is not locked) */}
           <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
-            {!lockMode && (
+            {!lockMode && !isStaff && (
               <div className="flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-semibold">
                 <button
                   type="button"
@@ -680,7 +680,9 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                         No open Booked shipment found for {supplierNameById.get(supplierFilter) || 'this supplier'}.
                       </div>
                       <div className="text-[11px] text-amber-800 mt-0.5">
-                        Create a Sea Container or Air Freight booking under Shipments first, then return here to allocate ready PO items.
+                        {isStaff
+                          ? 'Ask the supplier to create a Sea Container or Air Freight booking in the Supplier Portal first, then return here to allocate ready PO items.'
+                          : 'Create a Sea Container or Air Freight booking under Shipments first, then return here to allocate ready PO items.'}
                       </div>
                     </div>
                   </div>

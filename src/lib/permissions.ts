@@ -50,6 +50,33 @@ export const TEAM_ROLE_DEFAULTS: Record<TeamRole, PermissionKey[]> = {
   logistics: ['production', 'confirm', 'shipping', 'customs', 'claims', 'chat', 'files'],
 };
 
+export const ALL_TEAM_ROLES: TeamRole[] = [
+  'admin',
+  'purchasing',
+  'accounts',
+  'sales',
+  'logistics',
+];
+
+export const ALL_AUTHORITY_KEYS: PermissionKey[] = [
+  'team',
+  'suppliers',
+  'orders',
+  'approve',
+  'production',
+  'confirm',
+  'shipping',
+  'customs',
+  'payment_view',
+  'payment_write',
+  'receipt',
+  'payment_confirm',
+  'claims',
+  'quote',
+  'chat',
+  'files',
+];
+
 export const IMPORTER_AUTHORITY_KEYS: PermissionKey[] = [
   'team',
   'suppliers',
@@ -79,22 +106,29 @@ export const SUPPLIER_AUTHORITY_KEYS: PermissionKey[] = [
   'files',
 ];
 
-export function getAuthorityKeysForRole(role: BaseRole): PermissionKey[] {
-  return role === 'supplier' ? SUPPLIER_AUTHORITY_KEYS : IMPORTER_AUTHORITY_KEYS;
+/**
+ * All authorities are available to be allocated by the Administrator for every user.
+ */
+export function getAuthorityKeysForRole(_role?: BaseRole): PermissionKey[] {
+  return ALL_AUTHORITY_KEYS;
 }
 
+/**
+ * Sensible starting defaults for the "Role Defaults" button and for legacy profiles
+ * whose permissions map has not yet been explicitly allocated by an Administrator.
+ */
 export function getDefaultAuthorityKeys(role: BaseRole, teamRole: TeamRole): PermissionKey[] {
-  const allowed = new Set(getAuthorityKeysForRole(role));
-  return (TEAM_ROLE_DEFAULTS[teamRole] || []).filter((k) => allowed.has(k));
+  const defaultScope = new Set(role === 'supplier' ? SUPPLIER_AUTHORITY_KEYS : IMPORTER_AUTHORITY_KEYS);
+  return (TEAM_ROLE_DEFAULTS[teamRole] || []).filter((k) => defaultScope.has(k));
 }
 
 export function buildPermissionsMap(
-  role: BaseRole,
+  _role: BaseRole,
   selectedKeys: PermissionKey[],
 ): Partial<Record<PermissionKey, boolean>> {
   const selected = new Set(selectedKeys);
   const result: Partial<Record<PermissionKey, boolean>> = {};
-  for (const key of getAuthorityKeysForRole(role)) {
+  for (const key of ALL_AUTHORITY_KEYS) {
     result[key] = selected.has(key);
   }
   return result;
@@ -102,19 +136,13 @@ export function buildPermissionsMap(
 
 export function resolvePermissions(profile: UserProfile | null): PermissionKey[] {
   if (!profile) return [];
-  const base = new Set<PermissionKey>(TEAM_ROLE_DEFAULTS[profile.team_role] || []);
+  const base = new Set<PermissionKey>(getDefaultAuthorityKeys(profile.role, profile.team_role));
   for (const [key, allowed] of Object.entries(profile.permissions || {})) {
     const cap = key as PermissionKey;
     if (allowed === true) base.add(cap);
     if (allowed === false) base.delete(cap);
   }
-  // Hard supplier boundaries: suppliers can never manage team, suppliers, approve RFQs, or write payments/orders
-  if (profile.role === 'supplier') {
-    for (const forbidden of ['team', 'suppliers', 'orders', 'approve', 'payment_write', 'receipt'] as PermissionKey[]) {
-      base.delete(forbidden);
-    }
-  }
-  return [...base];
+  return ALL_AUTHORITY_KEYS.filter((k) => base.has(k));
 }
 
 export function isStaffRole(role?: BaseRole): boolean {

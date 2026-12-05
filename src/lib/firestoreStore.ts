@@ -1045,8 +1045,15 @@ export async function createShipmentBookingInFirestore(params: {
   actorSide: 'importer' | 'supplier';
   actorSupplierId?: string | null;
   existingRecordIds?: Set<string>;
+  actorDiagnostics?: {
+    role?: string;
+    team_role?: string;
+    approval_status?: string;
+    shipping_perm?: boolean | undefined;
+    email_verified?: boolean;
+  };
 }): Promise<{ shipmentId: string; alreadyExisted: boolean }> {
-  const { shipment, actorSide, actorSupplierId, existingRecordIds } = params;
+  const { shipment, actorSide, actorSupplierId, existingRecordIds, actorDiagnostics } = params;
   const path = `records/${shipment.id}`;
 
   if (actorSide === 'supplier') {
@@ -1074,9 +1081,10 @@ export async function createShipmentBookingInFirestore(params: {
   }
 
   const ref = doc(db, 'records', cleanShipment.id);
+  const sanitized = sanitizeRecordForFirestore(cleanShipment);
   try {
     await setDoc(ref, {
-      ...sanitizeRecordForFirestore(cleanShipment),
+      ...sanitized,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -1084,12 +1092,26 @@ export async function createShipmentBookingInFirestore(params: {
   } catch (error) {
     const code = extractFirestoreErrorCode(error);
     const rawMsg = error instanceof Error ? error.message : String(error);
+    const diagSummary = actorDiagnostics
+      ? ` [role=${actorDiagnostics.role || '?'}, team=${actorDiagnostics.team_role || '?'}, approved=${actorDiagnostics.approval_status || '?'}, shipPerm=${String(actorDiagnostics.shipping_perm)}, verified=${String(actorDiagnostics.email_verified)}, sup=${cleanShipment.supplier_id}, status=${cleanShipment.status}, keys=${Object.keys(sanitized).length}]`
+      : '';
+    console.error('[CreateBooking] Firestore write failed:', {
+      path,
+      code,
+      actorSide,
+      actorDiagnostics,
+      supplierId: cleanShipment.supplier_id,
+      status: cleanShipment.status,
+      freightMode: cleanShipment.freight_mode,
+      containerType: cleanShipment.container_type,
+      payloadKeys: Object.keys(sanitized),
+    });
     if (code === 'permission-denied' || rawMsg.toLowerCase().includes('permission')) {
       throw new Error(
-        `Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}. Verify your account has shipping permission and the booking belongs to your company.`,
+        `Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}.${diagSummary} Verify your account has shipping permission and the booking belongs to your company.`,
       );
     }
-    throw new Error(`Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}`);
+    throw new Error(`Step failed (Create Booking on ${path}) [${code}]: ${rawMsg}${diagSummary}`);
   }
 }
 

@@ -12,6 +12,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  ALL_TEAM_ROLES,
   buildPermissionsMap,
   getAuthorityKeysForRole,
   getDefaultAuthorityKeys,
@@ -99,6 +100,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
   const [editingMemberId, setEditingMemberId] = useState<string | null>(null);
   const [memberDraft, setMemberDraft] = useState<MemberAuthorityDraft | null>(null);
   const [savingMemberId, setSavingMemberId] = useState<string | null>(null);
+  const [memberError, setMemberError] = useState('');
   const [approvalError, setApprovalError] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
 
@@ -135,6 +137,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
   };
 
   const startEditingMember = (member: UserProfile) => {
+    setMemberError('');
     setEditingMemberId(member.id);
     setMemberDraft({
       role: member.role,
@@ -145,6 +148,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
   };
 
   const cancelEditingMember = () => {
+    setMemberError('');
     setEditingMemberId(null);
     setMemberDraft(null);
   };
@@ -162,6 +166,20 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
   const handleSaveMemberAuthorities = async (member: UserProfile) => {
     if (!memberDraft) return;
+    setMemberError('');
+    if (memberDraft.role === 'supplier' && !memberDraft.supplier_id) {
+      setMemberError('Select a supplier company before saving a supplier account.');
+      return;
+    }
+    const targetSide: 'importer' | 'supplier' = memberDraft.role === 'supplier' ? 'supplier' : 'importer';
+    const currentSide: 'importer' | 'supplier' = member.role === 'supplier' ? 'supplier' : 'importer';
+    if (targetSide !== currentSide) {
+      const seatCheck = validateUserSeatLimit(profiles, targetSide, member.email, member.id);
+      if (!seatCheck.ok) {
+        setMemberError(seatCheck.error);
+        return;
+      }
+    }
     setSavingMemberId(member.id);
     try {
       await onUpdateUserAssignment(member.id, {
@@ -172,6 +190,8 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
       });
       setEditingMemberId(null);
       setMemberDraft(null);
+    } catch (err) {
+      setMemberError(err instanceof Error ? err.message : 'Failed to save role & authorities.');
     } finally {
       setSavingMemberId(null);
     }
@@ -225,7 +245,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
       <div className="border-b border-[#E2E8F0] pb-4">
         <h1 className="text-[26px] font-bold text-[#0F172A]">Team, Google Access Approvals &amp; Seat Limits</h1>
         <p className="mt-0.5 text-sm text-[#475569]">
-          Users sign in with Google and submit an access request. Importer Administration assigns every role and supplier ID (max 5 importer seats and 5 supplier seats); users cannot assign themselves a role or supplier ID.
+          Users sign in with Google and submit an access request. All roles and authorities are available for every user — the Administrator decides which role and exact authorities to allocate to each account (max 5 importer seats and 5 supplier seats).
         </p>
       </div>
 
@@ -372,28 +392,17 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                             value={d.team_role}
                             onChange={(e) => {
                               const tr = e.target.value as TeamRole;
-                              const nextRole: BaseRole =
-                                d.role === 'supplier' ? 'supplier' : tr === 'admin' ? 'importer' : 'employee';
                               setDraftField(req, {
                                 team_role: tr,
-                                role: nextRole,
-                                selected_permissions: getDefaultAuthorityKeys(nextRole, tr),
                               });
                             }}
                             className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
                           >
-                            {d.role === 'supplier' ? (
-                              <>
-                                <option value="sales">Sales Manager</option>
-                                <option value="logistics">Production &amp; Logistics</option>
-                              </>
-                            ) : (
-                              <>
-                                <option value="purchasing">Purchase Manager</option>
-                                <option value="accounts">Accounts &amp; Logistics</option>
-                                <option value="admin">Administrator</option>
-                              </>
-                            )}
+                            {ALL_TEAM_ROLES.map((tr) => (
+                              <option key={tr} value={tr}>
+                                {ROLE_NAMES[tr]}
+                              </option>
+                            ))}
                           </select>
                         </label>
 
@@ -607,37 +616,30 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                           value={editingMemberId === member.id && memberDraft ? memberDraft.team_role : member.team_role}
                           onChange={(e) => {
                             const nextTeamRole = e.target.value as TeamRole;
-                            const nextRole: BaseRole =
-                              member.role === 'supplier'
-                                ? 'supplier'
-                                : nextTeamRole === 'admin'
-                                ? 'importer'
-                                : 'employee';
-                            const nextSupplierId =
-                              member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null;
-                            const defaultPerms = getDefaultAuthorityKeys(nextRole, nextTeamRole);
+                            const baseDraft =
+                              editingMemberId === member.id && memberDraft
+                                ? memberDraft
+                                : {
+                                    role: member.role,
+                                    team_role: member.team_role,
+                                    supplier_id:
+                                      member.role === 'supplier' ? member.supplier_id || suppliers[0]?.id || null : null,
+                                    selected_permissions: resolvePermissions(member),
+                                  };
+                            setMemberError('');
                             setEditingMemberId(member.id);
                             setMemberDraft({
-                              role: nextRole,
+                              ...baseDraft,
                               team_role: nextTeamRole,
-                              supplier_id: nextSupplierId,
-                              selected_permissions: defaultPerms,
                             });
                           }}
                           className="rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1 text-xs"
                         >
-                          {member.role === 'supplier' ? (
-                            <>
-                              <option value="sales">Sales Manager</option>
-                              <option value="logistics">Production &amp; Logistics</option>
-                            </>
-                          ) : (
-                            <>
-                              <option value="purchasing">Purchase Manager</option>
-                              <option value="accounts">Accounts &amp; Logistics</option>
-                              <option value="admin">Administrator</option>
-                            </>
-                          )}
+                          {ALL_TEAM_ROLES.map((tr) => (
+                            <option key={tr} value={tr}>
+                              {ROLE_NAMES[tr]}
+                            </option>
+                          ))}
                         </select>
 
                         {member.role === 'supplier' && (
@@ -701,11 +703,75 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
 
               {editingMemberId === member.id && memberDraft ? (
                 <div className="rounded-[4px] border border-[#BFDBFE] bg-[#F8FAFC] p-3.5 space-y-3">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      Portal Account Type
+                      <select
+                        value={memberDraft.role}
+                        onChange={(e) => {
+                          const nextRole = e.target.value as BaseRole;
+                          setMemberDraft({
+                            ...memberDraft,
+                            role: nextRole,
+                            supplier_id:
+                              nextRole === 'supplier' ? memberDraft.supplier_id || suppliers[0]?.id || null : null,
+                          });
+                        }}
+                        className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-normal"
+                      >
+                        <option value="employee">Employee (Importer Staff)</option>
+                        <option value="importer">Importer Administrator</option>
+                        <option value="supplier">Supplier (Company-Scoped)</option>
+                      </select>
+                    </label>
+                    <label className="block text-xs font-semibold text-[#334155]">
+                      Team Role
+                      <select
+                        value={memberDraft.team_role}
+                        onChange={(e) =>
+                          setMemberDraft({
+                            ...memberDraft,
+                            team_role: e.target.value as TeamRole,
+                          })
+                        }
+                        className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-normal"
+                      >
+                        {ALL_TEAM_ROLES.map((tr) => (
+                          <option key={tr} value={tr}>
+                            {ROLE_NAMES[tr]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {memberDraft.role === 'supplier' && (
+                      <label className="block text-xs font-semibold text-[#334155]">
+                        Assigned Supplier Company
+                        <select
+                          value={memberDraft.supplier_id || ''}
+                          onChange={(e) =>
+                            setMemberDraft({
+                              ...memberDraft,
+                              supplier_id: e.target.value || null,
+                            })
+                          }
+                          className="mt-1 w-full rounded-[3px] border border-[#CBD5E1] bg-white px-2 py-1.5 text-xs font-normal"
+                        >
+                          <option value="">— Select Supplier —</option>
+                          {suppliers.map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
                       <SlidersHorizontal className="h-3.5 w-3.5 text-[#1D5CF0]" />
                       <span>
-                        Authorities for {member.name} ({ROLE_NAMES[memberDraft.team_role]}) —{' '}
+                        Allocate Authorities for {member.name} ({ROLE_NAMES[memberDraft.team_role]}) —{' '}
                         {memberDraft.selected_permissions.length} / {getAuthorityKeysForRole(memberDraft.role).length} granted
                       </span>
                     </div>
@@ -767,6 +833,12 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
                       );
                     })}
                   </div>
+
+                  {memberError && (
+                    <p className="rounded border border-red-200 bg-red-50 px-2.5 py-1.5 text-xs font-medium text-red-700">
+                      {memberError}
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                     <button

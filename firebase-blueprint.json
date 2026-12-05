@@ -583,6 +583,41 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "rfq_id", "targets_by_line_id", "updated_at", "createdAt", "updatedAt"]
+    },
+    "PrivateFile": {
+      "title": "PrivateFile",
+      "description": "Metadata for a private tenant-isolated uploaded attachment stored persistently in Firestore chunks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "file_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "supplier_id": { "type": "string", "maxLength": 128 },
+        "record_id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "maxLength": 40 },
+        "filename": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "mime_type": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "size_bytes": { "type": "number" },
+        "chunk_count": { "type": "integer" },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "file_id", "owner_uid", "filename", "mime_type", "size_bytes", "chunk_count", "created_at", "createdAt", "updatedAt"]
+    },
+    "PrivateFileChunk": {
+      "title": "PrivateFileChunk",
+      "description": "Immutable base64 binary chunk of a private uploaded attachment.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "file_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "chunk_index": { "type": "integer" },
+        "data_b64": { "type": "string", "minLength": 1, "maxLength": 850000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "file_id", "chunk_index", "data_b64", "createdAt"]
     }
   },
   "firestore": {
@@ -669,6 +704,14 @@
     "/sku_landed_cost_history/{entryId}": {
       "schema": { "$ref": "#/entities/SkuLandedCostHistory" },
       "description": "Importer-only immutable historical SKU landed unit cost records. Zero supplier access."
+    },
+    "/private_files/{fileId}": {
+      "schema": { "$ref": "#/entities/PrivateFile" },
+      "description": "Private persistent attachment metadata strictly isolated by supplier_id and linked record ownership (list forbidden)."
+    },
+    "/private_files/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PrivateFileChunk" },
+      "description": "Immutable base64 chunks for private persistent attachments inheriting parent tenant authorization (list forbidden)."
     }
   }
 }

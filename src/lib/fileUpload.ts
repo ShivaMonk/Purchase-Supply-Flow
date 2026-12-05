@@ -1,9 +1,12 @@
-import { auth } from './firebase';
+import { doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { auth, db } from './firebase';
 import type { MediaAttachment } from './types';
 
 export const MAX_NON_VIDEO_UPLOAD_BYTES = 50 * 1024 * 1024; // 50 MB
 export const MAX_VIDEO_UPLOAD_BYTES = 500 * 1024 * 1024; // 500 MB
-const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks
+const DEFAULT_CHUNK_BYTES = 2 * 1024 * 1024; // 2 MB chunks for Express large-file uploads
+const MAX_FIRESTORE_FILE_BYTES = 25 * 1024 * 1024; // 25 MB persistent Firestore-backed private files
+const FIRESTORE_CHUNK_RAW_BYTES = 512 * 1024; // 512 KB raw -> ~683 KB base64 (< 1 MiB Firestore doc limit)
 
 export interface UploadFileOptions {
   jpegPngOnly?: boolean;
@@ -123,6 +126,59 @@ export interface UploadedFileResult {
   sizeBytes: number;
 }
 
+function generateFileUuid(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i++) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40;
+  bytes[8] = (bytes[8] & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const sliceSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const sub = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    binary += String.fromCharCode(...sub);
+  }
+  return btoa(binary);
+}
+
+function base64ToBytes(b64: string): Uint8Array {
+  const binary = atob(b64);
+  const out = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    out[i] = binary.charCodeAt(i);
+  }
+  return out;
+}
+
+function inferSafeMimeType(file: File): string {
+  if (file.type && file.type.trim()) return file.type.trim();
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.pdf')) return 'application/pdf';
+  return 'application/octet-stream';
+}
+
+function sanitizeClientFilename(name: string): string {
+  const cleaned = String(name || 'attachment')
+    .replace(/[\r\n"\\<>|:*?]/g, '_')
+    .trim();
+  return (cleaned || 'attachment').slice(0, 180);
+}
+
 async function getBearerHeaders(): Promise<Record<string, string>> {
   const user = auth.currentUser;
   if (!user) {
@@ -130,6 +186,93 @@ async function getBearerHeaders(): Promise<Record<string, string>> {
   }
   const token = await user.getIdToken();
   return { Authorization: `Bearer ${token}` };
+}
+
+/**
+ * Persists private non-video attachments (<= 25 MB) directly in Cloud Firestore
+ * (/private_files/{fileId} + immutable /chunks/chunk-{i}) so they remain reliably
+ * accessible across Preview, Shared App URL, and container restarts while strictly
+ * enforcing supplier_id & record ownership in firestore.rules.
+ */
+async function uploadFileToFirestorePrivateStorage(
+  file: File,
+  onProgress?: (pct: number) => void,
+  options?: UploadFileOptions,
+): Promise<UploadedFileResult> {
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('You must be signed in to upload files.');
+  }
+  const fileId = generateFileUuid();
+  const filename = sanitizeClientFilename(file.name);
+  const mimeType = inferSafeMimeType(file);
+  const chunkCount = Math.max(1, Math.ceil(file.size / FIRESTORE_CHUNK_RAW_BYTES));
+  const now = new Date().toISOString();
+
+  onProgress?.(5);
+
+  const metaPayload: Record<string, unknown> = {
+    id: fileId,
+    file_id: fileId,
+    owner_uid: user.uid,
+    supplier_id: options?.supplierId ? String(options.supplierId).slice(0, 128) : '',
+    record_id: options?.recordId ? String(options.recordId).slice(0, 128) : '',
+    scope: String(options?.scope || 'general').slice(0, 40),
+    filename,
+    mime_type: mimeType.slice(0, 160),
+    size_bytes: file.size,
+    chunk_count: chunkCount,
+    created_at: now,
+    updated_at: now,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  await setDoc(doc(db, 'private_files', fileId), metaPayload);
+
+  const fullBuffer = new Uint8Array(await file.arrayBuffer());
+  const BATCH_SIZE = 4;
+  let completed = 0;
+
+  for (let start = 0; start < chunkCount; start += BATCH_SIZE) {
+    const batch: Promise<void>[] = [];
+    for (let i = start; i < Math.min(start + BATCH_SIZE, chunkCount); i++) {
+      const byteStart = i * FIRESTORE_CHUNK_RAW_BYTES;
+      const byteEnd = Math.min(byteStart + FIRESTORE_CHUNK_RAW_BYTES, fullBuffer.byteLength);
+      const chunkBytes = fullBuffer.subarray(byteStart, byteEnd);
+      const chunkId = `chunk-${i}`;
+      batch.push(
+        setDoc(doc(db, 'private_files', fileId, 'chunks', chunkId), {
+          id: chunkId,
+          file_id: fileId,
+          chunk_index: i,
+          data_b64: bytesToBase64(chunkBytes),
+          createdAt: serverTimestamp(),
+        }).then(() => {
+          completed += 1;
+          onProgress?.(Math.min(99, 10 + Math.round((completed / chunkCount) * 89)));
+        }),
+      );
+    }
+    await Promise.all(batch);
+  }
+
+  // Prime in-memory cache for immediate preview by the uploader
+  const isSafePreview = isSafePreviewableMime(mimeType, filename);
+  if (isSafePreview) {
+    const previewBlob = new Blob([fullBuffer], { type: mimeType });
+    const previewUrl = URL.createObjectURL(previewBlob);
+    cacheMediaEntry(buildCacheKey(fileId, false, options?.recordId), previewUrl, true, Date.now() + 30 * 60 * 1000);
+  }
+
+  onProgress?.(100);
+  return {
+    fileId,
+    url: `/api/uploads/${fileId}`,
+    filename,
+    mimeType,
+    sizeBytes: file.size,
+  };
 }
 
 export async function uploadFileToServer(
@@ -140,8 +283,16 @@ export async function uploadFileToServer(
   const err = validateFileForUpload(file, options);
   if (err) throw new Error(err);
 
+  const mimeType = inferSafeMimeType(file);
+  const isVideo = isVideoMime(mimeType, file.name);
+
+  // Store all non-video files up to 25 MB persistently in Cloud Firestore so they work
+  // seamlessly across Preview, Shared App URL, and server restarts.
+  if (file.size > 0 && file.size <= MAX_FIRESTORE_FILE_BYTES && !isVideo) {
+    return uploadFileToFirestorePrivateStorage(file, onProgress, options);
+  }
+
   const authHeaders = await getBearerHeaders();
-  const mimeType = file.type || 'application/octet-stream';
 
   const initResp = await fetch('/api/uploads/init', {
     method: 'POST',
@@ -259,17 +410,106 @@ export async function uploadFilesAsMediaAttachments(
   return results;
 }
 
+/**
+ * Binds uploaded private attachments to their finalized recordId & supplierId after
+ * creating or updating an RFQ, PO, or Shipment (handles files uploaded before selecting
+ * the final supplier or before a new record has an ID).
+ */
+export async function bindPrivateFilesToRecord(
+  urls: Array<string | null | undefined>,
+  target: { recordId: string; supplierId?: string | null },
+): Promise<void> {
+  const fileIds = Array.from(
+    new Set(urls.map((u) => extractUploadedFileId(u)).filter((id): id is string => Boolean(id))),
+  );
+  if (fileIds.length === 0 || !auth.currentUser) return;
+
+  const now = new Date().toISOString();
+
+  // 1. Update Firestore private_files metadata docs (if present)
+  await Promise.all(
+    fileIds.map(async (fileId) => {
+      try {
+        const patch: Record<string, unknown> = {
+          record_id: target.recordId.slice(0, 128),
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        };
+        if (target.supplierId) {
+          patch.supplier_id = String(target.supplierId).slice(0, 128);
+        }
+        await updateDoc(doc(db, 'private_files', fileId), patch);
+      } catch {
+        // Ignore not-found for legacy disk-only files or non-staff supplier updates
+      }
+    }),
+  );
+
+  // 2. Also update Express disk metadata for any legacy/large files stored on server disk
+  try {
+    const authHeaders = await getBearerHeaders();
+    await fetch('/api/uploads/bind', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders },
+      body: JSON.stringify({
+        fileIds,
+        recordId: target.recordId,
+        supplierId: target.supplierId || undefined,
+      }),
+    });
+  } catch {
+    // Non-fatal if Express disk copy does not exist
+  }
+}
+
 // =============================================================================
-// SIGNED MEDIA URL CACHE & AUTHORIZED DOWNLOADS
+// SIGNED MEDIA URL CACHE, FIRESTORE PRIVATE READS & AUTHORIZED DOWNLOADS
 // =============================================================================
 
 interface CachedSignedUrl {
   signedUrl: string;
+  isBlobUrl: boolean;
   expiresAt: number;
 }
 
 const signedUrlCache = new Map<string, CachedSignedUrl>();
+let lastCachedUid: string | null = null;
 const API_UPLOAD_PATH_RE = /^\/api\/uploads\/([0-9a-f-]{36})$/i;
+
+function ensureCacheMatchesCurrentUser() {
+  const uid = auth.currentUser?.uid || null;
+  if (uid !== lastCachedUid) {
+    for (const entry of signedUrlCache.values()) {
+      if (entry.isBlobUrl) {
+        try {
+          URL.revokeObjectURL(entry.signedUrl);
+        } catch {
+          // Ignore revoke error
+        }
+      }
+    }
+    signedUrlCache.clear();
+    lastCachedUid = uid;
+  }
+}
+
+function buildCacheKey(fileId: string, download: boolean, recordId?: string | null): string {
+  const uid = auth.currentUser?.uid || 'anon';
+  return `${uid}:${fileId}:${download ? 'dl' : 'view'}:${recordId || ''}`;
+}
+
+function cacheMediaEntry(key: string, signedUrl: string, isBlobUrl: boolean, expiresAt: number) {
+  ensureCacheMatchesCurrentUser();
+  const prev = signedUrlCache.get(key);
+  if (prev && prev.isBlobUrl && prev.signedUrl !== signedUrl) {
+    try {
+      URL.revokeObjectURL(prev.signedUrl);
+    } catch {
+      // Ignore revoke error
+    }
+  }
+  signedUrlCache.set(key, { signedUrl, isBlobUrl, expiresAt });
+}
 
 export function extractUploadedFileId(url?: string | null): string | null {
   if (!url) return null;
@@ -281,6 +521,80 @@ export function extractUploadedFileId(url?: string | null): string | null {
 export interface AuthorizedMediaResolution {
   url: string | null;
   status: 'ok' | 'missing' | 'denied' | 'error';
+}
+
+interface FirestorePrivateFileFetchResult {
+  status: 'ok' | 'not_found' | 'denied' | 'error';
+  bytes?: Uint8Array;
+  mimeType?: string;
+  filename?: string;
+}
+
+async function fetchPrivateFileFromFirestore(fileId: string): Promise<FirestorePrivateFileFetchResult> {
+  if (!auth.currentUser) {
+    return { status: 'denied' };
+  }
+  try {
+    const metaSnap = await getDoc(doc(db, 'private_files', fileId));
+    if (!metaSnap.exists()) {
+      return { status: 'not_found' };
+    }
+    const meta = metaSnap.data() as {
+      chunk_count?: number;
+      mime_type?: string;
+      filename?: string;
+    };
+    const chunkCount = Math.max(0, Number(meta.chunk_count || 0));
+    if (chunkCount <= 0 || chunkCount > 120) {
+      return { status: 'not_found' };
+    }
+
+    const decodedChunks: Uint8Array[] = new Array(chunkCount);
+    const BATCH_SIZE = 6;
+    let totalBytes = 0;
+
+    for (let start = 0; start < chunkCount; start += BATCH_SIZE) {
+      const batch: Promise<void>[] = [];
+      for (let i = start; i < Math.min(start + BATCH_SIZE, chunkCount); i++) {
+        batch.push(
+          getDoc(doc(db, 'private_files', fileId, 'chunks', `chunk-${i}`)).then((snap) => {
+            if (!snap.exists()) {
+              throw new Error('MISSING_CHUNK');
+            }
+            const b64 = String(snap.data()?.data_b64 || '');
+            const bytes = base64ToBytes(b64);
+            decodedChunks[i] = bytes;
+            totalBytes += bytes.byteLength;
+          }),
+        );
+      }
+      await Promise.all(batch);
+    }
+
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const part of decodedChunks) {
+      merged.set(part, offset);
+      offset += part.byteLength;
+    }
+
+    return {
+      status: 'ok',
+      bytes: merged,
+      mimeType: meta.mime_type || 'application/octet-stream',
+      filename: meta.filename || 'attachment',
+    };
+  } catch (err) {
+    const code = (err as { code?: string })?.code || '';
+    const msg = err instanceof Error ? err.message : String(err);
+    if (code === 'permission-denied' || msg.includes('Missing or insufficient permissions')) {
+      return { status: 'denied' };
+    }
+    if (msg === 'MISSING_CHUNK') {
+      return { status: 'not_found' };
+    }
+    return { status: 'error' };
+  }
 }
 
 export async function resolveAuthorizedMediaUrl(
@@ -296,12 +610,30 @@ export async function resolveAuthorizedMediaUrl(
     return { url: rawUrl, status: 'ok' };
   }
 
-  const cacheKey = `${fileId}:${options?.download ? 'dl' : 'view'}:${options?.recordId || ''}`;
+  ensureCacheMatchesCurrentUser();
+  const cacheKey = buildCacheKey(fileId, Boolean(options?.download), options?.recordId);
   const cached = signedUrlCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now() + 30_000) {
     return { url: cached.signedUrl, status: 'ok' };
   }
 
+  // 1. Check persistent Firestore private_files storage first (works across Preview & Shared App URLs)
+  const fsRes = await fetchPrivateFileFromFirestore(fileId);
+  if (fsRes.status === 'ok' && fsRes.bytes) {
+    const mime = fsRes.mimeType || 'application/octet-stream';
+    const safeInline = isSafePreviewableMime(mime, fsRes.filename || '') && !options?.download;
+    const copy = new Uint8Array(fsRes.bytes.byteLength);
+    copy.set(fsRes.bytes);
+    const blob = new Blob([copy], { type: safeInline ? mime : 'application/octet-stream' });
+    const blobUrl = URL.createObjectURL(blob);
+    cacheMediaEntry(cacheKey, blobUrl, true, Date.now() + 30 * 60 * 1000);
+    return { url: blobUrl, status: 'ok' };
+  }
+  if (fsRes.status === 'denied') {
+    return { url: null, status: 'denied' };
+  }
+
+  // 2. Fallback to Express /api/uploads/sign for legacy local-disk files and >25 MB videos
   try {
     const authHeaders = await getBearerHeaders();
     const resp = await fetch('/api/uploads/sign', {
@@ -327,10 +659,7 @@ export async function resolveAuthorizedMediaUrl(
     };
     const signed = data.urls?.[fileId];
     if (signed) {
-      signedUrlCache.set(cacheKey, {
-        signedUrl: signed,
-        expiresAt: data.expiresAt || Date.now() + 10 * 60 * 1000,
-      });
+      cacheMediaEntry(cacheKey, signed, false, data.expiresAt || Date.now() + 10 * 60 * 1000);
       return { url: signed, status: 'ok' };
     }
     if (data.denied?.includes(fileId)) {
@@ -377,6 +706,30 @@ export async function triggerAuthorizedDownload(
     return;
   }
 
+  // 1. Check persistent Firestore private_files storage first
+  const fsRes = await fetchPrivateFileFromFirestore(fileId);
+  if (fsRes.status === 'ok' && fsRes.bytes) {
+    const copy = new Uint8Array(fsRes.bytes.byteLength);
+    copy.set(fsRes.bytes);
+    const blob = new Blob([copy], { type: 'application/octet-stream' });
+    const objectUrl = URL.createObjectURL(blob);
+    try {
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = safeFilename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 15_000);
+    }
+    return;
+  }
+  if (fsRes.status === 'denied') {
+    throw new Error('You do not have permission to download this private attachment.');
+  }
+
+  // 2. Fallback to Express /api/uploads/sign + fetch
   const resolved = await resolveAuthorizedMediaUrl(rawUrl, {
     recordId: options?.recordId,
     download: true,

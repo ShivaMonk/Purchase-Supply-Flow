@@ -106,6 +106,10 @@ service cloud.firestore {
         ((('team_role' in p) && p.team_role in allowedTeamRoles) || profilePermTrue(p, perm));
     }
 
+    function profileStaffCanShip(p) {
+      return profileStaffHasPerm(p, 'shipping', ['admin', 'accounts', 'sales', 'logistics']);
+    }
+
     function profileSupplierCanShip(p) {
       return profileSupplierHasPerm(p, 'shipping', ['admin', 'accounts', 'sales', 'logistics']);
     }
@@ -152,7 +156,7 @@ service cloud.firestore {
         (incoming().kind == 'RFQ' && profileStaffHasPerm(p, 'orders', ['admin', 'purchasing'])) ||
         (incoming().kind == 'PO' && profileStaffHasPerm(p, 'approve', ['admin', 'purchasing'])) ||
         (incoming().kind == 'Shipment' && (
-          profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+          profileStaffCanShip(p) ||
           profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
           (
             profileIsOwnSupplier(p, incoming().supplier_id) &&
@@ -209,39 +213,48 @@ service cloud.firestore {
         // Action: Staff updating Shipment metadata, containers, confirmation, delivery, or Draft B/L
         (
           existing().kind == 'Shipment' &&
-          (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) || profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])) &&
-          (!('supplier_confirmed' in incoming().diff(existing()).affectedKeys()) || incoming().supplier_confirmed == false) &&
+          (profileStaffCanShip(p) || profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])) &&
+          (
+            !('supplier_confirmed' in incoming()) ||
+            incoming().supplier_confirmed == false ||
+            (('supplier_confirmed' in existing()) && incoming().supplier_confirmed == existing().supplier_confirmed)
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
             'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
             'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
             'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
-            'pol', 'pod', 'final_destination', 'etd', 'eta', 'atd',
+            'incoterms', 'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd', 'due',
             'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
             'status', 'progress', 'details', 'containers',
             'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
             'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+            'packing_verified_by_supplier', 'packing_verified', 'packing_verified_by', 'packing_verified_at',
             'delivered_at', 'delivered_by',
             'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
           ])
         ) ||
-        // Action: Supplier updating own Shipment logistics / container planning / supplier confirmation / Draft B/L
+        // Action: Supplier updating own Shipment logistics / container planning / Mark In Transit / supplier confirmation / Draft B/L
         (
           existing().kind == 'Shipment' &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierCanShip(p) &&
-          (!('importer_confirmed' in incoming().diff(existing()).affectedKeys()) || incoming().importer_confirmed == false) &&
+          !profilePermFalse(p, 'shipping') &&
+          (
+            !('importer_confirmed' in incoming()) ||
+            incoming().importer_confirmed == false ||
+            (('importer_confirmed' in existing()) && incoming().importer_confirmed == existing().importer_confirmed)
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
             'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
             'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
             'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
-            'pol', 'pod', 'final_destination', 'etd', 'eta', 'atd',
+            'incoterms', 'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd', 'due',
             'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg',
             'status', 'progress', 'details', 'containers',
             'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
             'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
-            'packing_verified_by_supplier', 'packing_verified_at',
+            'packing_verified_by_supplier', 'packing_verified', 'packing_verified_by', 'packing_verified_at',
             'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
           ])
         ) ||
@@ -322,7 +335,7 @@ service cloud.firestore {
             profileIsImporterAdmin(p) ||
             profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
             profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing']) ||
-            profileStaffHasPerm(p, 'shipping', ['admin', 'accounts'])
+            profileStaffCanShip(p)
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
@@ -343,43 +356,56 @@ service cloud.firestore {
     }
 
     function canUpdateShipmentTargetedWithProfile(p) {
+      let changed = incoming().diff(existing()).affectedKeys();
       return (
-          (
-            profileIsImporterAdmin(p) ||
-            profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
-            profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-            profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])
-          ) &&
-          (!('supplier_confirmed' in incoming().diff(existing()).affectedKeys()) || incoming().supplier_confirmed == false || profileIsImporterAdmin(p)) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
-            'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
-            'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
-            'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
-            'pol', 'pod', 'final_destination', 'etd', 'eta', 'atd',
-            'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
-            'status', 'progress', 'details', 'containers',
-            'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
-            'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
-            'delivered_at', 'delivered_by',
-            'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
-          ])
-        ) ||
-        (
+          // Supplier branch first: approved supplier of this shipment (unless shipping explicitly revoked)
+          // has authority to update tracking/vessel/B/L/status (Mark In Transit), verify packing, and confirm supplier side.
           profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierCanShip(p) &&
-          (!('importer_confirmed' in incoming().diff(existing()).affectedKeys()) || incoming().importer_confirmed == false) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
+          !profilePermFalse(p, 'shipping') &&
+          (
+            !('importer_confirmed' in incoming()) ||
+            incoming().importer_confirmed == false ||
+            (('importer_confirmed' in existing()) && incoming().importer_confirmed == existing().importer_confirmed)
+          ) &&
+          changed.hasOnly([
             'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
             'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
             'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
             'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
-            'pol', 'pod', 'final_destination', 'etd', 'eta', 'atd',
+            'incoterms', 'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd', 'due',
             'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg',
             'status', 'progress', 'details', 'containers',
             'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
             'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
-            'packing_verified_by_supplier', 'packing_verified_at',
+            'packing_verified_by_supplier', 'packing_verified', 'packing_verified_by', 'packing_verified_at',
+            'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+          ])
+        ) ||
+        (
+          (
+            profileIsImporterAdmin(p) ||
+            profileStaffCanShip(p) ||
+            profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
+            profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing'])
+          ) &&
+          (
+            profileIsImporterAdmin(p) ||
+            !('supplier_confirmed' in incoming()) ||
+            incoming().supplier_confirmed == false ||
+            (('supplier_confirmed' in existing()) && incoming().supplier_confirmed == existing().supplier_confirmed)
+          ) &&
+          changed.hasOnly([
+            'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
+            'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
+            'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+            'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
+            'incoterms', 'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd', 'due',
+            'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
+            'status', 'progress', 'details', 'containers',
+            'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+            'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+            'packing_verified_by_supplier', 'packing_verified', 'packing_verified_by', 'packing_verified_at',
+            'delivered_at', 'delivered_by',
             'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
           ])
         );
@@ -455,7 +481,7 @@ service cloud.firestore {
       return shp.kind == 'Shipment' &&
         po.kind == 'PO' &&
         (
-          profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) ||
+          profileStaffCanShip(p) ||
           profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
           (
             profileIsOwnSupplier(p, incoming().supplier_id) &&
@@ -477,7 +503,7 @@ service cloud.firestore {
     function canCreateCustomDocWithProfile(p) {
       return (
           (profileStaffHasPerm(p, 'customs', ['admin', 'purchasing', 'accounts']) ||
-            profileStaffHasPerm(p, 'shipping', ['admin', 'accounts'])) &&
+            profileStaffCanShip(p)) &&
           incoming().auto_generated == true
         ) || (
           profileIsOwnSupplier(p, incoming().supplier_id) &&
@@ -512,7 +538,7 @@ service cloud.firestore {
 
     function canDeleteCustomDocWithProfile(p) {
       return profileIsImporterAdmin(p) ||
-        (profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']) && existing().auto_generated == true) ||
+        (profileStaffCanShip(p) && existing().auto_generated == true) ||
         (profileIsOwnSupplier(p, existing().supplier_id) && existing().auto_generated == true);
     }
 
@@ -604,28 +630,20 @@ service cloud.firestore {
       return val is string && val.size() >= minLen && val.size() <= maxLen;
     }
 
-    function isStrOrNull(val, maxLen) {
-      return (val is string && val.size() <= maxLen) || val == null;
-    }
-
     function isReqStr(data, field, minLen, maxLen) {
       return (field in data) && isStr(data[field], minLen, maxLen);
     }
 
     function isOptStr(data, field, maxLen) {
-      return !(field in data) || isStrOrNull(data[field], maxLen);
+      return !(field in data) || data[field] == null || (data[field] is string && data[field].size() <= maxLen);
     }
 
     function isOptBool(data, field) {
       return !(field in data) || data[field] is bool || data[field] == null;
     }
 
-    function isMapListOrNull(val, maxLen) {
-      return (val is list && val.size() <= maxLen && (val.size() == 0 || val[0] is map)) || val == null;
-    }
-
     function isOptMapList(data, field, maxLen) {
-      return !(field in data) || isMapListOrNull(data[field], maxLen);
+      return !(field in data) || data[field] == null || (data[field] is list && data[field].size() <= maxLen && (data[field].size() == 0 || data[field][0] is map));
     }
 
     // =========================================================================
@@ -952,103 +970,96 @@ service cloud.firestore {
           'draft_bl_number', 'draft_bl_generated_at', 'containers',
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
-        isOptStr(data, 'due', 40) &&
         isOptStr(data, 'eta', 40) &&
+        isOptStr(data, 'etd', 40) &&
+        isOptStr(data, 'atd', 40) &&
         isOptStr(data, 'details', 4000) &&
         isOptStr(data, 'sf21_purchase_order', 128) &&
         (!('freight_mode' in data) || data.freight_mode in ['Container', 'Air Freight'] || data.freight_mode == null) &&
         (!('container_type' in data) || data.container_type in ['20ft GP', '40ft GP', '40ft HQ', '45ft HQ', 'LCL', 'Air Freight', 'Custom Shipment'] || data.container_type == null) &&
-        isOptStr(data, 'shipping_method', 80) &&
-        isOptStr(data, 'freight_forwarder', 140) &&
-        isOptStr(data, 'shipping_line', 140) &&
-        isOptStr(data, 'booking_ref', 120) &&
-        isOptStr(data, 'bill_of_lading', 120) &&
-        isOptStr(data, 'seal_no', 80) &&
-        isOptStr(data, 'carrier_name', 120) &&
-        isOptStr(data, 'tracking_number', 120) &&
         isOptStr(data, 'tracking_link', 500) &&
-        isOptStr(data, 'flight_number', 64) &&
-        isOptStr(data, 'incoterms', 64) &&
-        isOptStr(data, 'vessel', 120) &&
-        isOptStr(data, 'vessel_imo', 32) &&
-        isOptStr(data, 'vessel_mmsi', 32) &&
-        isOptStr(data, 'voyage', 64) &&
         isOptStr(data, 'pol', 120) &&
         isOptStr(data, 'pod', 120) &&
-        isOptStr(data, 'final_destination', 160) &&
-        isOptStr(data, 'etd', 40) &&
-        isOptStr(data, 'atd', 40) &&
-        isOptStr(data, 'freight_quote_ref', 120) &&
-        isOptStr(data, 'freight_cost', 32) &&
         (!('max_cbm' in data) || data.max_cbm == null || (data.max_cbm is number && data.max_cbm >= 0 && data.max_cbm <= 10000)) &&
         (!('max_kg' in data) || data.max_kg == null || (data.max_kg is number && data.max_kg >= 0 && data.max_kg <= 1000000)) &&
         (!('multi_supplier_ids' in data) || data.multi_supplier_ids == null || (data.multi_supplier_ids is list && data.multi_supplier_ids.size() <= 50 && (data.multi_supplier_ids.size() == 0 || data.multi_supplier_ids[0] is string))) &&
-        isOptStr(data, 'consignee', 160) &&
-        isOptStr(data, 'notify_party', 200) &&
         isOptBool(data, 'importer_confirmed') &&
-        isOptStr(data, 'importer_confirmed_by', 120) &&
-        isOptStr(data, 'importer_confirmed_at', 64) &&
         isOptBool(data, 'supplier_confirmed') &&
-        isOptStr(data, 'supplier_confirmed_by', 120) &&
-        isOptStr(data, 'supplier_confirmed_at', 64) &&
         isOptBool(data, 'packing_verified_by_supplier') &&
-        isOptStr(data, 'packing_verified_at', 64) &&
-        isOptStr(data, 'delivered_at', 64) &&
-        isOptStr(data, 'delivered_by', 120) &&
-        isOptStr(data, 'draft_bl_number', 120) &&
-        isOptStr(data, 'draft_bl_generated_at', 64) &&
         isOptMapList(data, 'containers', 50);
     }
 
+    function isValidShipmentCreateFast(d, recordId) {
+      return d.id == recordId &&
+        d.kind == 'Shipment' &&
+        d.keys().size() <= 60 &&
+        d.keys().hasAll([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status',
+          'currency', 'progress', 'amount', 'created_at', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        d.keys().hasOnly([
+          'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
+          'progress', 'amount', 'due', 'eta', 'details', 'sf21_purchase_order',
+          'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
+          'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
+          'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
+          'incoterms', 'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+          'pol', 'pod', 'final_destination', 'etd', 'atd',
+          'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
+          'consignee', 'notify_party',
+          'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+          'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+          'packing_verified_by_supplier', 'packing_verified_at',
+          'delivered_at', 'delivered_by',
+          'draft_bl_number', 'draft_bl_generated_at', 'containers',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        d.reference is string && d.reference.size() >= 1 && d.reference.size() <= 120 &&
+        d.title is string && d.title.size() >= 1 && d.title.size() <= 240 &&
+        isValidId(d.supplier_id) &&
+        d.status is string && d.status.size() >= 1 && d.status.size() <= 64 &&
+        d.currency in ['USD', 'NZD', 'CNY'] &&
+        d.progress is number && d.progress >= 0 && d.progress <= 100 &&
+        d.amount is string && d.amount.size() <= 32 &&
+        d.created_at is string && d.created_at.size() <= 64 &&
+        d.updated_at is string && d.updated_at.size() <= 64 &&
+        d.createdAt == request.time &&
+        d.updatedAt == request.time &&
+        (!('containers' in d) || d.containers == null || (d.containers is list && d.containers.size() <= 50)) &&
+        (!('multi_supplier_ids' in d) || d.multi_supplier_ids == null || (d.multi_supplier_ids is list && d.multi_supplier_ids.size() <= 50));
+    }
+
+    function canCreateShipmentWithProfileFast(p, d) {
+      return (
+        p.approval_status == 'approved' &&
+        p.role == 'supplier' &&
+        p.supplier_id is string &&
+        p.supplier_id.size() >= 1 &&
+        d.supplier_id == p.supplier_id &&
+        d.status in ['Draft', 'Booked'] &&
+        (!('importer_confirmed' in d) || d.importer_confirmed != true) &&
+        (!('multi_supplier_ids' in d) || d.multi_supplier_ids == null || d.multi_supplier_ids.size() == 0 || (d.multi_supplier_ids.size() == 1 && d.multi_supplier_ids[0] == p.supplier_id)) &&
+        !profilePermFalse(p, 'shipping') &&
+        ((('team_role' in p) && p.team_role in ['admin', 'accounts', 'sales', 'logistics']) || profilePermTrue(p, 'shipping'))
+      ) ||
+      profileIsImporterAdmin(p) ||
+      profileStaffCanShip(p) ||
+      profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']);
+    }
+
     function isValidShipmentUpdateFields(data) {
-      return isOptStr(data, 'due', 40) &&
-        isOptStr(data, 'eta', 40) &&
-        isOptStr(data, 'details', 4000) &&
-        isOptStr(data, 'status', 64) &&
+      return data.keys().size() <= 64 &&
+        data.status is string && data.status.size() >= 1 && data.status.size() <= 64 &&
         (!('progress' in data) || (data.progress is number && data.progress >= 0 && data.progress <= 100)) &&
-        (!('freight_mode' in data) || data.freight_mode in ['Container', 'Air Freight'] || data.freight_mode == null) &&
-        (!('container_type' in data) || data.container_type in ['20ft GP', '40ft GP', '40ft HQ', '45ft HQ', 'LCL', 'Air Freight', 'Custom Shipment'] || data.container_type == null) &&
-        isOptStr(data, 'shipping_method', 80) &&
-        isOptStr(data, 'freight_forwarder', 140) &&
-        isOptStr(data, 'shipping_line', 140) &&
-        isOptStr(data, 'booking_ref', 120) &&
-        isOptStr(data, 'bill_of_lading', 120) &&
-        isOptStr(data, 'seal_no', 80) &&
-        isOptStr(data, 'carrier_name', 120) &&
-        isOptStr(data, 'tracking_number', 120) &&
-        isOptStr(data, 'tracking_link', 500) &&
-        isOptStr(data, 'flight_number', 64) &&
-        isOptStr(data, 'incoterms', 64) &&
-        isOptStr(data, 'vessel', 120) &&
-        isOptStr(data, 'vessel_imo', 32) &&
-        isOptStr(data, 'vessel_mmsi', 32) &&
-        isOptStr(data, 'voyage', 64) &&
-        isOptStr(data, 'pol', 120) &&
-        isOptStr(data, 'pod', 120) &&
-        isOptStr(data, 'final_destination', 160) &&
-        isOptStr(data, 'etd', 40) &&
-        isOptStr(data, 'atd', 40) &&
-        isOptStr(data, 'freight_quote_ref', 120) &&
-        isOptStr(data, 'freight_cost', 32) &&
-        (!('max_cbm' in data) || data.max_cbm == null || (data.max_cbm is number && data.max_cbm >= 0 && data.max_cbm <= 10000)) &&
-        (!('max_kg' in data) || data.max_kg == null || (data.max_kg is number && data.max_kg >= 0 && data.max_kg <= 1000000)) &&
-        (!('multi_supplier_ids' in data) || data.multi_supplier_ids == null || (data.multi_supplier_ids is list && data.multi_supplier_ids.size() <= 50 && (data.multi_supplier_ids.size() == 0 || data.multi_supplier_ids[0] is string))) &&
-        isOptStr(data, 'consignee', 160) &&
-        isOptStr(data, 'notify_party', 200) &&
-        isOptBool(data, 'importer_confirmed') &&
-        isOptStr(data, 'importer_confirmed_by', 120) &&
-        isOptStr(data, 'importer_confirmed_at', 64) &&
-        isOptBool(data, 'supplier_confirmed') &&
-        isOptStr(data, 'supplier_confirmed_by', 120) &&
-        isOptStr(data, 'supplier_confirmed_at', 64) &&
-        isOptBool(data, 'packing_verified_by_supplier') &&
-        isOptStr(data, 'packing_verified_at', 64) &&
-        isOptStr(data, 'delivered_at', 64) &&
-        isOptStr(data, 'delivered_by', 120) &&
-        isOptStr(data, 'draft_bl_number', 120) &&
-        isOptStr(data, 'draft_bl_generated_at', 64) &&
-        isOptMapList(data, 'containers', 50) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
+        (!('freight_mode' in data) || data.freight_mode == null || data.freight_mode == '' || data.freight_mode in ['Container', 'Air Freight']) &&
+        (!('tracking_link' in data) || data.tracking_link == null || (data.tracking_link is string && data.tracking_link.size() <= 2000)) &&
+        (!('consignee' in data) || data.consignee == null || (data.consignee is string && data.consignee.size() <= 256)) &&
+        (!('notify_party' in data) || data.notify_party == null || (data.notify_party is string && data.notify_party.size() <= 256)) &&
+        (!('details' in data) || data.details == null || (data.details is string && data.details.size() <= 4000)) &&
+        (!('multi_supplier_ids' in data) || data.multi_supplier_ids == null || (data.multi_supplier_ids is list && data.multi_supplier_ids.size() <= 50)) &&
+        (!('containers' in data) || data.containers == null || (data.containers is list && data.containers.size() <= 50)) &&
+        data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64 &&
         ('updatedAt' in data) && data.updatedAt is timestamp;
     }
 
@@ -1440,7 +1451,7 @@ service cloud.firestore {
       return profileIsImporterAdmin(p) ||
         profileStaffHasPerm(p, 'payment_write', ['admin', 'accounts', 'purchasing']) ||
         profileStaffHasPerm(p, 'orders', ['admin', 'purchasing', 'accounts']) ||
-        profileStaffHasPerm(p, 'shipping', ['admin', 'accounts']);
+        profileStaffCanShip(p);
     }
 
     function isValidLandedCostSheet(data, sheetId) {
@@ -1854,13 +1865,26 @@ service cloud.firestore {
 
       allow create: if isEmailVerified() &&
         isValidId(recordId) &&
-        isValidRecord(incoming(), recordId) &&
-        incoming().createdAt == request.time &&
-        incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+        exists(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
         (
-          isBootstrapAdmin() ||
-          (hasProfile() && canCreateRecordWithProfile(myProfile()))
+          (
+            incoming().kind == 'Shipment' &&
+            isValidShipmentCreateFast(incoming(), recordId) &&
+            (
+              isBootstrapAdmin() ||
+              (hasProfile() && canCreateShipmentWithProfileFast(myProfile(), incoming()))
+            )
+          ) ||
+          (
+            incoming().kind != 'Shipment' &&
+            isValidRecord(incoming(), recordId) &&
+            incoming().createdAt == request.time &&
+            incoming().updatedAt == request.time &&
+            (
+              isBootstrapAdmin() ||
+              (hasProfile() && canCreateRecordWithProfile(myProfile()))
+            )
+          )
         );
 
       allow update: if isEmailVerified() &&
@@ -1870,6 +1894,45 @@ service cloud.firestore {
         incoming().supplier_id == existing().supplier_id &&
         incoming().updatedAt == request.time &&
         (
+          (
+            existing().kind == 'Shipment' &&
+            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+            isValidShipmentUpdateFields(incoming()) &&
+            (
+              (
+                isBootstrapAdmin() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
+                  'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
+                  'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
+                  'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
+                  'incoterms', 'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd', 'due',
+                  'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
+                  'status', 'progress', 'details', 'containers',
+                  'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
+                  'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+                  'packing_verified_by_supplier', 'packing_verified', 'packing_verified_by', 'packing_verified_at',
+                  'delivered_at', 'delivered_by',
+                  'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
+                ])
+              ) ||
+              (hasProfile() && canUpdateShipmentTargetedWithProfile(myProfile()))
+            )
+          ) ||
+          (
+            existing().kind == 'PO' &&
+            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+            isValidPoUpdateFields(incoming()) &&
+            (
+              (
+                isBootstrapAdmin() &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
+                ])
+              ) ||
+              (hasProfile() && canUpdatePoTargetedWithProfile(myProfile()))
+            )
+          ) ||
           (
             existing().kind == 'Claim' &&
             (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
@@ -1889,45 +1952,7 @@ service cloud.firestore {
             )
           ) ||
           (
-            existing().kind == 'PO' &&
-            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-            isValidPoUpdateFields(incoming()) &&
-            (
-              (
-                isBootstrapAdmin() &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'po_lines', 'amount', 'status', 'progress', 'eta', 'due', 'details', 'catalogue_synced_at', 'updated_at', 'updatedAt'
-                ])
-              ) ||
-              (hasProfile() && canUpdatePoTargetedWithProfile(myProfile()))
-            )
-          ) ||
-          (
-            existing().kind == 'Shipment' &&
-            (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
-            isValidShipmentUpdateFields(incoming()) &&
-            (
-              (
-                isBootstrapAdmin() &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'freight_mode', 'container_type', 'shipping_method', 'freight_forwarder',
-                  'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
-                  'vessel', 'vessel_imo', 'vessel_mmsi', 'voyage',
-                  'carrier_name', 'tracking_number', 'tracking_link', 'flight_number',
-                  'pol', 'pod', 'final_destination', 'etd', 'eta', 'atd',
-                  'freight_quote_ref', 'freight_cost', 'max_cbm', 'max_kg', 'multi_supplier_ids',
-                  'status', 'progress', 'details', 'containers',
-                  'importer_confirmed', 'importer_confirmed_by', 'importer_confirmed_at',
-                  'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
-                  'packing_verified_by_supplier', 'packing_verified_at',
-                  'delivered_at', 'delivered_by',
-                  'draft_bl_number', 'draft_bl_generated_at', 'updated_at', 'updatedAt'
-                ])
-              ) ||
-              (hasProfile() && canUpdateShipmentTargetedWithProfile(myProfile()))
-            )
-          ) ||
-          (
+            !(existing().kind in ['Shipment', 'PO', 'Claim']) &&
             isValidRecord(incoming(), recordId) &&
             incoming().createdAt == existing().createdAt &&
             (
@@ -1972,7 +1997,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         (
           (
-            (isBootstrapAdmin() || (hasProfile() && (profileIsImporterAdmin(myProfile()) || profileStaffHasPerm(myProfile(), 'shipping', ['admin', 'accounts']) || profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing'])))) &&
+            (isBootstrapAdmin() || (hasProfile() && (profileIsImporterAdmin(myProfile()) || profileStaffCanShip(myProfile()) || profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing'])))) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'shipment_id', 'container_id', 'freight_mode',
               'received_qty', 'damaged_qty', 'missing_qty', 'wrong_item_qty',
@@ -1993,7 +2018,7 @@ service cloud.firestore {
         (
           hasProfile() && (
             profileIsImporterAdmin(myProfile()) ||
-            profileStaffHasPerm(myProfile(), 'shipping', ['admin', 'accounts']) ||
+            profileStaffCanShip(myProfile()) ||
             profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing']) ||
             (profileIsOwnSupplier(myProfile(), existing().supplier_id) && profileSupplierCanShip(myProfile()))
           )
@@ -2385,6 +2410,149 @@ service cloud.firestore {
         );
 
       allow delete: if isEmailVerified() && isValidId(rfqId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 20. PRIVATE PERSISTENT ATTACHMENTS (TENANT-ISOLATED CHUNKED STORAGE)
+    // =========================================================================
+
+    function isValidPrivateFileMeta(data, fileId) {
+      return data.keys().hasOnly([
+          'id', 'file_id', 'owner_uid', 'supplier_id', 'record_id', 'scope',
+          'filename', 'mime_type', 'size_bytes', 'chunk_count',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasAll([
+          'id', 'file_id', 'owner_uid', 'filename', 'mime_type',
+          'size_bytes', 'chunk_count', 'created_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id == fileId &&
+        data.file_id == fileId &&
+        isReqStr(data, 'owner_uid', 1, 128) &&
+        isOptStr(data, 'supplier_id', 128) &&
+        isOptStr(data, 'record_id', 128) &&
+        isOptStr(data, 'scope', 40) &&
+        isReqStr(data, 'filename', 1, 200) &&
+        isReqStr(data, 'mime_type', 1, 160) &&
+        data.size_bytes is number && data.size_bytes >= 0 && data.size_bytes <= 52428800 &&
+        data.chunk_count is int && data.chunk_count >= 1 && data.chunk_count <= 120 &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        isOptStr(data, 'updated_at', 64);
+    }
+
+    function isValidPrivateFileChunk(data, chunkId) {
+      return data.keys().hasOnly([
+          'id', 'file_id', 'chunk_index', 'data_b64', 'createdAt'
+        ]) &&
+        data.keys().hasAll([
+          'id', 'file_id', 'chunk_index', 'data_b64', 'createdAt'
+        ]) &&
+        data.id == chunkId &&
+        isReqStr(data, 'file_id', 1, 128) &&
+        data.chunk_index is int && data.chunk_index >= 0 && data.chunk_index < 120 &&
+        isReqStr(data, 'data_b64', 1, 850000);
+    }
+
+    function canReadPrivateFileDoc(p, fileData) {
+      return profileIsStaff(p) || (
+        profileIsSupplier(p) && (
+          (('supplier_id' in fileData) && fileData.supplier_id == p.supplier_id) ||
+          (('owner_uid' in fileData) && fileData.owner_uid == request.auth.uid) ||
+          (
+            ('record_id' in fileData) &&
+            fileData.record_id is string &&
+            fileData.record_id.size() > 0 &&
+            exists(/databases/$(database)/documents/records/$(fileData.record_id)) &&
+            get(/databases/$(database)/documents/records/$(fileData.record_id)).data.supplier_id == p.supplier_id
+          )
+        )
+      );
+    }
+
+    match /private_files/{fileId} {
+      allow get: if isEmailVerified() && isValidId(fileId) && (
+        isBootstrapAdmin() ||
+        (hasProfile() && (
+          profileIsStaff(myProfile()) ||
+          resource == null ||
+          canReadPrivateFileDoc(myProfile(), existing())
+        ))
+      );
+      allow list: if false;
+
+      allow create: if isEmailVerified() &&
+        isValidId(fileId) &&
+        isValidPrivateFileMeta(incoming(), fileId) &&
+        incoming().owner_uid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && (
+            profileIsStaff(myProfile()) ||
+            (profileIsSupplier(myProfile()) && incoming().supplier_id == myProfile().supplier_id)
+          ))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(fileId) &&
+        isValidPrivateFileMeta(incoming(), fileId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().owner_uid == existing().owner_uid &&
+        incoming().file_id == existing().file_id &&
+        incoming().chunk_count == existing().chunk_count &&
+        incoming().size_bytes == existing().size_bytes &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['supplier_id', 'record_id', 'updated_at', 'updatedAt']) &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && (
+            profileIsStaff(myProfile()) ||
+            (
+              profileIsSupplier(myProfile()) &&
+              existing().supplier_id == myProfile().supplier_id &&
+              incoming().supplier_id == myProfile().supplier_id
+            )
+          ))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(fileId) && isImporterAdmin();
+
+      match /chunks/{chunkId} {
+        allow get: if isEmailVerified() && isValidId(fileId) && isValidId(chunkId) && (
+          isBootstrapAdmin() ||
+          (hasProfile() && (
+            profileIsStaff(myProfile()) ||
+            (
+              exists(/databases/$(database)/documents/private_files/$(fileId)) &&
+              canReadPrivateFileDoc(myProfile(), get(/databases/$(database)/documents/private_files/$(fileId)).data)
+            )
+          ))
+        );
+        allow list: if false;
+
+        allow create: if isEmailVerified() &&
+          isValidId(fileId) &&
+          isValidId(chunkId) &&
+          isValidPrivateFileChunk(incoming(), chunkId) &&
+          incoming().file_id == fileId &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/private_files/$(fileId)) &&
+          get(/databases/$(database)/documents/private_files/$(fileId)).data.owner_uid == request.auth.uid &&
+          (
+            isBootstrapAdmin() ||
+            (hasProfile() && (
+              profileIsStaff(myProfile()) ||
+              (
+                profileIsSupplier(myProfile()) &&
+                get(/databases/$(database)/documents/private_files/$(fileId)).data.supplier_id == myProfile().supplier_id
+              )
+            ))
+          );
+
+        allow update: if false;
+        allow delete: if isEmailVerified() && isValidId(fileId) && isValidId(chunkId) && isImporterAdmin();
+      }
     }
   }
 }

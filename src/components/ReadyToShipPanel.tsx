@@ -17,7 +17,7 @@ interface ReadyToShipPanelProps {
   suppliers: Supplier[];
   isStaff: boolean;
   canManageShipments: boolean;
-  onCreateBooking: () => void;
+  onCreateBooking?: () => void;
   onAddItemsToBookedShipment: (
     shipment: SFRecord | null,
     items: Array<{ po: SFRecord; lineId: string; qty: string }>,
@@ -164,13 +164,15 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
               <Layers className="h-3.5 w-3.5" />
               Add to Booked Shipment {selectedEntries.length > 0 ? `(${selectedEntries.length})` : ''}
             </button>
-            <button
-              type="button"
-              onClick={onCreateBooking}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" /> Create Booking
-            </button>
+            {!isStaff && onCreateBooking && (
+              <button
+                type="button"
+                onClick={onCreateBooking}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Create Booking
+              </button>
+            )}
           </div>
         )}
       </div>

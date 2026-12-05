@@ -108,12 +108,14 @@ interface ShipmentModalProps {
       pol: string;
       pod: string;
       final_destination?: string;
+      consignee?: string;
+      notify_party?: string;
       etd?: string;
       eta: string;
       atd?: string;
       status: string;
     },
-  ) => void;
+  ) => Promise<void> | void;
   onConfirmContainerDetails?: (shipmentId: string, party: 'importer' | 'supplier', confirmed: boolean) => Promise<void> | void;
   onTogglePackingVerified?: (shipmentId: string, verified: boolean) => Promise<void> | void;
   onGenerateDraftBL?: (shipment: SFRecord) => Promise<void> | void;
@@ -173,6 +175,10 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   const [polInput, setPolInput] = useState(shipment.pol || '');
   const [podInput, setPodInput] = useState(shipment.pod || '');
   const [finalDestInput, setFinalDestInput] = useState(shipment.final_destination || '');
+  const [consigneeInput, setConsigneeInput] = useState(shipment.consignee || 'Global Waves Limited');
+  const [notifyPartyInput, setNotifyPartyInput] = useState(
+    shipment.notify_party || 'Global Waves Limited (Import Logistics)',
+  );
   const [etdInput, setEtdInput] = useState(shipment.etd || '');
   const [etaInput, setEtaInput] = useState(shipment.eta || '');
   const [atdInput, setAtdInput] = useState(shipment.atd || '');
@@ -181,6 +187,8 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   const [downloadingBL, setDownloadingBL] = useState(false);
   const [receivingSaving, setReceivingSaving] = useState(false);
   const [confirmBlockMsg, setConfirmBlockMsg] = useState('');
+  const [metaSaving, setMetaSaving] = useState(false);
+  const [metaError, setMetaError] = useState('');
 
   const isAirFreight = freightModeInput === 'Air Freight';
   const lockedForEdits = isShipmentLockedForEdits(shipment);
@@ -418,9 +426,17 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   const handleDownloadDraftBL = async () => {
     setDownloadingBL(true);
     try {
+      const enrichedShipment: SFRecord = {
+        ...shipment,
+        consignee: consigneeInput.trim() || shipment.consignee || 'Global Waves Limited',
+        notify_party:
+          notifyPartyInput.trim() || shipment.notify_party || 'Global Waves Limited (Import Logistics)',
+        final_destination: finalDestInput.trim() || shipment.final_destination || shipment.pod || '',
+      };
       const result = await buildDraftBillOfLadingXlsx({
-        shipment,
+        shipment: enrichedShipment,
         supplier,
+        suppliers,
         containers,
         allocations: shipmentAllocations,
         poLines: allPOLines,
@@ -431,7 +447,7 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
         result.bytes,
         'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       );
-      if (onGenerateDraftBL) await onGenerateDraftBL(shipment);
+      if (onGenerateDraftBL) await onGenerateDraftBL(enrichedShipment);
     } finally {
       setDownloadingBL(false);
     }
@@ -648,9 +664,20 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               </div>
             </div>
             {bothConfirmed && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white">
-                <CheckCircle2 className="h-3.5 w-3.5" /> Container Confirmed · Docs Ready
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 rounded-md bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Container Confirmed · Docs Ready
+                </span>
+                <button
+                  type="button"
+                  disabled={downloadingBL}
+                  onClick={handleDownloadDraftBL}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F172A] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#1E293B] disabled:opacity-60 cursor-pointer"
+                >
+                  <FileSpreadsheet className="h-3.5 w-3.5" />
+                  {downloadingBL ? 'Generating Excel…' : 'Download Draft B/L (.xlsx)'}
+                </button>
+              </div>
             )}
           </div>
 
@@ -930,30 +957,41 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
         {/* Vessel / Air Freight Carrier Tracking, B/L, Seal, ETD/ETA & 14-Stage Status Form */}
         {onUpdateShipmentMeta && canShip && (
           <form
-            onSubmit={(e) => {
+            onSubmit={async (e) => {
               e.preventDefault();
-              onUpdateShipmentMeta(shipment.id, {
-                freight_mode: freightModeInput,
-                vessel: vesselInput,
-                voyage: voyageInput,
-                vessel_imo: vesselImoInput,
-                vessel_mmsi: vesselMmsiInput,
-                shipping_line: shippingLineInput,
-                booking_ref: bookingRefInput,
-                bill_of_lading: blNoInput,
-                seal_no: sealNoInput,
-                tracking_link: trackingLinkInput,
-                carrier_name: carrierInput,
-                tracking_number: trackingInput,
-                flight_number: flightInput,
-                pol: polInput,
-                pod: podInput,
-                final_destination: finalDestInput,
-                etd: etdInput,
-                eta: etaInput,
-                atd: atdInput,
-                status: statusInput,
-              });
+              setMetaError('');
+              setMetaSaving(true);
+              try {
+                await onUpdateShipmentMeta(shipment.id, {
+                  freight_mode: freightModeInput,
+                  vessel: vesselInput,
+                  voyage: voyageInput,
+                  vessel_imo: vesselImoInput,
+                  vessel_mmsi: vesselMmsiInput,
+                  shipping_line: shippingLineInput,
+                  booking_ref: bookingRefInput,
+                  bill_of_lading: blNoInput,
+                  seal_no: sealNoInput,
+                  tracking_link: trackingLinkInput,
+                  carrier_name: carrierInput,
+                  tracking_number: trackingInput,
+                  flight_number: flightInput,
+                  pol: polInput,
+                  pod: podInput,
+                  final_destination: finalDestInput,
+                  consignee: consigneeInput.trim() || 'Global Waves Limited',
+                  notify_party: notifyPartyInput.trim() || 'Global Waves Limited (Import Logistics)',
+                  etd: etdInput,
+                  eta: etaInput,
+                  atd: atdInput,
+                  status: statusInput,
+                });
+              } catch (err) {
+                const raw = err instanceof Error ? err.message : String(err);
+                setMetaError(`Could not save shipment update: ${raw}`);
+              } finally {
+                setMetaSaving(false);
+              }
             }}
             className="grid grid-cols-2 md:grid-cols-4 gap-3 items-end rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs"
           >
@@ -1122,6 +1160,25 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
             </label>
 
             <label className="block font-medium text-[#334155] md:col-span-2">
+              Consignee (Draft B/L)
+              <input
+                value={consigneeInput}
+                onChange={(e) => setConsigneeInput(e.target.value)}
+                placeholder="Global Waves Limited"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+              />
+            </label>
+            <label className="block font-medium text-[#334155] md:col-span-2">
+              Notify Party (Draft B/L)
+              <input
+                value={notifyPartyInput}
+                onChange={(e) => setNotifyPartyInput(e.target.value)}
+                placeholder="Global Waves Limited (Import Logistics)"
+                className="mt-1 w-full rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs"
+              />
+            </label>
+
+            <label className="block font-medium text-[#334155] md:col-span-2">
               Workflow Status (14 Stages)
               <select
                 value={statusInput}
@@ -1139,45 +1196,63 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
               {statusInput !== 'In Transit' && (
                 <button
                   type="button"
-                  onClick={() => {
+                  disabled={metaSaving}
+                  onClick={async () => {
                     const depDate = atdInput || new Date().toISOString().slice(0, 10);
-                    setStatusInput('In Transit');
-                    setAtdInput(depDate);
-                    onUpdateShipmentMeta(shipment.id, {
-                      freight_mode: freightModeInput,
-                      vessel: vesselInput,
-                      voyage: voyageInput,
-                      vessel_imo: vesselImoInput,
-                      vessel_mmsi: vesselMmsiInput,
-                      shipping_line: shippingLineInput,
-                      booking_ref: bookingRefInput,
-                      bill_of_lading: blNoInput,
-                      seal_no: sealNoInput,
-                      tracking_link: trackingLinkInput,
-                      carrier_name: carrierInput,
-                      tracking_number: trackingInput,
-                      flight_number: flightInput,
-                      pol: polInput,
-                      pod: podInput,
-                      final_destination: finalDestInput,
-                      etd: etdInput,
-                      eta: etaInput,
-                      atd: depDate,
-                      status: 'In Transit',
-                    });
+                    setMetaError('');
+                    setMetaSaving(true);
+                    try {
+                      await onUpdateShipmentMeta(shipment.id, {
+                        freight_mode: freightModeInput,
+                        vessel: vesselInput,
+                        voyage: voyageInput,
+                        vessel_imo: vesselImoInput,
+                        vessel_mmsi: vesselMmsiInput,
+                        shipping_line: shippingLineInput,
+                        booking_ref: bookingRefInput,
+                        bill_of_lading: blNoInput,
+                        seal_no: sealNoInput,
+                        tracking_link: trackingLinkInput,
+                        carrier_name: carrierInput,
+                        tracking_number: trackingInput,
+                        flight_number: flightInput,
+                        pol: polInput,
+                        pod: podInput,
+                        final_destination: finalDestInput,
+                        consignee: consigneeInput.trim() || 'Global Waves Limited',
+                        notify_party: notifyPartyInput.trim() || 'Global Waves Limited (Import Logistics)',
+                        etd: etdInput,
+                        eta: etaInput,
+                        atd: depDate,
+                        status: 'In Transit',
+                      });
+                      setStatusInput('In Transit');
+                      setAtdInput(depDate);
+                    } catch (err) {
+                      const raw = err instanceof Error ? err.message : String(err);
+                      setMetaError(`Could not mark shipment In Transit: ${raw}`);
+                    } finally {
+                      setMetaSaving(false);
+                    }
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
                 >
-                  <Truck className="h-3.5 w-3.5" /> Mark In Transit
+                  <Truck className="h-3.5 w-3.5" /> {metaSaving ? 'Saving…' : 'Mark In Transit'}
                 </button>
               )}
               <button
                 type="submit"
-                className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                disabled={metaSaving}
+                className="rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
-                Save Tracking &amp; Status
+                {metaSaving ? 'Saving…' : 'Save Tracking & Status'}
               </button>
             </div>
+            {metaError && (
+              <div className="col-span-2 md:col-span-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
+                {metaError}
+              </div>
+            )}
           </form>
         )}
 

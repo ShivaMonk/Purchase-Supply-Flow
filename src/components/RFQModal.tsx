@@ -111,6 +111,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     if (rfq?.rfq_lines?.length) {
       setLines(rfq.rfq_lines.map((l) => ({ ...l })));
     }
+    setPhotoUnavailableByLineId({});
   }, [rfq?.id, rfq?.updated_at]);
 
   const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
@@ -1192,11 +1193,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                               alt={line.description || line.internal_sku || 'Product photo'}
                               className="h-14 w-14 object-cover"
                               onAvailabilityChange={(ok) => {
-                                if (!ok) {
-                                  setPhotoUnavailableByLineId((prev) =>
-                                    prev[line.id] ? prev : { ...prev, [line.id]: true },
-                                  );
-                                }
+                                setPhotoUnavailableByLineId((prev) => {
+                                  const nextVal = !ok;
+                                  return prev[line.id] === nextVal ? prev : { ...prev, [line.id]: nextVal };
+                                });
                               }}
                               fallback={
                                 <div className="h-14 w-14 flex items-center justify-center bg-amber-50 text-amber-600">

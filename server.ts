@@ -402,15 +402,18 @@ async function canCallerAccessFile(
   if (caller.isStaff) return true;
   if (!caller.isSupplier || !caller.supplierId) return false;
 
-  if (meta.supplierId) {
-    return meta.supplierId === caller.supplierId;
+  if (meta.supplierId && meta.supplierId === caller.supplierId) {
+    return true;
   }
 
-  // Legacy file without supplierId stamped: allow uploader themselves or verified linked record
+  // Uploader themselves may access their own upload
   if (meta.ownerUid && meta.ownerUid === caller.uid) {
     return true;
   }
 
+  // If the file is referenced by an authorized record belonging to caller.supplierId
+  // (e.g., legacy file without supplierId, or uploaded on a new RFQ before switching the supplier dropdown),
+  // Firestore rules verify ownership on the record itself before granting access.
   const candidateRecordId =
     (contextRecordId && SAFE_ID_RE.test(contextRecordId) ? contextRecordId : null) ||
     (meta.recordId && SAFE_ID_RE.test(meta.recordId) ? meta.recordId : null);
@@ -423,7 +426,7 @@ async function canCallerAccessFile(
       meta.fileId,
     );
     if (matched) {
-      // Backfill supplierId in metadata for fast future authorization checks
+      // Backfill supplierId & recordId in metadata for fast future authorization checks
       try {
         const metaPath = resolveSafeUploadPath(`${meta.fileId}.json`);
         if (metaPath && fs.existsSync(metaPath)) {
@@ -720,6 +723,54 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Failed to finalize uploaded file.' });
     }
+  });
+
+  // 3b. Bind uploaded disk files to their saved recordId & final supplierId
+  app.post('/api/uploads/bind', express.json({ limit: '16kb' }), async (req, res) => {
+    const user = await authenticateRequest(req);
+    if (!user || !user.emailVerified) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const caller = await fetchCallerProfile(user);
+    if (!caller.approved) {
+      res.status(403).json({ error: 'Approved account required.' });
+      return;
+    }
+
+    const rawIds: unknown[] = Array.isArray(req.body?.fileIds) ? req.body.fileIds.slice(0, 50) : [];
+    const targetRecordId =
+      typeof req.body?.recordId === 'string' && SAFE_ID_RE.test(req.body.recordId.trim())
+        ? req.body.recordId.trim()
+        : null;
+    const requestedSupplierId =
+      typeof req.body?.supplierId === 'string' && SAFE_ID_RE.test(req.body.supplierId.trim())
+        ? req.body.supplierId.trim()
+        : null;
+    const boundSupplierId = caller.isSupplier ? caller.supplierId : requestedSupplierId;
+
+    const updatedIds: string[] = [];
+    for (const raw of rawIds) {
+      const fileId = String(raw || '').trim();
+      if (!FILE_ID_RE.test(fileId)) continue;
+      const metaPath = resolveSafeUploadPath(`${fileId}.json`);
+      if (!metaPath || !fs.existsSync(metaPath)) continue;
+      try {
+        const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8')) as StoredFileMeta;
+        if (!caller.isStaff && meta.ownerUid !== user.uid) continue;
+        const nextMeta: StoredFileMeta = {
+          ...meta,
+          recordId: targetRecordId || meta.recordId || null,
+          supplierId: boundSupplierId || meta.supplierId || null,
+        };
+        fs.writeFileSync(metaPath, JSON.stringify(nextMeta));
+        updatedIds.push(fileId);
+      } catch {
+        // Ignore individual file bind errors
+      }
+    }
+
+    res.json({ updated: updatedIds });
   });
 
   // 4. Issue short-lived signed URLs ONLY for files the caller is authorized to access

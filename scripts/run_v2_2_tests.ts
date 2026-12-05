@@ -19,8 +19,18 @@ import {
   skuIndexDocId,
   upsertSupplierSkuMapping,
 } from '../src/lib/catalogueEngine';
+import JSZip from 'jszip';
 import { buildCSV, parseCSV, sanitizeCSVCell } from '../src/lib/csv';
-import { canAccessRecord, isStaffRole, resolvePermissions } from '../src/lib/permissions';
+import { buildDraftBillOfLadingXlsx } from '../src/lib/excelBL';
+import {
+  ALL_AUTHORITY_KEYS,
+  ALL_TEAM_ROLES,
+  buildPermissionsMap,
+  canAccessRecord,
+  getAuthorityKeysForRole,
+  isStaffRole,
+  resolvePermissions,
+} from '../src/lib/permissions';
 import { getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
 import { buildRemainingTasks } from '../src/lib/remainingTasks';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
@@ -46,9 +56,9 @@ interface TestResult {
 }
 
 const results: TestResult[] = [];
-const queue: Array<{ category: string; name: string; fn: () => string }> = [];
+const queue: Array<{ category: string; name: string; fn: () => string | Promise<string> }> = [];
 
-function test(category: string, name: string, fn: () => string) {
+function test(category: string, name: string, fn: () => string | Promise<string>) {
   queue.push({ category, name, fn });
 }
 
@@ -629,7 +639,25 @@ test('Role & Tenant Permissions', 'Importer Admin sees all, Approved Supplier se
   assert.equal(resolvePermissions(supplierA).includes('team'), false);
   assert.equal(resolvePermissions(supplierA).includes('suppliers'), false);
 
-  return 'Verified role parity across importer admin, approved supplier, cross-tenant supplier, and unlinked supplier profiles';
+  // All 5 team roles and all 16 authorities must be selectable by the Administrator for every user role
+  assert.equal(ALL_TEAM_ROLES.length, 5);
+  assert.equal(getAuthorityKeysForRole('importer').length, ALL_AUTHORITY_KEYS.length);
+  assert.equal(getAuthorityKeysForRole('employee').length, ALL_AUTHORITY_KEYS.length);
+  assert.equal(getAuthorityKeysForRole('supplier').length, ALL_AUTHORITY_KEYS.length);
+
+  // Explicit Administrator allocation overrides defaults (both granting and revoking)
+  const adminAllocatedSupplier: UserProfile = {
+    ...supplierA,
+    team_role: 'admin',
+    permissions: buildPermissionsMap('supplier', ['orders', 'shipping', 'payment_view', 'chat']),
+  };
+  assert.deepEqual(
+    resolvePermissions(adminAllocatedSupplier),
+    ['orders', 'shipping', 'payment_view', 'chat'],
+    'resolvePermissions must honor exact authorities allocated by the Administrator',
+  );
+
+  return 'Verified role parity, all-role/all-authority admin allocation, and cross-tenant isolation across importer, employee, and supplier profiles';
 });
 
 // 10. Remaining Tasks Engine: Role Scoping, Supplier Isolation, Priority Sorting & Auto-Clear
@@ -1108,26 +1136,429 @@ test('Booked Shipment Allocation Workflow', 'Splits 20 ready units (12 Sea + 8 A
   return 'Verified Create Booking + Add to Booked Shipment workflow, 12 sea + 8 air split (0 remaining), OCC concurrency ledger, Booked status preservation, and supplier isolation';
 });
 
-for (const item of queue) {
-  try {
-    const details = item.fn();
-    results.push({ category: item.category, name: item.name, passed: true, details });
-  } catch (err) {
-    results.push({
-      category: item.category,
-      name: item.name,
-      passed: false,
-      details: err instanceof Error ? err.message : String(err),
+// =============================================================================
+// 17. CREATE BOOKING PAYLOAD & FIRESTORE RULES EXPRESSION BUDGET REGRESSION TEST
+// =============================================================================
+test('Firestore Rules & Booking Schema', 'Sea Container & Air Freight booking payloads match firestore.rules schema and stay under 1,000-expression limit', () => {
+  const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  const coreReqMatch = rulesText.match(/function isValidRecordCore\(data, recordId\) \{\s*return data\.keys\(\)\.hasAll\(\[([\s\S]*?)\]\)/);
+  const shipAllowedMatch = rulesText.match(/function isValidShipmentRecord\(data\) \{\s*return data\.keys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/);
+  assert.ok(coreReqMatch && shipAllowedMatch, 'firestore.rules must define isValidRecordCore hasAll and isValidShipmentRecord hasOnly');
+
+  const requiredKeys = [...coreReqMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  const allowedKeys = [...shipAllowedMatch[1].matchAll(/'([^']+)'/g)].map((m) => m[1]);
+  assert.ok(rulesText.includes("function profileStaffCanShip(p)"), 'firestore.rules must define profileStaffCanShip helper');
+  assert.ok(rulesText.includes("['admin', 'accounts', 'sales', 'logistics']"), 'profileStaffCanShip must cover all shipping-enabled team roles');
+  assert.ok(
+    rulesText.includes("exists(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))"),
+    'records allow create must use exists() for single-doc supplier check',
+  );
+
+  // Verify streamlined isValidShipmentRecord avoids 1,000-expression overflow
+  const shipFnMatch = rulesText.match(/function isValidShipmentRecord\(data\) \{([\s\S]*?)\n    \}/);
+  assert.ok(shipFnMatch, 'isValidShipmentRecord body must be extractable');
+  const optStrCalls = (shipFnMatch[1].match(/isOptStr\(/g) || []).length;
+  assert.ok(optStrCalls <= 12, `isValidShipmentRecord must keep isOptStr calls compact (got ${optStrCalls}) to stay safely under Firestore 1,000-expression limit`);
+
+  const now = '2026-12-04T21:00:00.000Z';
+  const seaBooking: SFRecord = {
+    id: 'rec-shp-1796418104163-q55q0',
+    kind: 'Shipment',
+    reference: 'NEW',
+    title: 'Sea Container Booking',
+    supplier_id: 'sup-pacific-rim',
+    multi_supplier_ids: ['sup-pacific-rim'],
+    status: 'Booked',
+    currency: 'USD',
+    progress: 25,
+    amount: '1500',
+    eta: '2027-01-01',
+    etd: '2026-12-13',
+    freight_mode: 'Container',
+    container_type: '20ft GP',
+    shipping_method: 'Sea Freight (FCL)',
+    shipping_line: 'Maersk Line',
+    booking_ref: 'V490S',
+    seal_no: '1254',
+    voyage: 'V490S',
+    max_cbm: 33.2,
+    max_kg: 28200,
+    vessel: 'Cosco',
+    pol: 'NINGBO',
+    pod: 'LYT',
+    final_destination: 'Global Waves Warehouse',
+    consignee: 'Global Waves Limited',
+    notify_party: 'Global Waves Limited — Import Logistics',
+    containers: [
+      {
+        id: 'cnt-1796418104163-q55q0',
+        shipment_id: 'rec-shp-1796418104163-q55q0',
+        container_no: 'MSKU2574720',
+        size: '20ft GP (Standard)',
+        container_type: '20ft GP',
+        seal_no: '1254',
+        max_cbm: 33.2,
+        max_kg: 28200,
+      },
+    ],
+    details: 'Booked 20ft GP created by Importer Admin. Ready for PO item allocation.',
+    created_at: now,
+    updated_at: now,
+  };
+
+  const airBooking: SFRecord = {
+    id: 'rec-shp-1796418104999-air01',
+    kind: 'Shipment',
+    reference: 'SHP-2026-AIR01',
+    title: 'Air Freight Booking',
+    supplier_id: 'sup-pacific-rim',
+    multi_supplier_ids: ['sup-pacific-rim'],
+    status: 'Booked',
+    currency: 'USD',
+    progress: 25,
+    amount: '850',
+    eta: '2026-12-15',
+    etd: '2026-12-10',
+    freight_mode: 'Air Freight',
+    container_type: 'Air Freight',
+    shipping_method: 'Air Freight',
+    carrier_name: 'Air New Zealand Cargo',
+    tracking_number: 'AWB-086-12345678',
+    flight_number: 'NZ1088',
+    max_cbm: 12,
+    max_kg: 2000,
+    pol: 'PVG',
+    pod: 'AKL',
+    final_destination: 'Global Waves Warehouse',
+    consignee: 'Global Waves Limited',
+    notify_party: 'Global Waves Limited — Import Logistics',
+    containers: [],
+    details: 'Booked Air Freight created by Supplier Logistics. Ready for PO item allocation.',
+    created_at: now,
+    updated_at: now,
+  };
+
+  for (const booking of [seaBooking, airBooking]) {
+    const keys = [...Object.keys(booking), 'createdAt', 'updatedAt'];
+    const extra = keys.filter((k) => !allowedKeys.includes(k));
+    const missing = requiredKeys.filter((k) => !keys.includes(k));
+    assert.deepEqual(extra, [], `Booking ${booking.id} has keys outside isValidShipmentRecord hasOnly: ${extra.join(', ')}`);
+    assert.deepEqual(missing, [], `Booking ${booking.id} is missing required core keys: ${missing.join(', ')}`);
+  }
+
+  // Ensure Mark In Transit / Save Tracking & Status keys are present in targeted Shipment update allowlists
+  // and ensure `in` is NEVER used on Firestore rules.Set (`affectedKeys()`), which causes a runtime PERMISSION_DENIED error!
+  assert.equal(
+    /in\s+[^\n]*affectedKeys\(\)/.test(rulesText),
+    false,
+    'firestore.rules must NEVER use the `in` operator on rules.Set (affectedKeys()), which throws a runtime error and denies writes',
+  );
+  const targetedFnMatch = rulesText.match(/function canUpdateShipmentTargetedWithProfile\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(targetedFnMatch, 'canUpdateShipmentTargetedWithProfile must exist');
+  const targetedFn = targetedFnMatch[0];
+  const targetedHasOnlyMatches = [...targetedFn.matchAll(/changed\.hasOnly\(\[([\s\S]*?)\]\)/g)];
+  assert.equal(targetedHasOnlyMatches.length, 2, 'Expected supplier and staff hasOnly blocks in canUpdateShipmentTargetedWithProfile');
+  for (const m of targetedHasOnlyMatches) {
+    const allowedUpdateKeys = [...m[1].matchAll(/'([^']+)'/g)].map((k) => k[1]);
+    for (const reqKey of [
+      'freight_mode', 'vessel', 'voyage', 'shipping_line', 'booking_ref', 'bill_of_lading', 'seal_no',
+      'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd',
+      'status', 'progress', 'packing_verified_by_supplier', 'updated_at', 'updatedAt',
+    ]) {
+      assert.ok(allowedUpdateKeys.includes(reqKey), `canUpdateShipmentTargetedWithProfile missing key: ${reqKey}`);
+    }
+  }
+  const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+  assert.ok(
+    appText.includes('packing_verified_by_supplier: verified,'),
+    'handleTogglePackingVerified must write packing_verified_by_supplier',
+  );
+
+  return `Verified Sea Container & Air Freight booking & Mark In Transit update payloads against firestore.rules (${optStrCalls} isOptStr checks, 0 rules.Set in-operator bugs, 0 extra/missing keys)`;
+});
+
+// 18. Draft Bill of Lading Excel (.xlsx) Workbook Verification
+test(
+  'Draft B/L Excel Export',
+  'Generates 3-sheet .xlsx workbook with Shipper, Consignee, Notify Party, Container Details, and Cargo Manifest',
+  async () => {
+    const now = '2026-12-04T12:00:00.000Z';
+    const supplier: Supplier = {
+      id: 'sup-pacific-rim',
+      name: 'Pacific Rim Manufacturing Ltd',
+      country: 'China (Shenzhen)',
+      email: 'logistics@pacificrim.example',
+    };
+    const po: SFRecord = {
+      id: 'rec-po-221',
+      kind: 'PO',
+      reference: 'PO-2026-221',
+      title: 'Controller & Mobile Order',
+      supplier_id: supplier.id,
+      status: 'Ready to Ship',
+      currency: 'USD',
+      progress: 70,
+      amount: '4500',
+      created_at: now,
+      updated_at: now,
+      po_lines: [
+        {
+          id: 'pl-1',
+          po_id: 'rec-po-221',
+          line_no: 1,
+          internal_sku: 'GW-ELC-003',
+          supplier_sku: 'PR-MOB-03',
+          name: 'Mobile',
+          quantity: '10',
+          unit: 'pcs',
+          unit_price: '250',
+          units_per_carton: 1,
+          carton_cbm: '0.0410',
+          carton_gross_kg: '10.00',
+          carton_net_kg: '9.20',
+          hs_code: '8517.13',
+          country_of_origin: 'China',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+          production_status: 'Ready to Ship',
+        },
+        {
+          id: 'pl-2',
+          po_id: 'rec-po-221',
+          line_no: 2,
+          internal_sku: 'GW-CTL-040',
+          supplier_sku: 'PR-CTL-40A',
+          name: '40A Controller',
+          quantity: '20',
+          unit: 'pcs',
+          unit_price: '100',
+          units_per_carton: 10,
+          carton_cbm: '0.0400',
+          carton_gross_kg: '12.00',
+          carton_net_kg: '11.00',
+          hs_code: '8537.10',
+          country_of_origin: 'China',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+          production_status: 'Ready to Ship',
+        },
+      ],
+    };
+
+    const seaShipment: SFRecord = {
+      id: 'rec-shp-bl-1',
+      kind: 'Shipment',
+      reference: 'SHP-2026-BL01',
+      title: 'Sea Container Booking',
+      supplier_id: supplier.id,
+      status: 'Confirmed',
+      currency: 'USD',
+      progress: 50,
+      amount: '1500',
+      freight_mode: 'Container',
+      container_type: '20ft GP',
+      shipping_method: 'Sea Freight (FCL)',
+      shipping_line: 'Maersk Line',
+      freight_forwarder: 'Mainfreight',
+      booking_ref: 'BK-V490S',
+      seal_no: 'SL-1254',
+      vessel: 'Maersk Sealand',
+      voyage: 'V490S',
+      vessel_imo: '9876543',
+      pol: 'Ningbo, CN',
+      pod: 'Lyttelton, NZ',
+      final_destination: 'Global Waves Warehouse, Christchurch',
+      etd: '2026-12-13',
+      eta: '2027-01-01',
+      freight_cost: '1500',
+      incoterms: 'FOB',
+      consignee: 'Global Waves Limited — Auckland HQ',
+      notify_party: 'Mainfreight Customs Brokers NZ',
+      importer_confirmed: true,
+      importer_confirmed_by: 'Biren Patel',
+      importer_confirmed_at: now,
+      supplier_confirmed: true,
+      supplier_confirmed_by: 'Pacific Rim Logistics',
+      supplier_confirmed_at: now,
+      containers: [
+        {
+          id: 'cnt-1',
+          shipment_id: 'rec-shp-bl-1',
+          container_no: 'MSKU2574720',
+          size: '20ft GP (Standard)',
+          container_type: '20ft GP',
+          seal_no: 'SL-1254',
+          max_cbm: 33.2,
+          max_kg: 28200,
+        },
+      ],
+      created_at: now,
+      updated_at: now,
+    };
+
+    const seaAllocs: ShipmentAllocation[] = [
+      {
+        id: 'alloc-1',
+        shipment_id: seaShipment.id,
+        supplier_id: supplier.id,
+        freight_mode: 'Container',
+        container_id: 'cnt-1',
+        po_id: po.id,
+        po_line_id: 'pl-1',
+        allocated_qty: '10',
+        cartons: 10,
+        cbm: '0.4100',
+        gross_kg: '100.00',
+        net_kg: '92.00',
+        created_by: 'Pacific Rim Logistics',
+        created_at: now,
+      },
+      {
+        id: 'alloc-2',
+        shipment_id: seaShipment.id,
+        supplier_id: supplier.id,
+        freight_mode: 'Container',
+        // Test single-container attribution even when container_id is null
+        container_id: null,
+        po_id: po.id,
+        po_line_id: 'pl-2',
+        allocated_qty: '20',
+        cartons: 2,
+        cbm: '0.0800',
+        gross_kg: '24.00',
+        net_kg: '22.00',
+        created_by: 'Biren Patel',
+        created_at: now,
+      },
+    ];
+
+    const res = await buildDraftBillOfLadingXlsx({
+      shipment: seaShipment,
+      supplier,
+      suppliers: [supplier],
+      containers: seaShipment.containers || [],
+      allocations: seaAllocs,
+      poLines: po.po_lines || [],
+      purchaseOrders: [po],
     });
+
+    assert.equal(res.filename, 'SHP-2026-BL01-Draft-Bill-of-Lading.xlsx');
+    assert.ok(res.dataUrl.startsWith('data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,'));
+
+    const zip = await JSZip.loadAsync(res.bytes);
+    const workbookXml = await zip.file('xl/workbook.xml')!.async('string');
+    assert.ok(workbookXml.includes('Draft Bill of Lading'), 'Missing Draft Bill of Lading sheet');
+    assert.ok(workbookXml.includes('Container Details'), 'Missing Container Details sheet');
+    assert.ok(workbookXml.includes('Container Cargo Manifest'), 'Missing Container Cargo Manifest sheet');
+
+    const sheet1 = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    for (const expected of [
+      '1. SHIPPER INFORMATION',
+      'Pacific Rim Manufacturing Ltd',
+      'China (Shenzhen)',
+      'logistics@pacificrim.example',
+      '2. CONSIGNEE INFORMATION',
+      'Global Waves Limited — Auckland HQ',
+      '3. NOTIFY PARTY INFORMATION',
+      'Mainfreight Customs Brokers NZ',
+      '4. VESSEL, VOYAGE &amp; ROUTING DETAILS',
+      'Maersk Sealand',
+      'V490S',
+      '5. CONTAINER DETAILS',
+      'MSKU2574720',
+      'SL-1254',
+      'BK-V490S',
+      'TOTAL DECLARED CARGO',
+    ]) {
+      assert.ok(sheet1.includes(expected), `Sheet 1 missing expected content: ${expected}`);
+    }
+    // Verify null-container_id allocation was attributed to single container (total 30 units, 12 cartons, 124 kg)
+    assert.ok(sheet1.includes('<v>30</v>'), 'Single container should include all 30 allocated units');
+    assert.ok(sheet1.includes('<v>12</v>'), 'Single container should include all 12 cartons');
+    assert.ok(sheet1.includes('<v>124</v>'), 'Single container should include 124 kg gross weight');
+
+    const sheet2 = await zip.file('xl/worksheets/sheet2.xml')!.async('string');
+    assert.ok(sheet2.includes('MSKU2574720') && sheet2.includes('Global Waves Limited — Auckland HQ') && sheet2.includes('Mainfreight Customs Brokers NZ'));
+
+    const sheet3 = await zip.file('xl/worksheets/sheet3.xml')!.async('string');
+    assert.ok(sheet3.includes('GW-ELC-003') && sheet3.includes('GW-CTL-040') && sheet3.includes('8517.13') && sheet3.includes('8537.10'));
+
+    // Also verify Air Freight fallback (containers: []) still renders a non-empty Container/Consignment row
+    const airShipment: SFRecord = {
+      ...seaShipment,
+      id: 'rec-shp-bl-air',
+      reference: 'SHP-2026-AIR99',
+      freight_mode: 'Air Freight',
+      container_type: 'Air Freight',
+      carrier_name: 'Air New Zealand Cargo',
+      flight_number: 'NZ1088',
+      tracking_number: 'AWB-086-77492011',
+      containers: [],
+    };
+    const airRes = await buildDraftBillOfLadingXlsx({
+      shipment: airShipment,
+      supplier,
+      suppliers: [supplier],
+      containers: [],
+      allocations: [{ ...seaAllocs[0], shipment_id: airShipment.id, freight_mode: 'Air Freight', container_id: null }],
+      poLines: po.po_lines || [],
+      purchaseOrders: [po],
+    });
+    const airZip = await JSZip.loadAsync(airRes.bytes);
+    const airSheet1 = await airZip.file('xl/worksheets/sheet1.xml')!.async('string');
+    assert.ok(airSheet1.includes('AWB-086-77492011') && airSheet1.includes('NZ1088'));
+
+    return 'Verified 3-sheet .xlsx Draft B/L (Shipper, Consignee, Notify Party, Container Details, Cargo Manifest & Air Freight fallback)';
+  },
+);
+
+// 19. Persistent Private RFQ Photo & Attachment Access Verification
+test(
+  'Private RFQ Photo Storage',
+  'Stores photos persistently in tenant-isolated Firestore /private_files chunks and binds supplier_id/record_id on RFQ save',
+  () => {
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const uploadText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/fileUpload.ts'), 'utf8');
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const serverText = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+
+    assert.ok(rulesText.includes('match /private_files/{fileId} {'), 'Missing /private_files rule');
+    assert.ok(rulesText.includes('match /chunks/{chunkId} {'), 'Missing /private_files/chunks rule');
+    assert.ok(rulesText.includes('function canReadPrivateFileDoc(p, fileData)'), 'Missing tenant reader helper');
+    assert.ok(rulesText.includes('allow list: if false;'), 'Private files must prohibit collection listing');
+    assert.ok(uploadText.includes('uploadFileToFirestorePrivateStorage'), 'Missing Firestore private upload path');
+    assert.ok(uploadText.includes('fetchPrivateFileFromFirestore'), 'Missing Firestore private download/view path');
+    assert.ok(appText.includes('await bindPrivateFilesToRecord(rfqAttachmentUrls'), 'RFQ save must bind uploaded photos to final recordId & supplierId');
+    assert.ok(serverText.includes("app.post('/api/uploads/bind'"), 'Server must expose /api/uploads/bind for disk fallback files');
+
+    return 'Verified Firestore /private_files persistent chunk storage, strict tenant isolation, RFQ save binding, and Express fallback';
+  },
+);
+
+async function runAll() {
+  for (const item of queue) {
+    try {
+      const details = await item.fn();
+      results.push({ category: item.category, name: item.name, passed: true, details });
+    } catch (err) {
+      results.push({
+        category: item.category,
+        name: item.name,
+        passed: false,
+        details: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  const passed = results.filter((r) => r.passed).length;
+  const failed = results.length - passed;
+  for (const r of results) {
+    console.log(`[${r.passed ? 'PASS' : 'FAIL'}] (${r.category}) ${r.name}: ${r.details}`);
+  }
+  console.log(`\nSupplyFlow – Global Waves Limited automated suite: ${passed}/${results.length} passed.`);
+  if (failed > 0) {
+    process.exit(1);
   }
 }
 
-const passed = results.filter((r) => r.passed).length;
-const failed = results.length - passed;
-for (const r of results) {
-  console.log(`[${r.passed ? 'PASS' : 'FAIL'}] (${r.category}) ${r.name}: ${r.details}`);
-}
-console.log(`\nSupplyFlow – Global Waves Limited automated suite: ${passed}/${results.length} passed.`);
-if (failed > 0) {
-  process.exit(1);
-}
+void runAll();

@@ -92,6 +92,7 @@ import {
   selectTransferableConsolidatedLines,
   type RFQApprovalTransferMode,
 } from './lib/rfqConsolidation';
+import { bindPrivateFilesToRecord } from './lib/fileUpload';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -1718,6 +1719,14 @@ export default function App() {
 
       runAsync(async () => {
         await updateRecordInFirestore(data.id!, patch);
+        const rfqAttachmentUrls = mergedLines.flatMap((l) => [
+          l.product_image?.url,
+          ...(l.supporting_docs || []).map((d) => d.url),
+        ]);
+        await bindPrivateFilesToRecord(rfqAttachmentUrls, {
+          recordId: data.id!,
+          supplierId: existingRfq?.supplier_id || data.supplier_id,
+        });
         if (isStaff && activeProfile) {
           await saveRfqPrivateTargetsInFirestore(
             data.id!,
@@ -1770,6 +1779,14 @@ export default function App() {
       };
       runAsync(async () => {
         await createRecordInFirestore(newRec);
+        const rfqAttachmentUrls = data.lines.flatMap((l) => [
+          l.product_image?.url,
+          ...(l.supporting_docs || []).map((d) => d.url),
+        ]);
+        await bindPrivateFilesToRecord(rfqAttachmentUrls, {
+          recordId: id,
+          supplierId: data.supplier_id,
+        });
         if (isStaff && activeProfile) {
           await saveRfqPrivateTargetsInFirestore(
             id,
@@ -2573,7 +2590,7 @@ export default function App() {
     });
   };
 
-  const handleUpdateShipmentMeta = (
+  const handleUpdateShipmentMeta = async (
     shipmentId: string,
     patch: {
       freight_mode: FreightMode;
@@ -2592,12 +2609,14 @@ export default function App() {
       pol: string;
       pod: string;
       final_destination?: string;
+      consignee?: string;
+      notify_party?: string;
       etd?: string;
       eta: string;
       atd?: string;
       status: string;
     },
-  ) => {
+  ): Promise<void> => {
     const now = new Date().toISOString();
     const shp = records.find((r) => r.id === shipmentId);
     const statusChanged = Boolean(shp && shp.status !== patch.status);
@@ -2615,93 +2634,96 @@ export default function App() {
         ? 45
         : shp?.progress || 25;
 
-    runAsync(async () => {
-      await updateRecordInFirestore(shipmentId, {
-        freight_mode: patch.freight_mode,
-        vessel: patch.vessel,
-        voyage: patch.voyage || '',
-        vessel_imo: patch.vessel_imo || '',
-        vessel_mmsi: patch.vessel_mmsi || '',
-        shipping_line: patch.shipping_line || '',
-        booking_ref: patch.booking_ref || '',
-        bill_of_lading: patch.bill_of_lading || '',
-        seal_no: patch.seal_no || '',
-        tracking_link: patch.tracking_link || '',
-        carrier_name: patch.carrier_name,
-        tracking_number: patch.tracking_number,
-        flight_number: patch.flight_number,
-        pol: patch.pol,
-        pod: patch.pod,
-        final_destination: patch.final_destination || '',
-        etd: patch.etd || '',
-        eta: patch.eta,
-        atd: patch.atd || '',
-        status: patch.status,
-        progress: nextProgress,
-        updated_at: now,
-      });
+    await updateRecordInFirestore(shipmentId, {
+      freight_mode: patch.freight_mode,
+      vessel: patch.vessel,
+      voyage: patch.voyage || '',
+      vessel_imo: patch.vessel_imo || '',
+      vessel_mmsi: patch.vessel_mmsi || '',
+      shipping_line: patch.shipping_line || '',
+      booking_ref: patch.booking_ref || '',
+      bill_of_lading: patch.bill_of_lading || '',
+      seal_no: patch.seal_no || '',
+      tracking_link: patch.tracking_link || '',
+      carrier_name: patch.carrier_name,
+      tracking_number: patch.tracking_number,
+      flight_number: patch.flight_number,
+      pol: patch.pol,
+      pod: patch.pod,
+      final_destination: patch.final_destination || '',
+      ...(patch.consignee !== undefined ? { consignee: patch.consignee } : {}),
+      ...(patch.notify_party !== undefined ? { notify_party: patch.notify_party } : {}),
+      etd: patch.etd || '',
+      eta: patch.eta,
+      atd: patch.atd || '',
+      status: patch.status,
+      progress: nextProgress,
+      updated_at: now,
+    });
 
-      // Keep linked PO header statuses synchronized when shipment enters In Transit / Customs / Delivered
-      if (statusChanged && shp) {
-        const affectedPoIds = Array.from(
-          new Set(allocations.filter((a) => a.shipment_id === shipmentId).map((a) => a.po_id)),
-        );
-        const updatedShipmentMap = new Map(
-          records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]),
-        );
-        updatedShipmentMap.set(shipmentId, { ...shp, status: patch.status });
-        for (const poId of affectedPoIds) {
-          const po = records.find((r) => r.id === poId);
-          if (!po || !po.po_lines) continue;
-          const nextLines = po.po_lines.map((l) => {
-            const bd = getPOLineQuantityBreakdown(l, allocations, updatedShipmentMap);
-            return { ...l, production_status: bd.effectiveStatus };
-          });
-          const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, allocations, updatedShipmentMap);
-          await updateRecordInFirestore(po.id, {
-            po_lines: nextLines,
-            status: derived.status,
-            progress: derived.progress,
-            updated_at: now,
-          });
-        }
-      }
-
-      if ((statusChanged || etaChanged) && activeProfile && shp) {
-        await createAlertInFirestore({
-          id: `al-shp-meta-${Date.now()}`,
-          record_id: shipmentId,
-          supplier_id: shp.supplier_id,
-          user_id: activeProfile.id,
-          body: `${shp.reference} updated to ${patch.status}${patch.vessel ? ` · Vessel ${patch.vessel}` : ''}${
-            patch.eta ? ` · ETA ${patch.eta}` : ''
-          }.`,
-          seen: false,
-          created_at: now,
+    // Keep linked PO header statuses synchronized when shipment enters In Transit / Customs / Delivered
+    if (statusChanged && shp) {
+      const affectedPoIds = Array.from(
+        new Set(allocations.filter((a) => a.shipment_id === shipmentId).map((a) => a.po_id)),
+      );
+      const updatedShipmentMap = new Map(
+        records.filter((r) => r.kind === 'Shipment').map((s) => [s.id, s]),
+      );
+      updatedShipmentMap.set(shipmentId, { ...shp, status: patch.status });
+      for (const poId of affectedPoIds) {
+        const po = records.find((r) => r.id === poId);
+        if (!po || !po.po_lines) continue;
+        if (!isStaff && activeProfile?.supplier_id && po.supplier_id !== activeProfile.supplier_id) continue;
+        const nextLines = po.po_lines.map((l) => {
+          const bd = getPOLineQuantityBreakdown(l, allocations, updatedShipmentMap);
+          return { ...l, production_status: bd.effectiveStatus };
+        });
+        const derived = derivePOHeaderStatus({ ...po, po_lines: nextLines }, allocations, updatedShipmentMap);
+        await updateRecordInFirestore(po.id, {
+          po_lines: nextLines,
+          status: derived.status,
+          progress: derived.progress,
+          updated_at: now,
         });
       }
+    }
 
-      logActivity(
-        'Shipment',
-        shipmentId,
-        shp?.reference || shipmentId,
-        patch.freight_mode === 'Air Freight' ? 'AIR_TRACKING_UPDATED' : 'VESSEL_ETA_UPDATED',
-        patch.freight_mode === 'Air Freight'
-          ? `Updated Air Freight ${shp?.reference}: Carrier ${patch.carrier_name || 'TBD'}, Tracking/AWB ${
-              patch.tracking_number || 'TBD'
-            }, Flight ${patch.flight_number || '—'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`
-          : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}${
-              patch.voyage ? ` / Voy ${patch.voyage}` : ''
-            }, B/L ${patch.bill_of_lading || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`,
-        shp?.supplier_id,
-        { previous_status: shp?.status, new_status: patch.status },
-      );
-      notify(
-        patch.freight_mode === 'Air Freight'
-          ? 'Updated Air Freight carrier & tracking details.'
-          : 'Updated Sea Container shipping, vessel & ETA details.',
-      );
-    });
+    if ((statusChanged || etaChanged) && activeProfile && shp) {
+      await createAlertInFirestore({
+        id: `al-shp-meta-${Date.now()}`,
+        record_id: shipmentId,
+        supplier_id: shp.supplier_id,
+        user_id: activeProfile.id,
+        body: `${shp.reference} updated to ${patch.status}${patch.vessel ? ` · Vessel ${patch.vessel}` : ''}${
+          patch.eta ? ` · ETA ${patch.eta}` : ''
+        }.`,
+        seen: false,
+        created_at: now,
+      });
+    }
+
+    logActivity(
+      'Shipment',
+      shipmentId,
+      shp?.reference || shipmentId,
+      patch.freight_mode === 'Air Freight' ? 'AIR_TRACKING_UPDATED' : 'VESSEL_ETA_UPDATED',
+      patch.freight_mode === 'Air Freight'
+        ? `Updated Air Freight ${shp?.reference}: Carrier ${patch.carrier_name || 'TBD'}, Tracking/AWB ${
+            patch.tracking_number || 'TBD'
+          }, Flight ${patch.flight_number || '—'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`
+        : `Updated Sea Shipment ${shp?.reference}: Vessel ${patch.vessel || 'TBD'}${
+            patch.voyage ? ` / Voy ${patch.voyage}` : ''
+          }, B/L ${patch.bill_of_lading || 'TBD'}, ETA ${patch.eta || 'TBD'}, Status ${patch.status}.`,
+      shp?.supplier_id,
+      { previous_status: shp?.status, new_status: patch.status },
+    );
+    notify(
+      patch.status === 'In Transit'
+        ? `Marked ${shp?.reference || 'shipment'} In Transit.`
+        : patch.freight_mode === 'Air Freight'
+        ? 'Updated Air Freight carrier & tracking details.'
+        : 'Updated Sea Container shipping, vessel & ETA details.',
+    );
   };
 
   const handleConsolidatePOItemsToFreight = async (payload: FreightConsolidationPayload): Promise<void> => {
@@ -2712,6 +2734,11 @@ export default function App() {
     if (!allowedToShip) {
       throw new Error(
         'Step failed (Permission Check): Your account does not have shipping permission. Ask the importer administrator to enable "Manage shipments" in Team & Roles.',
+      );
+    }
+    if (payload.target_mode === 'new' && isStaff) {
+      throw new Error(
+        'Step failed (Portal Restriction): Shipment bookings are created by the assigned supplier in the Supplier Portal. Use "Add to Booked Shipment" to allocate ready PO items into an existing booking.',
       );
     }
     const effectiveSupplierId = !isStaff ? activeProfile.supplier_id || '' : payload.supplier_id;
@@ -2832,7 +2859,7 @@ export default function App() {
         final_destination: payload.new_shipment.final_destination || undefined,
         consignee: 'Global Waves Limited',
         notify_party: 'Global Waves Limited — Import Logistics',
-        sf21_purchase_order: firstPoId,
+        sf21_purchase_order: firstPoId || undefined,
         containers: newContainers,
         details: payload.new_shipment.notes || detailsText,
         created_at: now,
@@ -2905,6 +2932,13 @@ export default function App() {
         actorSide: isStaff ? 'importer' : 'supplier',
         actorSupplierId: isStaff ? null : effectiveSupplierId,
         existingRecordIds,
+        actorDiagnostics: {
+          role: activeProfile.role,
+          team_role: activeProfile.team_role,
+          approval_status: activeProfile.approval_status,
+          shipping_perm: activeProfile.permissions?.shipping,
+          email_verified: Boolean(authUser?.emailVerified),
+        },
       });
     }
 
@@ -3132,16 +3166,17 @@ export default function App() {
   const registerDraftBLForShipment = async (shipment: SFRecord) => {
     if (!activeProfile) return;
     const supplier = suppliers.find((s) => s.id === shipment.supplier_id);
-    const supplierPOs = records.filter((r) => r.kind === 'PO' && r.supplier_id === shipment.supplier_id);
-    const poLines = supplierPOs.flatMap((p) => p.po_lines || []);
+    const allPOs = records.filter((r) => r.kind === 'PO');
+    const poLines = allPOs.flatMap((p) => p.po_lines || []);
     const shpAllocs = allocations.filter((a) => a.shipment_id === shipment.id);
     const result = await buildDraftBillOfLadingXlsx({
       shipment,
       supplier,
+      suppliers,
       containers: shipment.containers || [],
       allocations: shpAllocs,
       poLines,
-      purchaseOrders: supplierPOs,
+      purchaseOrders: allPOs,
     });
     const now = new Date().toISOString();
 
@@ -3282,8 +3317,7 @@ export default function App() {
     if (!shp) return;
     runAsync(async () => {
       await updateRecordInFirestore(shipmentId, {
-        packing_verified: verified,
-        packing_verified_by: verified ? activeProfile.name : '',
+        packing_verified_by_supplier: verified,
         packing_verified_at: verified ? now : '',
         updated_at: now,
       });
@@ -5668,7 +5702,7 @@ export default function App() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
+                  {canSupplierShip && (
                     <button
                       type="button"
                       onClick={() =>
@@ -5772,16 +5806,20 @@ export default function App() {
                   suppliers={visibleSuppliers}
                   isStaff={isStaff}
                   canManageShipments={isStaff ? has('shipping') || has('orders') : canSupplierShip}
-                  onCreateBooking={() => {
-                    setFreightConsolidatorConfig({
-                      initialPO: null,
-                      initialLineIds: [],
-                      initialShipment: null,
-                      initialTargetMode: 'new',
-                      lockMode: 'new',
-                      prefillFromQuote: null,
-                    });
-                  }}
+                  onCreateBooking={
+                    canSupplierShip
+                      ? () => {
+                          setFreightConsolidatorConfig({
+                            initialPO: null,
+                            initialLineIds: [],
+                            initialShipment: null,
+                            initialTargetMode: 'new',
+                            lockMode: 'new',
+                            prefillFromQuote: null,
+                          });
+                        }
+                      : undefined
+                  }
                   onAddItemsToBookedShipment={(shipment, items) => {
                     const qtyMap: Record<string, string> = {};
                     items.forEach((it) => {
@@ -6502,16 +6540,20 @@ export default function App() {
           lockMode={freightConsolidatorConfig.lockMode}
           prefillFromQuote={freightConsolidatorConfig.prefillFromQuote || null}
           onClose={() => setFreightConsolidatorConfig(null)}
-          onSwitchToCreateBooking={() => {
-            setFreightConsolidatorConfig({
-              initialPO: null,
-              initialLineIds: [],
-              initialTargetMode: 'new',
-              lockMode: 'new',
-              prefillFromQuote: null,
-            });
-            setPage('Shipments');
-          }}
+          onSwitchToCreateBooking={
+            canSupplierShip
+              ? () => {
+                  setFreightConsolidatorConfig({
+                    initialPO: null,
+                    initialLineIds: [],
+                    initialTargetMode: 'new',
+                    lockMode: 'new',
+                    prefillFromQuote: null,
+                  });
+                  setPage('Shipments');
+                }
+              : undefined
+          }
           onSubmitConsolidation={handleConsolidatePOItemsToFreight}
           onRemoveAllocation={
             isImporterAdmin || (isStaff && has('shipping')) || canSupplierShip
