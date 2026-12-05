@@ -174,7 +174,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({
     const targetSide: 'importer' | 'supplier' = memberDraft.role === 'supplier' ? 'supplier' : 'importer';
     const currentSide: 'importer' | 'supplier' = member.role === 'supplier' ? 'supplier' : 'importer';
     if (targetSide !== currentSide) {
-      const seatCheck = validateUserSeatLimit(profiles, targetSide, member.email, member.id);
+      const seatCheck = validateUserSeatLimit(profiles, targetSide, member.email || '', member.id);
       if (!seatCheck.ok) {
         setMemberError(seatCheck.error);
         return;

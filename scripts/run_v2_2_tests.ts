@@ -1253,11 +1253,11 @@ test('Firestore Rules & Booking Schema', 'Sea Container & Air Freight booking pa
     false,
     'firestore.rules must NEVER use the `in` operator on rules.Set (affectedKeys()), which throws a runtime error and denies writes',
   );
-  const targetedFnMatch = rulesText.match(/function canUpdateShipmentTargetedWithProfile\(p\) \{[\s\S]*?\n    \}/);
-  assert.ok(targetedFnMatch, 'canUpdateShipmentTargetedWithProfile must exist');
+  const targetedFnMatch = rulesText.match(/function canUpdateShipmentFast\(p\) \{[\s\S]*?\n    \}/);
+  assert.ok(targetedFnMatch, 'canUpdateShipmentFast must exist');
   const targetedFn = targetedFnMatch[0];
-  const targetedHasOnlyMatches = [...targetedFn.matchAll(/changed\.hasOnly\(\[([\s\S]*?)\]\)/g)];
-  assert.equal(targetedHasOnlyMatches.length, 2, 'Expected supplier and staff hasOnly blocks in canUpdateShipmentTargetedWithProfile');
+  const targetedHasOnlyMatches = [...targetedFn.matchAll(/affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/g)];
+  assert.equal(targetedHasOnlyMatches.length, 2, 'Expected supplier and staff hasOnly blocks in canUpdateShipmentFast');
   for (const m of targetedHasOnlyMatches) {
     const allowedUpdateKeys = [...m[1].matchAll(/'([^']+)'/g)].map((k) => k[1]);
     for (const reqKey of [
@@ -1265,7 +1265,7 @@ test('Firestore Rules & Booking Schema', 'Sea Container & Air Freight booking pa
       'pol', 'pod', 'final_destination', 'consignee', 'notify_party', 'etd', 'eta', 'atd',
       'status', 'progress', 'packing_verified_by_supplier', 'updated_at', 'updatedAt',
     ]) {
-      assert.ok(allowedUpdateKeys.includes(reqKey), `canUpdateShipmentTargetedWithProfile missing key: ${reqKey}`);
+      assert.ok(allowedUpdateKeys.includes(reqKey), `canUpdateShipmentFast missing key: ${reqKey}`);
     }
   }
   const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');

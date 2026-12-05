@@ -4860,7 +4860,7 @@ export default function App() {
       id: 'Shipments',
       label: 'Shipments',
       icon: <Ship className="h-4 w-4" />,
-      show: isStaff ? has('shipping') || activeProfile.team_role === 'admin' : canSupplierShip,
+      show: isStaff ? has('shipping') || isImporterAdmin : canSupplierShip,
       badge:
         (getReadyToShipItems(
           visibleRecords.filter((r) => r.kind === 'PO'),
@@ -4881,7 +4881,7 @@ export default function App() {
       id: 'Custom Docs',
       label: 'Customs',
       icon: <FileCheck2 className="h-4 w-4" />,
-      show: isStaff ? has('customs') || has('shipping') || activeProfile.team_role === 'admin' : has('customs') || true,
+      show: isStaff ? has('customs') || has('shipping') || isImporterAdmin : has('customs') || true,
       badge: pendingCustomsCount || undefined,
     },
     {
@@ -4894,7 +4894,7 @@ export default function App() {
       id: 'Claims',
       label: 'Claims',
       icon: <ShieldCheck className="h-4 w-4" />,
-      show: has('claims') || activeProfile.team_role === 'admin' || true,
+      show: has('claims') || isImporterAdmin || true,
       badge: openClaimsCount || undefined,
     },
     {
