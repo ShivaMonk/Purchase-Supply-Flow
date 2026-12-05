@@ -1534,6 +1534,7 @@ test(
     const uploadText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/fileUpload.ts'), 'utf8');
     const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
     const serverText = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+    const landedText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/LandedCostView.tsx'), 'utf8');
 
     assert.ok(rulesText.includes('match /private_files/{fileId} {'), 'Missing /private_files rule');
     assert.ok(rulesText.includes('match /chunks/{chunkId} {'), 'Missing /private_files/chunks rule');
@@ -1543,8 +1544,10 @@ test(
     assert.ok(uploadText.includes('fetchPrivateFileFromFirestore'), 'Missing Firestore private download/view path');
     assert.ok(appText.includes('await bindPrivateFilesToRecord(rfqAttachmentUrls'), 'RFQ save must bind uploaded photos to final recordId & supplierId');
     assert.ok(serverText.includes("app.post('/api/uploads/bind'"), 'Server must expose /api/uploads/bind for disk fallback files');
+    assert.equal(landedText.includes('<img'), false, 'LandedCostView must not render raw <img> tags for private attachments');
+    assert.ok(landedText.includes('<AuthorizedImage') && landedText.includes('<AuthorizedDownloadButton'), 'LandedCostView must use AuthorizedImage and AuthorizedDownloadButton');
 
-    return 'Verified Firestore /private_files persistent chunk storage, strict tenant isolation, RFQ save binding, and Express fallback';
+    return 'Verified Firestore /private_files persistent chunk storage, LandedCostView AuthorizedImage rendering, RFQ save binding, and Express fallback';
   },
 );
 
@@ -1599,7 +1602,368 @@ test(
       assert.ok(storeText.includes(reqKey), `Allocation tx.set missing required key ${reqKey}`);
     }
 
-    return 'Verified supplier Add to Booked Shipment rules, defensive allocation field guards, and admin-allocated authority parity across all roles';
+    // No allow get rule may pass existing().supplier_id eagerly (crashes tx.get on non-existent doc)
+    const getRuleLines = rulesText.split('\n').filter((line) => line.includes('allow get:'));
+    for (const line of getRuleLines) {
+      assert.equal(
+        line.includes('canReadSupplierScoped(existing().supplier_id)'),
+        false,
+        `allow get rule must guard resource == null instead of passing existing().supplier_id eagerly: ${line.trim()}`,
+      );
+    }
+
+    return 'Verified supplier Add to Booked Shipment rules, defensive allocation field guards, null-safe allow get rules, and admin-allocated authority parity across all roles';
+  },
+);
+
+// 21. Cross-portal notifications & attachment binding verification
+test(
+  'Notifications & Media Binding',
+  'Payments and all other tabs surface new cross-portal activity, claim outcomes format cleanly, and uploads bind tenant metadata',
+  async () => {
+    const notificationsMod = await import('../src/lib/notifications');
+    const paymentsViewText = fs.readFileSync(path.join(process.cwd(), 'src/components/PaymentsView.tsx'), 'utf8');
+    const claimsViewText = fs.readFileSync(path.join(process.cwd(), 'src/components/ClaimsView.tsx'), 'utf8');
+    const catalogueViewText = fs.readFileSync(path.join(process.cwd(), 'src/components/CatalogueView.tsx'), 'utf8');
+    const appText = fs.readFileSync(path.join(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    const nowMs = Date.parse('2026-12-05T12:00:00.000Z');
+    const recentIso = '2026-12-05T11:30:00.000Z';
+
+    // Supplier Portal view when Importer records a payment & approves a custom doc
+    const supNotifs = notificationsMod.computeTabNotifications({
+      currentUserId: 'uid-supplier-1',
+      isStaff: false,
+      activePage: 'Dashboard',
+      records: [
+        {
+          id: 'rec-pay-1',
+          kind: 'Payment',
+          reference: 'PAY 1',
+          title: '15% of PO5',
+          supplier_id: 'sup-1',
+          status: 'Paid',
+          currency: 'USD',
+          progress: 100,
+          amount: '126.00',
+          created_at: recentIso,
+          updated_at: recentIso,
+        },
+      ],
+      allocations: [],
+      customDocs: [],
+      paymentInstallments: [
+        {
+          id: 'payi-1',
+          payment_record_id: 'rec-pay-1',
+          supplier_id: 'sup-1',
+          payment_ref: 'TT-20261205-198',
+          paid_on: '2026-12-05',
+          method: 'TT Wire Transfer',
+          currency: 'USD',
+          amount: '1200.00',
+          confirmation_images: [],
+          recorded_by: 'Biren Patel',
+          recorded_at: recentIso,
+          supplier_confirmed: false,
+        },
+      ],
+      freightQuotes: [],
+      supplierCredits: [],
+      alerts: [],
+      messages: [],
+      activity: [
+        {
+          id: 'act-p1',
+          happened_at: recentIso,
+          actor_id: 'uid-importer-1',
+          actor_name: 'Biren Patel',
+          actor_role: 'Administrator',
+          supplier_id: 'sup-1',
+          entity_type: 'Payment',
+          entity_id: 'rec-pay-1',
+          entity_ref: 'PAY 1',
+          action: 'PAYMENT_RECORDED',
+          summary: 'Recorded USD 1200.00 (TT-20261205-198)',
+        },
+        {
+          id: 'act-d1',
+          happened_at: recentIso,
+          actor_id: 'uid-importer-1',
+          actor_name: 'Biren Patel',
+          actor_role: 'Administrator',
+          supplier_id: 'sup-1',
+          entity_type: 'Document',
+          entity_id: 'rec-shp-1',
+          entity_ref: 'packing.pdf',
+          action: 'CUSTOM_DOC_REVIEWED',
+          summary: 'Marked packing.pdf as Approved.',
+        },
+        {
+          id: 'act-c1',
+          happened_at: recentIso,
+          actor_id: 'uid-importer-1',
+          actor_name: 'Biren Patel',
+          actor_role: 'Administrator',
+          supplier_id: 'sup-1',
+          entity_type: 'Catalogue',
+          entity_id: 'prod-1',
+          entity_ref: 'SKU-1',
+          action: 'PRODUCT_UPDATED',
+          summary: 'Updated SKU-1.',
+        },
+      ],
+      products: [],
+      accessRequests: [],
+      lastVisitedAtByPage: { Dashboard: '2026-12-05T11:55:00.000Z' },
+      nowMs,
+    });
+
+    assert.equal(supNotifs.Payments.badge, 1);
+    assert.equal(supNotifs.Payments.hasNewActivity, true);
+    assert.equal(supNotifs['Custom Docs'].badge, 1);
+    assert.equal(supNotifs.Products.badge, 1);
+    assert.equal(supNotifs['Activity History'].badge, 3);
+
+    // Visiting Payments clears newActivityCount while keeping unconfirmed receipt actionCount
+    const supAfterVisit = notificationsMod.computeTabNotifications({
+      currentUserId: 'uid-supplier-1',
+      isStaff: false,
+      activePage: 'Payments',
+      records: [],
+      allocations: [],
+      customDocs: [],
+      paymentInstallments: [
+        {
+          id: 'payi-1',
+          payment_record_id: 'rec-pay-1',
+          supplier_id: 'sup-1',
+          payment_ref: 'TT-20261205-198',
+          paid_on: '2026-12-05',
+          method: 'TT Wire Transfer',
+          currency: 'USD',
+          amount: '1200.00',
+          confirmation_images: [],
+          recorded_by: 'Biren Patel',
+          recorded_at: recentIso,
+          supplier_confirmed: false,
+        },
+      ],
+      freightQuotes: [],
+      supplierCredits: [],
+      alerts: [],
+      messages: [],
+      activity: [
+        {
+          id: 'act-p1',
+          happened_at: recentIso,
+          actor_id: 'uid-importer-1',
+          actor_name: 'Biren Patel',
+          actor_role: 'Administrator',
+          supplier_id: 'sup-1',
+          entity_type: 'Payment',
+          entity_id: 'rec-pay-1',
+          entity_ref: 'PAY 1',
+          action: 'PAYMENT_RECORDED',
+          summary: 'Recorded USD 1200.00',
+        },
+      ],
+      products: [],
+      accessRequests: [],
+      lastVisitedAtByPage: { Payments: '2026-12-05T11:55:00.000Z' },
+      nowMs,
+    });
+    assert.equal(supAfterVisit.Payments.badge, 1);
+    assert.equal(supAfterVisit.Payments.hasNewActivity, false);
+
+    // Verify private_files binding & Claims Outcome & Audit History format
+    assert.ok(paymentsViewText.includes("scope: 'payment'"));
+    assert.ok(claimsViewText.includes("scope: 'claim'"));
+    assert.ok(catalogueViewText.includes('supplierId:'));
+    assert.ok(appText.includes('bindPrivateFilesIfUnboundInFirestore'));
+    assert.ok(claimsViewText.includes('Submitted Outcome: {savedOutcome}'));
+    assert.ok(claimsViewText.includes('SKU: {claimSku}'));
+
+    return 'Verified cross-portal tab notifications, payment/claim/product attachment binding, and Claims Outcome & Audit History SKU display';
+  },
+);
+
+// 22. Replacement Shipment Allocation Rules & Workflow (CLM-2026-59 + SHP-2026-963)
+test(
+  'Replacement Shipment Allocation',
+  'Validates all 4 updateClaimWorkflowBatchInFirestore writes, Importer & Supplier parity, cross-supplier denial, PO payable immutability, and refresh sync',
+  async () => {
+    const claimOutcomeMod = await import('../src/lib/claimOutcome');
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    const claimsViewText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ClaimsView.tsx'), 'utf8');
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    // 1. Reproduce CLM-2026-59 + SHP-2026-963 entities
+    const claimClm59: SFRecord = {
+      id: 'rec-clm-1796457950000',
+      kind: 'Claim',
+      reference: 'CLM-2026-59',
+      title: 'New Sku · Controller',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Replacement Pending',
+      currency: 'USD',
+      progress: 70,
+      amount: '10.00',
+      sf21_purchase_order: 'rec-po-2026-221',
+      claim_sku: 'New Sku',
+      claim_product_name: 'Controller',
+      claim_outcome: 'Replacement Issued',
+      claim_outcome_amount: '2',
+      claim_outcome_currency: 'USD',
+      claim_outcome_ref: claimOutcomeMod.PENDING_SHIPMENT_LABEL,
+      claim_replacement_po_id: 'rec-po-2026-221',
+      claim_replacement_shipment_id: null,
+      claim_replacement_status: 'Replacement Pending',
+      created_at: '2026-12-05T13:25:00.000Z',
+      updated_at: '2026-12-05T13:26:00.000Z',
+    };
+
+    const shp963: SFRecord = {
+      id: 'rec-shp-1796457908402-0r39q',
+      kind: 'Shipment',
+      reference: 'SHP-2026-963',
+      title: 'Sea Container · 40ft HQ',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Booked',
+      currency: 'USD',
+      progress: 25,
+      amount: '0.00',
+      created_at: '2026-12-05T08:00:00.000Z',
+      updated_at: '2026-12-05T08:00:00.000Z',
+    };
+
+    const otherSupplierShp: SFRecord = {
+      ...shp963,
+      id: 'rec-shp-other-999',
+      reference: 'SHP-OTHER-999',
+      supplier_id: 'sup-other-co',
+    };
+
+    const deliveredShp: SFRecord = {
+      ...shp963,
+      id: 'rec-shp-delivered',
+      reference: 'SHP-DEL-1',
+      status: 'Delivered',
+    };
+
+    assert.equal(claimOutcomeMod.isEligibleReplacementShipment(shp963, claimClm59.supplier_id), true);
+    assert.equal(
+      claimOutcomeMod.isEligibleReplacementShipment(otherSupplierShp, claimClm59.supplier_id),
+      false,
+      'Must reject shipments belonging to another supplier',
+    );
+    assert.equal(
+      claimOutcomeMod.isEligibleReplacementShipment(deliveredShp, claimClm59.supplier_id),
+      false,
+      'Must reject Delivered/Cancelled/Closed shipments for new allocation',
+    );
+
+    // 2. Verify all 4 write key sets against firestore.rules allowlists
+    const claimUpdateKeys = [
+      'status',
+      'progress',
+      'claim_replacement_shipment_id',
+      'claim_replacement_status',
+      'claim_outcome_ref',
+      'updated_at',
+      'updatedAt',
+    ];
+    const replUpdateKeys = [
+      'linked_shipment_id',
+      'shipment_ref',
+      'status',
+      'affects_po_payable',
+      'updated_at',
+      'updatedAt',
+    ];
+    const alertKeys = [
+      'id',
+      'record_id',
+      'supplier_id',
+      'user_id',
+      'body',
+      'seen',
+      'created_at',
+      'createdAt',
+    ];
+    const activityKeys = [
+      'id',
+      'happened_at',
+      'actor_id',
+      'actor_name',
+      'actor_role',
+      'actor_country',
+      'actor_timezone',
+      'actor_local_datetime',
+      'supplier_id',
+      'entity_type',
+      'entity_id',
+      'entity_ref',
+      'action',
+      'summary',
+      'createdAt',
+    ];
+
+    const claimRuleBlock = rulesText.match(/function canUpdateClaimTargetedWithProfile\(p\) \{[\s\S]*?\n    \}/);
+    assert.ok(claimRuleBlock, 'canUpdateClaimTargetedWithProfile must exist');
+    for (const k of claimUpdateKeys) {
+      assert.ok(claimRuleBlock[0].includes(`'${k}'`), `Claim rule must allow key '${k}'`);
+    }
+
+    const replUpdateBlock = rulesText.match(/function canUpdateClaimReplacementWithProfile\(p\) \{[\s\S]*?\n    \}/);
+    assert.ok(replUpdateBlock, 'canUpdateClaimReplacementWithProfile must exist');
+    for (const k of replUpdateKeys) {
+      assert.ok(replUpdateBlock[0].includes(`'${k}'`), `ClaimReplacement update rule must allow key '${k}'`);
+    }
+
+    const alertRuleBlock = rulesText.match(/function isValidAlert\(data, alertId\) \{[\s\S]*?\n    \}/);
+    assert.ok(alertRuleBlock, 'isValidAlert must exist');
+    for (const k of alertKeys) {
+      assert.ok(alertRuleBlock[0].includes(`'${k}'`), `isValidAlert must allow key '${k}'`);
+    }
+
+    const activityRuleBlock = rulesText.match(/function isValidActivity\(data, activityId\) \{[\s\S]*?\n    \}/);
+    assert.ok(activityRuleBlock, 'isValidActivity must exist');
+    for (const k of activityKeys) {
+      assert.ok(activityRuleBlock[0].includes(`'${k}'`), `isValidActivity must allow key '${k}'`);
+    }
+
+    // 3. Verify rules enforce open replacement claim + shipment ownership + no PO payable impact + importer-only raise/close
+    assert.ok(rulesText.includes('function isEligibleReplacementShipment('));
+    assert.ok(rulesText.includes('function isClaimShipmentAllocationValid('));
+    assert.ok(
+      claimRuleBlock[0].includes("['admin', 'purchasing', 'accounts', 'sales', 'logistics']") &&
+        replUpdateBlock[0].includes("['admin', 'purchasing', 'accounts', 'sales', 'logistics']"),
+      'Both authorised Importer Staff and assigned Suppliers with claims permission across all 5 roles must be supported',
+    );
+    assert.ok(
+      claimRuleBlock[0].includes("!(incoming().status in ['Closed', 'Resolved'])") &&
+        claimRuleBlock[0].includes('profileIsOwnSupplier(p, existing().supplier_id)'),
+      'Suppliers must stay restricted to own company claims and never close/resolve claims',
+    );
+    assert.ok(
+      replUpdateBlock[0].includes('incoming().affects_po_payable == false') &&
+        storeText.includes('affects_po_payable: false'),
+      'Replacement shipment updates must preserve affects_po_payable === false (original PO payable untouched)',
+    );
+
+    // 4. Verify Importer + Supplier permission parity, original PO payable preservation, and cross-portal refresh sync
+    assert.ok(appText.includes('canAllocateReplacement={isStaff ? isImporterAdmin || has(\'claims\') : has(\'claims\')}'));
+    assert.ok(appText.includes('replacementFallback:'));
+    assert.ok(storeText.includes('else if (replRef && replacementFallback && !replSnap?.exists())'));
+    assert.ok(claimsViewText.includes('setAllocShipmentDraft(savedReplacementShipmentId);'));
+
+    const statusInfo = claimOutcomeMod.resolveNextStatusAfterSupplierOutcome('Replacement Issued', shp963);
+    assert.equal(statusInfo.claimStatus, 'Replacement Pending');
+    assert.equal(statusInfo.replacementStatus, 'Replacement Pending');
+
+    return 'Verified CLM-2026-59 + SHP-2026-963 4-write batch, Importer & Supplier parity, cross-supplier/shipment rejection, PO payable immutability, and refresh sync';
   },
 );
 

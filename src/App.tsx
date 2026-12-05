@@ -92,7 +92,15 @@ import {
   selectTransferableConsolidatedLines,
   type RFQApprovalTransferMode,
 } from './lib/rfqConsolidation';
-import { bindPrivateFilesToRecord } from './lib/fileUpload';
+import {
+  bindPrivateFilesIfUnboundInFirestore,
+  bindPrivateFilesToRecord,
+} from './lib/fileUpload';
+import {
+  computeTabNotifications,
+  loadTabLastSeenMap,
+  saveTabLastSeenMap,
+} from './lib/notifications';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -160,13 +168,13 @@ import {
   type ShipmentsWorkflowTab,
 } from './lib/procurementWorkflow';
 import {
-  buildEffectiveSupplierCredits,
   computeClaimProgress,
   deterministicCreditId,
   deterministicReplacementId,
   extractClaimItemInfo,
   formatClaimActionError,
   isClosedClaimStatus,
+  isEligibleReplacementShipment,
   isShipmentInTransitStatus,
   PENDING_SHIPMENT_LABEL,
   resolveNextStatusAfterSupplierOutcome,
@@ -209,6 +217,7 @@ import type {
   LandedCostSheet,
   MediaAttachment,
   MessageItem,
+  NavPage,
   PaymentInstallment,
   PermissionKey,
   POLine,
@@ -225,24 +234,6 @@ import type {
   TeamRole,
   UserProfile,
 } from './lib/types';
-
-type NavPage =
-  | 'Dashboard'
-  | 'Products'
-  | 'RFQs'
-  | 'Purchase Orders'
-  | 'Shipments'
-  | 'Landed Cost'
-  | 'Custom Docs'
-  | 'Suppliers'
-  | 'Payments'
-  | 'Claims'
-  | 'Supplier Credits'
-  | 'Activity History'
-  | 'Team'
-  | 'Alerts'
-  | 'Settings'
-  | 'Deliverables & Zip';
 
 function sortDescByIso<T>(items: T[], getKey: (item: T) => string | undefined): T[] {
   return [...items].sort((a, b) => (getKey(b) || '').localeCompare(getKey(a) || ''));
@@ -279,6 +270,7 @@ export default function App() {
   const autoConfirmedPoIdsRef = useRef<Set<string>>(new Set());
   const inFlightRfqLineIdsRef = useRef<Set<string>>(new Set());
   const inFlightClaimIdsRef = useRef<Set<string>>(new Set());
+  const checkedPrivateFileBindingsRef = useRef<Set<string>>(new Set());
 
   // Pending Access Request Form State (self-submitted — never sets role or supplier_id)
   const [reqName, setReqName] = useState('');
@@ -317,6 +309,7 @@ export default function App() {
 
   // Navigation & UI State
   const [page, setPage] = useState<NavPage>('Dashboard');
+  const [tabLastSeenAt, setTabLastSeenAt] = useState<Partial<Record<NavPage, string>>>({});
   const [shipmentsTab, setShipmentsTab] = useState<ShipmentsWorkflowTab>('planning');
   const [searchQuery, setSearchQuery] = useState('');
   const [globalSearch, setGlobalSearch] = useState('');
@@ -979,6 +972,24 @@ export default function App() {
     }
   }, [activeProfile, isStaff, isImporterAdmin, page]);
 
+  useEffect(() => {
+    if (!activeUid) {
+      setTabLastSeenAt({});
+      return;
+    }
+    setTabLastSeenAt(loadTabLastSeenMap(activeUid));
+  }, [activeUid]);
+
+  useEffect(() => {
+    if (!activeUid) return;
+    const nowIso = new Date().toISOString();
+    setTabLastSeenAt((prev) => {
+      const next = { ...prev, [page]: nowIso };
+      saveTabLastSeenMap(activeUid, next);
+      return next;
+    });
+  }, [activeUid, page, activity.length, messages.length]);
+
   const viewerLocation = useMemo(
     () => resolveBrowserLocation(clockNow),
     [clockNow],
@@ -1230,6 +1241,62 @@ export default function App() {
     })();
   }, [activeProfile, isStaff, records, products, suppliers]);
 
+  // Backfill private_files supplier_id & record_id for attachments uploaded before record binding was enforced
+  useEffect(() => {
+    if (!activeProfile || !isStaff) return;
+    const candidates: Array<{ url?: string | null; recordId: string; supplierId?: string | null }> = [];
+    const recSupplierMap = new Map(records.map((r) => [r.id, r.supplier_id]));
+
+    for (const inst of paymentInstallments) {
+      for (const img of inst.confirmation_images || []) {
+        candidates.push({
+          url: img.url,
+          recordId: inst.payment_record_id,
+          supplierId: inst.supplier_id,
+        });
+      }
+    }
+    for (const rec of records) {
+      for (const att of rec.claim_attachments || []) {
+        candidates.push({ url: att.url, recordId: rec.id, supplierId: rec.supplier_id });
+      }
+      for (const line of rec.rfq_lines || []) {
+        if (line.product_image?.url) {
+          candidates.push({ url: line.product_image.url, recordId: rec.id, supplierId: rec.supplier_id });
+        }
+        for (const d of line.supporting_docs || []) {
+          candidates.push({ url: d.url, recordId: rec.id, supplierId: rec.supplier_id });
+        }
+      }
+      for (const line of rec.po_lines || []) {
+        if (line.product_image?.url) {
+          candidates.push({ url: line.product_image.url, recordId: rec.id, supplierId: rec.supplier_id });
+        }
+      }
+    }
+    for (const msg of messages) {
+      const supId = msg.supplier_id || recSupplierMap.get(msg.record_id);
+      for (const att of msg.attachments || []) {
+        candidates.push({ url: att.url, recordId: msg.record_id, supplierId: supId });
+      }
+    }
+    for (const prod of products) {
+      if (prod.photo?.url) {
+        const supId = prod.supplier_id || (prod.supplier_ids || [])[0] || undefined;
+        if (supId || prod.id) {
+          candidates.push({ url: prod.photo.url, recordId: prod.id, supplierId: supId });
+        }
+      }
+    }
+
+    if (candidates.length > 0) {
+      void bindPrivateFilesIfUnboundInFirestore(
+        candidates,
+        checkedPrivateFileBindingsRef.current,
+      );
+    }
+  }, [activeProfile, isStaff, paymentInstallments, records, messages, products]);
+
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
 
@@ -1272,12 +1339,28 @@ export default function App() {
       return;
     }
 
+    if (
+      alertItem &&
+      (alertItem.id.startsWith('al-cred-') || /supplier credit/i.test(alertItem.body))
+    ) {
+      setPage('Supplier Credits');
+      return;
+    }
+
+    if (recordId.startsWith('prod-') || alertItem?.id.startsWith('al-prod-')) {
+      setPage('Products');
+      return;
+    }
+
     const rec = recordById(recordId);
     if (!rec) return;
     if (rec.kind === 'RFQ') setActiveRFQ(rec);
     else if (rec.kind === 'PO') setActivePOId(rec.id);
     else if (rec.kind === 'Shipment') setActiveShipmentId(rec.id);
-    else setPage(rec.kind === 'Payment' ? 'Payments' : 'Claims');
+    else if (rec.kind === 'Claim') {
+      setActiveClaimIdToOpen(rec.id);
+      setPage('Claims');
+    } else setPage(rec.kind === 'Payment' ? 'Payments' : 'Dashboard');
   };
 
   // =========================================================================
@@ -1574,6 +1657,12 @@ export default function App() {
 
     try {
       await saveProductInFirestore(fullProd, isUpdate);
+      if (fullProd.photo?.url) {
+        await bindPrivateFilesToRecord([fullProd.photo.url], {
+          recordId: fullProd.id,
+          supplierId: fullProd.supplier_id || (fullProd.supplier_ids || [])[0] || undefined,
+        });
+      }
       if (!isUpdate && Number(fullProd.last_unit_price) > 0) {
         await createPriceHistoryBatch([
           {
@@ -1793,6 +1882,17 @@ export default function App() {
             extractRfqTargetsByLineId(data.lines),
             activeProfile.name,
           );
+          if (newStatus !== 'Draft') {
+            await createAlertInFirestore({
+              id: `al-rfq-${Date.now()}`,
+              record_id: id,
+              supplier_id: data.supplier_id,
+              user_id: activeProfile.id,
+              body: `New RFQ ${data.reference} (${data.lines.length} SKU line(s)) sent for quotation`,
+              seen: false,
+              created_at: now,
+            });
+          }
         }
         logActivity(
           'RFQ',
@@ -2269,6 +2369,16 @@ export default function App() {
           supplier_id: po.supplier_id,
           user_id: activeProfile.id,
           body: `${po.reference} is now Confirmed — both importer and supplier confirmed all ${nextLines.length} line(s).`,
+          seen: false,
+          created_at: now,
+        });
+      } else if (confirmed) {
+        await createAlertInFirestore({
+          id: `al-po-lconf-${Date.now()}`,
+          record_id: poId,
+          supplier_id: po.supplier_id,
+          user_id: activeProfile.id,
+          body: `${activeProfile.name} (${party}) confirmed ${lineIds.length} line(s) on ${po.reference}.`,
           seen: false,
           created_at: now,
         });
@@ -3319,6 +3429,17 @@ export default function App() {
         });
         notify(`Both parties confirmed ${existingShp.reference}. Container is now Confirmed and Draft Excel B/L generated!`);
       } else {
+        if (confirmed) {
+          await createAlertInFirestore({
+            id: `al-shp-conf-${Date.now()}`,
+            record_id: shipmentId,
+            supplier_id: existingShp.supplier_id,
+            user_id: activeProfile.id,
+            body: `${activeProfile.name} confirmed ${party} container details on ${existingShp.reference} (${patch.status}).`,
+            seen: false,
+            created_at: now,
+          });
+        }
         notify(`${party === 'importer' ? 'Importer' : 'Supplier'} container confirmation updated (${patch.status}).`);
       }
     });
@@ -3335,6 +3456,17 @@ export default function App() {
         packing_verified_at: verified ? now : '',
         updated_at: now,
       });
+      if (verified) {
+        await createAlertInFirestore({
+          id: `al-pack-${Date.now()}`,
+          record_id: shipmentId,
+          supplier_id: shp.supplier_id,
+          user_id: activeProfile.id,
+          body: `${activeProfile.name} verified packing weights, cartons & CBM on ${shp.reference}.`,
+          seen: false,
+          created_at: now,
+        });
+      }
       logActivity(
         'Shipment',
         shipmentId,
@@ -3669,8 +3801,8 @@ export default function App() {
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       happened_at: nowIso,
       actor_id: activeProfile.id,
-      actor_name: activeProfile.name,
-      actor_role: ROLE_NAMES[activeProfile.team_role],
+      actor_name: (activeProfile.name || activeProfile.email || 'User').trim().slice(0, 120) || 'User',
+      actor_role: ROLE_NAMES[activeProfile.team_role] || 'Member',
       actor_country: actorLoc.country,
       actor_timezone: actorLoc.timezone,
       actor_local_datetime: localDt,
@@ -3732,6 +3864,10 @@ export default function App() {
 
     runAsync(async () => {
       await createRecordInFirestore(newClaim);
+      await bindPrivateFilesToRecord(
+        payload.attachments.map((att) => att.url),
+        { recordId: id, supplierId: targetSupplierId },
+      );
       await createAlertInFirestore({
         id: `al-clm-${Date.now()}`,
         record_id: id,
@@ -3771,6 +3907,10 @@ export default function App() {
         attachments,
         created_at: now,
       });
+      await bindPrivateFilesToRecord(
+        attachments.map((att) => att.url),
+        { recordId: claimId, supplierId: supId },
+      );
       await createAlertInFirestore({
         id: `al-clm-msg-${Date.now()}`,
         record_id: claimId,
@@ -4221,7 +4361,7 @@ export default function App() {
     if (!activeProfile) {
       return { ok: false, error: 'Active user session required.' };
     }
-    const rec = records.find((r) => r.id === claimId);
+    const rec = records.find((r) => r.id === claimId && r.kind === 'Claim');
     if (!rec) {
       return { ok: false, error: 'Claim ticket not found.' };
     }
@@ -4238,6 +4378,9 @@ export default function App() {
     if (isClosedClaimStatus(rec.status)) {
       return { ok: false, error: 'Resolved claims cannot have their replacement shipment changed.' };
     }
+    if (rec.claim_outcome !== 'Replacement Issued') {
+      return { ok: false, error: 'Shipments can only be allocated to Replacement Issued claims.' };
+    }
     if (inFlightClaimIdsRef.current.has(claimId)) {
       return { ok: false, error: 'An update is already in progress for this claim.' };
     }
@@ -4250,6 +4393,12 @@ export default function App() {
     if (shipmentId && !shipment) {
       return { ok: false, error: 'Selected shipment does not exist or belongs to a different supplier.' };
     }
+    if (shipment && !isEligibleReplacementShipment(shipment, rec.supplier_id)) {
+      return {
+        ok: false,
+        error: `Shipment ${shipment.reference} (${shipment.status}) is already ${shipment.status} and cannot receive new replacement allocations.`,
+      };
+    }
 
     const nextReplStatus =
       shipment && isShipmentInTransitStatus(shipment.status)
@@ -4257,7 +4406,19 @@ export default function App() {
         : ('Replacement Pending' as const);
     const shipmentRefLabel = shipment ? shipment.reference : PENDING_SHIPMENT_LABEL;
     const now = new Date().toISOString();
-    const actorName = (activeProfile.name || activeProfile.email || 'User').trim().slice(0, 120);
+    const actorName = (activeProfile.name || activeProfile.email || 'User').trim().slice(0, 120) || 'User';
+    const existingRepl = claimReplacements.find(
+      (r) => r.claim_id === claimId && r.status !== 'Cancelled',
+    );
+    const itemInfo = extractClaimItemInfo(
+      rec,
+      visibleProducts,
+      visibleRecords.filter((r) => (r.kind === 'PO' || r.kind === 'Shipment') && r.supplier_id === rec.supplier_id),
+    );
+    const parsedQty = Math.max(
+      1,
+      Math.round(Number(existingRepl?.quantity || rec.claim_outcome_amount || 1)),
+    );
 
     const activityEntry = buildActivityEntry(
       'Claim',
@@ -4291,6 +4452,27 @@ export default function App() {
           linked_shipment_id: shipment?.id || null,
           shipment_ref: shipmentRefLabel.slice(0, 120),
           status: nextReplStatus,
+          affects_po_payable: false,
+          updated_at: now,
+        },
+        replacementFallback: {
+          id: deterministicReplacementId(claimId),
+          claim_id: claimId,
+          claim_ref: rec.reference,
+          supplier_id: rec.supplier_id,
+          internal_sku: existingRepl?.internal_sku || itemInfo.internal_sku,
+          product_name: existingRepl?.product_name || itemInfo.product_name,
+          quantity: parsedQty,
+          linked_po_id: existingRepl?.linked_po_id || rec.claim_replacement_po_id || itemInfo.po_id || null,
+          linked_po_ref: existingRepl?.linked_po_ref || itemInfo.po_ref || '',
+          linked_shipment_id: shipment?.id || null,
+          shipment_ref: shipmentRefLabel.slice(0, 120),
+          status: nextReplStatus,
+          affects_po_payable: false,
+          notes: rec.claim_outcome_notes || '',
+          submitted_by: actorName,
+          submitted_by_id: activeProfile.id,
+          submitted_at: now,
           updated_at: now,
         },
         alert: {
@@ -4398,6 +4580,10 @@ export default function App() {
         supplier_confirmed: false,
       };
       await createPaymentInstallmentInFirestore(inst);
+      await bindPrivateFilesToRecord(
+        payload.confirmation_images.map((img) => img.url),
+        { recordId: targetRecordId, supplierId: payload.supplier_id },
+      );
       await createAlertInFirestore({
         id: `al-pay-${Date.now()}`,
         record_id: targetRecordId,
@@ -4426,6 +4612,15 @@ export default function App() {
     runAsync(async () => {
       await confirmPaymentInstallmentInFirestore(installmentId, activeProfile.name, now);
       if (target) {
+        await createAlertInFirestore({
+          id: `al-pay-conf-${Date.now()}`,
+          record_id: target.payment_record_id,
+          supplier_id: target.supplier_id,
+          user_id: activeProfile.id,
+          body: `${activeProfile.name} confirmed receipt of payment ${target.payment_ref} (${target.currency} ${target.amount})`,
+          seen: false,
+          created_at: now,
+        });
         logActivity(
           'Payment',
           target.payment_record_id,
@@ -4793,54 +4988,27 @@ export default function App() {
       setActiveShipmentId(target.id);
     }
   };
-  const pendingRequestCount = accessRequests.filter((r) => r.status === 'pending').length;
-  const openRfqCount = visibleRecords.filter(
-    (r) => r.kind === 'RFQ' && !['Closed', 'Cancelled', 'Converted'].includes(r.status),
-  ).length;
-  const openPoCount = visibleRecords.filter(
-    (r) => r.kind === 'PO' && !['Completed', 'Cancelled', 'Received'].includes(r.status),
-  ).length;
-  const pendingCustomsCount = visibleCustomDocs.filter(
-    (d) =>
-      d.review_status === 'Corrections Requested' ||
-      d.review_status === 'Under Review' ||
-      d.review_status === 'Uploaded',
-  ).length;
-  const openClaimsCount = visibleRecords.filter(
-    (r) => r.kind === 'Claim' && !['Closed', 'Resolved'].includes(r.status),
-  ).length;
   const canAccessSupplierCredits = isStaff
     ? has('payment_view') || has('payment_write') || has('claims') || isImporterAdmin
     : true;
-  const activeCreditAccountsCount = (() => {
-    const map = new Map<string, number>();
-    const effectiveCredits = buildEffectiveSupplierCredits(
-      visibleSupplierCredits,
-      visibleRecords.filter((r) => r.kind === 'Claim'),
-      visibleRecords.filter((r) => r.kind === 'PO'),
-    );
-    for (const c of effectiveCredits) {
-      if (Number.isFinite(c.amount) && c.amount > 0) {
-        const key = `${c.supplier_id}::${c.currency}`;
-        map.set(key, (map.get(key) || 0) + c.amount);
-      }
-    }
-    for (const inst of visiblePaymentInstallments) {
-      if (inst.method === 'Credit Note Offset') {
-        const amt = Number(inst.amount || 0);
-        if (Number.isFinite(amt) && amt > 0) {
-          const key = `${inst.supplier_id}::${inst.currency}`;
-          map.set(key, (map.get(key) || 0) - amt);
-        }
-      }
-    }
-    let count = 0;
-    for (const bal of map.values()) {
-      if (bal > 0.005) count += 1;
-    }
-    return count;
-  })();
   const unreadAlerts = visibleAlerts.filter((a) => !a.seen);
+  const tabNotifications = computeTabNotifications({
+    currentUserId: activeProfile.id,
+    isStaff,
+    activePage: page,
+    records: visibleRecords,
+    allocations,
+    customDocs: visibleCustomDocs,
+    paymentInstallments: visiblePaymentInstallments,
+    freightQuotes: visibleFreightQuotes,
+    supplierCredits: visibleSupplierCredits,
+    alerts: visibleAlerts,
+    messages: visibleMessages,
+    activity: visibleActivity,
+    products: visibleProducts,
+    accessRequests,
+    lastVisitedAtByPage: tabLastSeenAt,
+  });
 
   const sidebarItems: Array<{
     id: NavPage;
@@ -4848,113 +5016,121 @@ export default function App() {
     icon: React.ReactNode;
     show: boolean;
     badge?: number;
+    hasNewActivity?: boolean;
+    actionCount?: number;
+    tooltip?: string;
   }> = [
-    { id: 'Dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" />, show: true },
+    {
+      id: 'Dashboard',
+      label: 'Dashboard',
+      icon: <LayoutDashboard className="h-4 w-4" />,
+      show: true,
+      ...tabNotifications.Dashboard,
+    },
     {
       id: 'Products',
       label: isStaff ? 'Product Catalogue' : 'My Products',
       icon: <Boxes className="h-4 w-4" />,
       show: true,
+      ...tabNotifications.Products,
     },
     {
       id: 'RFQs',
       label: isStaff ? 'RFQs' : 'RFQs to Quote',
       icon: <ClipboardList className="h-4 w-4" />,
       show: isStaff || has('quote'),
-      badge: openRfqCount || undefined,
+      ...tabNotifications.RFQs,
     },
     {
       id: 'Purchase Orders',
       label: 'Purchase Orders',
       icon: <ShoppingCart className="h-4 w-4" />,
       show: isStaff ? has('orders') || has('production') || has('confirm') || has('shipping') : true,
-      badge: openPoCount || undefined,
+      ...tabNotifications['Purchase Orders'],
     },
     {
       id: 'Shipments',
       label: 'Shipments',
       icon: <Ship className="h-4 w-4" />,
       show: isStaff ? has('shipping') || isImporterAdmin : canSupplierShip,
-      badge:
-        (getReadyToShipItems(
-          visibleRecords.filter((r) => r.kind === 'PO'),
-          allocations,
-        ).length +
-          (isStaff
-            ? visibleFreightQuotes.filter((q) => q.status === 'Quoted').length
-            : visibleFreightQuotes.filter((q) => q.status === 'Negotiating').length)) ||
-        undefined,
+      ...tabNotifications.Shipments,
     },
     {
       id: 'Landed Cost',
       label: 'Landed Cost',
       icon: <Calculator className="h-4 w-4" />,
       show: isStaff,
+      ...tabNotifications['Landed Cost'],
     },
     {
       id: 'Custom Docs',
       label: 'Customs',
       icon: <FileCheck2 className="h-4 w-4" />,
       show: isStaff ? has('customs') || has('shipping') || isImporterAdmin : has('customs') || true,
-      badge: pendingCustomsCount || undefined,
+      ...tabNotifications['Custom Docs'],
     },
     {
       id: 'Payments',
       label: 'Payments',
       icon: <Wallet className="h-4 w-4" />,
       show: isStaff ? has('payment_view') || has('payment_write') : has('payment_confirm') || true,
+      ...tabNotifications.Payments,
     },
     {
       id: 'Claims',
       label: 'Claims',
       icon: <ShieldCheck className="h-4 w-4" />,
       show: has('claims') || isImporterAdmin || true,
-      badge: openClaimsCount || undefined,
+      ...tabNotifications.Claims,
     },
     {
       id: 'Supplier Credits',
       label: 'Supplier Credits',
       icon: <BadgeDollarSign className="h-4 w-4" />,
       show: canAccessSupplierCredits,
-      badge: activeCreditAccountsCount || undefined,
+      ...tabNotifications['Supplier Credits'],
     },
     {
       id: 'Suppliers',
       label: 'Suppliers',
       icon: <Truck className="h-4 w-4" />,
       show: isStaff && has('suppliers'),
+      ...tabNotifications.Suppliers,
     },
     {
       id: 'Activity History',
       label: 'Activity Log',
       icon: <Activity className="h-4 w-4" />,
       show: true,
+      ...tabNotifications['Activity History'],
     },
     {
       id: 'Alerts',
       label: 'Messages & Alerts',
       icon: <MessageSquare className="h-4 w-4" />,
       show: true,
-      badge: unreadAlerts.length || undefined,
+      ...tabNotifications.Alerts,
     },
     {
       id: 'Team',
       label: 'Team & Roles',
       icon: <Users className="h-4 w-4" />,
       show: isImporterAdmin,
-      badge: pendingRequestCount || undefined,
+      ...tabNotifications.Team,
     },
     {
       id: 'Settings',
       label: 'Settings & Data',
       icon: <Settings className="h-4 w-4" />,
       show: isImporterAdmin,
+      ...tabNotifications.Settings,
     },
     {
       id: 'Deliverables & Zip',
       label: 'Exports & Zip',
       icon: <Archive className="h-4 w-4" />,
       show: activeProfile.role === 'importer',
+      ...tabNotifications['Deliverables & Zip'],
     },
   ];
 
@@ -5231,12 +5407,12 @@ export default function App() {
                     <button
                       key={item.id}
                       type="button"
-                      title={item.label}
+                      title={item.tooltip ? `${item.label} (${item.tooltip})` : item.label}
                       onClick={() => {
                         setPage(item.id);
                         setSearchQuery('');
                       }}
-                      className={`flex items-center ${
+                      className={`relative flex items-center ${
                         sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
                       } gap-2.5 rounded-lg py-2 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                         isActive
@@ -5248,9 +5424,24 @@ export default function App() {
                         <span className={isActive ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
                         {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                       </span>
+                      {sidebarCollapsed && item.badge !== undefined && (
+                        <span
+                          className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
+                            item.hasNewActivity ? 'bg-amber-400' : 'bg-red-500'
+                          }`}
+                        />
+                      )}
                       {!sidebarCollapsed && item.badge !== undefined && (
-                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono-tabular text-white">
-                          {item.badge}
+                        <span className="inline-flex items-center gap-1 shrink-0">
+                          {item.hasNewActivity && (
+                            <span
+                              className="h-2 w-2 rounded-full bg-amber-400 ring-2 ring-[#0D1B36]"
+                              aria-label="New portal activity"
+                            />
+                          )}
+                          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono-tabular text-white">
+                            {item.badge}
+                          </span>
                         </span>
                       )}
                     </button>
@@ -6212,6 +6403,7 @@ export default function App() {
               isStaff={isStaff}
               canRaiseClaim={isStaff && (isImporterAdmin || has('claims'))}
               canRecordOutcome={!isStaff && has('claims')}
+              canAllocateReplacement={isStaff ? isImporterAdmin || has('claims') : has('claims')}
               canChat={has('chat')}
               viewerTimezone={viewerLocation.timezone}
               initialClaimId={activeClaimIdToOpen}
@@ -6457,6 +6649,7 @@ export default function App() {
               isAdmin={isImporterAdmin}
               shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
               purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+              products={visibleProducts}
               allocations={allocations}
               suppliers={visibleSuppliers}
               supplierCredits={visibleSupplierCredits}

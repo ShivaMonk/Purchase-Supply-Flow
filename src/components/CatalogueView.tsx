@@ -218,7 +218,12 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
     setFormError('');
     setUploadingPhoto(true);
     try {
-      const uploaded = await uploadFileChunked(file, undefined, { jpegPngOnly: true });
+      const uploaded = await uploadFileChunked(file, undefined, {
+        jpegPngOnly: true,
+        supplierId: form.supplier_id || (form.supplier_ids || [])[0] || undefined,
+        recordId: modalProduct?.id || undefined,
+        scope: 'general',
+      });
       const attachment: MediaAttachment = {
         id: `prod-img-${Date.now()}`,
         name: uploaded.filename,

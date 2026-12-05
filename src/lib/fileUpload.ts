@@ -462,6 +462,101 @@ export async function bindPrivateFilesToRecord(
   }
 }
 
+export interface PrivateFileBindingCandidate {
+  url?: string | null;
+  recordId: string;
+  supplierId?: string | null;
+}
+
+/**
+ * Checks existing private_files metadata docs and patches missing `supplier_id` or `record_id`
+ * fields when staff open the workspace, healing attachments uploaded before record binding was added.
+ */
+export async function bindPrivateFilesIfUnboundInFirestore(
+  candidates: PrivateFileBindingCandidate[],
+  checkedFileIds?: Set<string>,
+): Promise<number> {
+  if (!auth.currentUser || candidates.length === 0) return 0;
+
+  const byFileId = new Map<string, { recordId: string; supplierId?: string }>();
+  for (const item of candidates) {
+    const fileId = extractUploadedFileId(item.url);
+    if (!fileId) continue;
+    if (checkedFileIds?.has(fileId)) continue;
+    const prev = byFileId.get(fileId);
+    const supId = item.supplierId ? String(item.supplierId).trim().slice(0, 128) : undefined;
+    const recId = item.recordId ? String(item.recordId).trim().slice(0, 128) : '';
+    if (!recId && !supId) continue;
+    if (!prev) {
+      byFileId.set(fileId, { recordId: recId, supplierId: supId });
+    } else {
+      byFileId.set(fileId, {
+        recordId: prev.recordId || recId,
+        supplierId: prev.supplierId || supId,
+      });
+    }
+  }
+
+  if (byFileId.size === 0) return 0;
+
+  const now = new Date().toISOString();
+  const updatedIds: Array<{ fileId: string; recordId: string; supplierId?: string }> = [];
+
+  await Promise.all(
+    Array.from(byFileId.entries()).map(async ([fileId, target]) => {
+      checkedFileIds?.add(fileId);
+      try {
+        const ref = doc(db, 'private_files', fileId);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) return;
+        const data = snap.data() as { supplier_id?: string; record_id?: string };
+        const needsSupplier = Boolean(target.supplierId && !data.supplier_id);
+        const needsRecord = Boolean(target.recordId && !data.record_id);
+        if (!needsSupplier && !needsRecord) return;
+
+        const patch: Record<string, unknown> = {
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        };
+        if (needsRecord) patch.record_id = target.recordId;
+        if (needsSupplier && target.supplierId) patch.supplier_id = target.supplierId;
+
+        await updateDoc(ref, patch);
+        updatedIds.push({
+          fileId,
+          recordId: (needsRecord ? target.recordId : data.record_id) || target.recordId,
+          supplierId: (needsSupplier ? target.supplierId : data.supplier_id) || target.supplierId,
+        });
+      } catch {
+        // Non-fatal: ignore missing docs or non-staff accounts without update permission
+      }
+    }),
+  );
+
+  if (updatedIds.length > 0) {
+    try {
+      const authHeaders = await getBearerHeaders();
+      await Promise.all(
+        updatedIds.map((u) =>
+          fetch('/api/uploads/bind', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...authHeaders },
+            body: JSON.stringify({
+              fileIds: [u.fileId],
+              recordId: u.recordId,
+              supplierId: u.supplierId || undefined,
+            }),
+          }).catch(() => {}),
+        ),
+      );
+    } catch {
+      // Ignore if token unavailable
+    }
+  }
+
+  return updatedIds.length;
+}
+
 // =============================================================================
 // SIGNED MEDIA URL CACHE, FIRESTORE PRIVATE READS & AUTHORIZED DOWNLOADS
 // =============================================================================

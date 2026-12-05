@@ -27,6 +27,7 @@ import {
   extractClaimItemInfo,
   getReplacementForClaim,
   isClosedClaimStatus,
+  isEligibleReplacementShipment,
   PENDING_SHIPMENT_LABEL,
   validateClaimOutcomeInput,
 } from '../lib/claimOutcome';
@@ -63,6 +64,7 @@ interface ClaimsViewProps {
   isStaff: boolean;
   canRaiseClaim: boolean;
   canRecordOutcome: boolean;
+  canAllocateReplacement?: boolean;
   canChat: boolean;
   viewerTimezone?: string;
   lockedSupplierId?: string | null;
@@ -124,6 +126,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   isStaff,
   canRaiseClaim,
   canRecordOutcome,
+  canAllocateReplacement,
   canChat,
   viewerTimezone = detectBrowserTimeZone(),
   lockedSupplierId,
@@ -485,23 +488,28 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
         : [],
     [activeClaim, ordersAndShipments],
   );
-  const activeClaimSupplierShipments = useMemo(
-    () =>
-      activeClaim
-        ? ordersAndShipments.filter((r) => r.kind === 'Shipment' && r.supplier_id === activeClaim.supplier_id)
-        : [],
-    [activeClaim, ordersAndShipments],
+  const activeClaimReplacement = useMemo(
+    () => (activeClaim ? getReplacementForClaim(activeClaim, claimReplacements) : null),
+    [activeClaim, claimReplacements],
   );
+  const activeClaimSupplierShipments = useMemo(() => {
+    if (!activeClaim) return [];
+    const currentLinkedId =
+      activeClaimReplacement?.linked_shipment_id || activeClaim.claim_replacement_shipment_id || '';
+    return ordersAndShipments.filter(
+      (r) =>
+        r.kind === 'Shipment' &&
+        r.supplier_id === activeClaim.supplier_id &&
+        (isEligibleReplacementShipment(r, activeClaim.supplier_id) ||
+          (currentLinkedId && r.id === currentLinkedId)),
+    );
+  }, [activeClaim, activeClaimReplacement, ordersAndShipments]);
   const activeClaimCredit = useMemo(
     () =>
       activeClaim
         ? supplierCredits.find((sc) => sc.claim_id === activeClaim.id && sc.status !== 'Superseded') || null
         : null,
     [activeClaim, supplierCredits],
-  );
-  const activeClaimReplacement = useMemo(
-    () => (activeClaim ? getReplacementForClaim(activeClaim, claimReplacements) : null),
-    [activeClaim, claimReplacements],
   );
   const activeClaimHistory = useMemo(
     () => (activeClaim ? claimActivities.filter((a) => a.entity_id === activeClaim.id) : []),
@@ -570,10 +578,20 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     setTicketUploadError('');
     setTicketUploadStatus('Starting upload...');
     try {
+      const linkedRec = linkedRecordId
+        ? ordersAndShipments.find((r) => r.id === linkedRecordId)
+        : undefined;
+      const resolvedSupplierId =
+        lockedSupplierId || supplierId || linkedRec?.supplier_id || undefined;
       const media = await uploadFilesAsMediaAttachments(
         Array.from(fileList),
         (label) => setTicketUploadStatus(`Uploading ${label}`),
         'att',
+        {
+          supplierId: resolvedSupplierId,
+          recordId: linkedRecordId || undefined,
+          scope: 'claim',
+        },
       );
       setTicketFiles((prev) => [...prev, ...media]);
     } catch (err) {
@@ -592,6 +610,11 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
         Array.from(fileList),
         (label) => setReplyUploadStatus(`Uploading ${label}`),
         'att',
+        {
+          supplierId: activeClaim?.supplier_id || lockedSupplierId || undefined,
+          recordId: activeClaim?.id || undefined,
+          scope: 'claim',
+        },
       );
       setReplyAttachments((prev) => [...prev, ...media]);
     } catch (err) {
@@ -601,7 +624,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     }
   };
 
-  const renderAttachmentBlock = (atts?: MediaAttachment[]) => {
+  const renderAttachmentBlock = (atts?: MediaAttachment[], recordId?: string | null) => {
     if (!atts || !atts.length) return null;
     return (
       <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
@@ -613,12 +636,18 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 onClick={() => setLightboxImage(att)}
                 className="block w-full overflow-hidden rounded border border-slate-100 bg-[#F8FAFC] cursor-pointer"
               >
-                <AuthorizedImage url={att.url} alt={att.name} className="h-36 w-full object-cover" />
+                <AuthorizedImage
+                  url={att.url}
+                  recordId={recordId}
+                  alt={att.name}
+                  className="h-36 w-full object-cover"
+                />
               </button>
             )}
             {att.kind === 'video' && (
               <AuthorizedVideo
                 url={att.url}
+                recordId={recordId}
                 className="h-40 w-full rounded border border-slate-100 bg-black object-contain"
               />
             )}
@@ -635,6 +664,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               <AuthorizedDownloadButton
                 url={att.url}
                 filename={att.name}
+                recordId={recordId}
                 className="inline-flex items-center gap-1 text-[#1D5CF0] hover:underline shrink-0 cursor-pointer"
               >
                 <Download className="h-3 w-3" /> Save
@@ -647,6 +677,8 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   };
 
   const canCreateClaim = Boolean(isStaff && canRaiseClaim);
+  const canEditReplacementAllocation =
+    canAllocateReplacement !== undefined ? canAllocateReplacement : isStaff ? canRaiseClaim : canRecordOutcome;
 
   useEffect(() => {
     if (initialClaimId) {
@@ -654,6 +686,13 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
       onClearInitialClaim?.();
     }
   }, [initialClaimId, onClearInitialClaim]);
+
+  const savedReplacementShipmentId =
+    activeClaimReplacement?.linked_shipment_id || activeClaim?.claim_replacement_shipment_id || '';
+
+  useEffect(() => {
+    setAllocShipmentDraft(savedReplacementShipmentId);
+  }, [activeClaimId, savedReplacementShipmentId]);
 
   return (
     <div className="space-y-5">
@@ -1698,7 +1737,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                   <span className="font-semibold">Importer Dispute / Reopen Note:</span> {activeClaim.claim_dispute_note}
                 </div>
               )}
-              {renderAttachmentBlock(activeClaim.claim_attachments)}
+              {renderAttachmentBlock(activeClaim.claim_attachments, activeClaim.id)}
             </div>
 
             {/* Final Claim Outcome Section (Supplier-Only Entry; Visible to Both Portals) */}
@@ -1859,10 +1898,10 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       </div>
                       <div className="flex flex-wrap items-center gap-2">
                         <select
-                          disabled={workflowBusy}
+                          disabled={workflowBusy || !canEditReplacementAllocation}
                           value={allocShipmentDraft}
                           onChange={(e) => setAllocShipmentDraft(e.target.value)}
-                          className="flex-1 min-w-[220px] rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular"
+                          className="flex-1 min-w-[220px] rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
                         >
                           <option value="">{PENDING_SHIPMENT_LABEL} (Assign Later)</option>
                           {activeClaimSupplierShipments.map((sh) => (
@@ -1871,37 +1910,43 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                             </option>
                           ))}
                         </select>
-                        <button
-                          type="button"
-                          disabled={workflowBusy}
-                          onClick={() => {
-                            setWorkflowBusy(true);
-                            setModalFeedback(null);
-                            void onAllocateReplacementShipment(
-                              activeClaim.id,
-                              allocShipmentDraft || null,
-                            ).then((res) => {
-                              setWorkflowBusy(false);
-                              if (!res.ok) {
-                                setModalFeedback({
-                                  type: 'error',
-                                  message: res.error || 'Unable to update replacement shipment allocation.',
-                                });
-                              } else {
-                                setModalFeedback({
-                                  type: 'success',
-                                  message: allocShipmentDraft
-                                    ? 'Replacement allocated to selected shipment.'
-                                    : 'Replacement set to Pending Shipment Allocation.',
-                                });
-                              }
-                            });
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
-                        >
-                          {workflowBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
-                          Save Shipment Allocation
-                        </button>
+                        {canEditReplacementAllocation ? (
+                          <button
+                            type="button"
+                            disabled={workflowBusy}
+                            onClick={() => {
+                              setWorkflowBusy(true);
+                              setModalFeedback(null);
+                              void onAllocateReplacementShipment(
+                                activeClaim.id,
+                                allocShipmentDraft || null,
+                              ).then((res) => {
+                                setWorkflowBusy(false);
+                                if (!res.ok) {
+                                  setModalFeedback({
+                                    type: 'error',
+                                    message: res.error || 'Unable to update replacement shipment allocation.',
+                                  });
+                                } else {
+                                  setModalFeedback({
+                                    type: 'success',
+                                    message: allocShipmentDraft
+                                      ? 'Replacement allocated to selected shipment.'
+                                      : 'Replacement set to Pending Shipment Allocation.',
+                                  });
+                                }
+                              });
+                            }}
+                            className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 cursor-pointer"
+                          >
+                            {workflowBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+                            Save Shipment Allocation
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-[#64748B]">
+                            Claims permission required to modify shipment allocation.
+                          </span>
+                        )}
                       </div>
                     </div>
                   )}
@@ -2255,42 +2300,111 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             </div>
 
             {/* Outcome & Audit History Section */}
-            <div className="space-y-2.5">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
-                <Clock className="h-4 w-4 text-[#1D5CF0]" />
-                Outcome &amp; Audit History ({activeClaimHistory.length})
-              </div>
-              <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3 space-y-2">
-                {activeClaimHistory.map((entry) => (
-                  <div
-                    key={entry.id}
-                    className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
-                  >
-                    <div className="space-y-0.5 min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#1D5CF0]">
-                          {entry.action}
-                        </span>
-                        <span className="font-semibold text-[#0F172A]">{entry.actor_name}</span>
-                        <span className="text-[11px] text-[#64748B]">({entry.actor_role})</span>
-                        <span className="font-mono-tabular text-[10px] text-[#94A3B8]">
-                          UID: {entry.actor_id.slice(0, 12)}
-                        </span>
-                      </div>
-                      <p className="text-[#334155]">{entry.summary}</p>
-                    </div>
-                    <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0">
-                      {formatDateTimeInTimezone(entry.happened_at, viewerTimezone)}
-                    </span>
+            {(() => {
+              const claimSku =
+                activeClaim.claim_sku ||
+                activeClaimReplacement?.internal_sku ||
+                activeClaimCredit?.internal_sku ||
+                activeClaimItemInfo?.internal_sku ||
+                '';
+              const hasOutcomeAuditEntry = activeClaimHistory.some(
+                (entry) => entry.action === 'SUPPLIER_OUTCOME_SUBMITTED',
+              );
+              const showFallbackOutcomeRow = Boolean(activeClaim.claim_outcome && !hasOutcomeAuditEntry);
+              const totalHistoryCount = activeClaimHistory.length + (showFallbackOutcomeRow ? 1 : 0);
+
+              return (
+                <div className="space-y-2.5">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-[#0F172A]">
+                    <Clock className="h-4 w-4 text-[#1D5CF0]" />
+                    Outcome &amp; Audit History ({totalHistoryCount})
                   </div>
-                ))}
-                {activeClaimHistory.length === 0 && (
-                  <p className="text-xs text-[#64748B] py-2 text-center">
-                    No audit entries recorded for this claim yet.
-                  </p>
-                )}
-              </div>
-            </div>
+                  <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E2E8F0] bg-slate-50/70 p-3 space-y-2">
+                    {showFallbackOutcomeRow && activeClaim.claim_outcome && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="font-semibold text-[#0F172A]">
+                            Submitted Outcome: {activeClaim.claim_outcome}
+                          </span>
+                          {claimSku && (
+                            <span className="rounded bg-[#F8FAFC] border border-[#E2E8F0] px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[#334155]">
+                              SKU: {claimSku}
+                            </span>
+                          )}
+                        </div>
+                        {activeClaim.claim_outcome_at && (
+                          <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0">
+                            {formatDateTimeInTimezone(activeClaim.claim_outcome_at, viewerTimezone)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {activeClaimHistory.map((entry) => {
+                      if (entry.action === 'SUPPLIER_OUTCOME_SUBMITTED') {
+                        const savedOutcome =
+                          activeClaim.claim_outcome ||
+                          entry.summary.match(/submitted outcome "([^"]+)"/i)?.[1] ||
+                          'Recorded';
+                        return (
+                          <div
+                            key={entry.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
+                          >
+                            <div className="flex flex-wrap items-center gap-2 min-w-0">
+                              <span className="font-semibold text-[#0F172A]">
+                                Submitted Outcome: {savedOutcome}
+                              </span>
+                              {claimSku && (
+                                <span className="rounded bg-[#F8FAFC] border border-[#E2E8F0] px-1.5 py-0.5 font-mono-tabular text-[11px] font-medium text-[#334155]">
+                                  SKU: {claimSku}
+                                </span>
+                              )}
+                            </div>
+                            <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0">
+                              {formatDateTimeInTimezone(entry.happened_at, viewerTimezone)}
+                            </span>
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs"
+                        >
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded bg-[#EFF6FF] border border-[#BFDBFE] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[#1D5CF0]">
+                                {entry.action}
+                              </span>
+                              {claimSku && (
+                                <span className="rounded bg-[#F8FAFC] border border-[#E2E8F0] px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium text-[#334155]">
+                                  SKU: {claimSku}
+                                </span>
+                              )}
+                              <span className="font-semibold text-[#0F172A]">{entry.actor_name}</span>
+                              <span className="text-[11px] text-[#64748B]">({entry.actor_role})</span>
+                              <span className="font-mono-tabular text-[10px] text-[#94A3B8]">
+                                UID: {entry.actor_id.slice(0, 12)}
+                              </span>
+                            </div>
+                            <p className="text-[#334155]">{entry.summary}</p>
+                          </div>
+                          <span className="font-mono-tabular text-[11px] text-[#64748B] shrink-0">
+                            {formatDateTimeInTimezone(entry.happened_at, viewerTimezone)}
+                          </span>
+                        </div>
+                      );
+                    })}
+                    {totalHistoryCount === 0 && (
+                      <p className="text-xs text-[#64748B] py-2 text-center">
+                        No audit entries recorded for this claim yet.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Ticket Messages Thread */}
             <div className="space-y-3">
@@ -2309,7 +2423,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                       </span>
                     </div>
                     {m.body && <p className="text-sm text-[#0F172A]">{m.body}</p>}
-                    {renderAttachmentBlock(m.attachments)}
+                    {renderAttachmentBlock(m.attachments, activeClaim.id)}
                   </div>
                 ))}
                 {claimMessages.length === 0 && (
@@ -2386,6 +2500,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
           <div className="max-w-4xl space-y-2 text-center" onClick={(e) => e.stopPropagation()}>
             <AuthorizedImage
               url={lightboxImage.url}
+              recordId={activeClaim?.id}
               alt={lightboxImage.name}
               className="max-h-[80vh] rounded-lg object-contain mx-auto"
             />
@@ -2394,6 +2509,7 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
               <AuthorizedDownloadButton
                 url={lightboxImage.url}
                 filename={lightboxImage.name}
+                recordId={activeClaim?.id}
                 className="underline cursor-pointer"
               >
                 Download

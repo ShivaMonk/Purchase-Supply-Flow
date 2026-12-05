@@ -45,8 +45,10 @@ import {
   exportSellingPriceCSV,
   exportShipmentExpensesCSV,
 } from '../lib/exports';
+import { AuthorizedDownloadButton, AuthorizedImage } from './AuthorizedMedia';
 import { uploadFileChunked } from '../lib/fileUpload';
 import type {
+  CatalogueProduct,
   CostAllocationMethod,
   ExpenseCategory,
   ExpensePaymentStatus,
@@ -80,6 +82,7 @@ interface LandedCostViewProps {
   isAdmin: boolean;
   shipments: SFRecord[];
   purchaseOrders: SFRecord[];
+  products?: CatalogueProduct[];
   allocations: ShipmentAllocation[];
   suppliers: Supplier[];
   supplierCredits: SupplierCreditRecord[];
@@ -120,6 +123,7 @@ export function LandedCostView({
   isAdmin,
   shipments,
   purchaseOrders,
+  products = [],
   allocations,
   suppliers,
   supplierCredits,
@@ -138,6 +142,7 @@ export function LandedCostView({
   const [supplierFilter, setSupplierFilter] = useState<string>('ALL');
   const [poFilter, setPoFilter] = useState<string>('ALL');
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
+  const [previewPhoto, setPreviewPhoto] = useState<{ url: string; name: string; sku: string; recordId?: string } | null>(null);
 
   // Expense list filters & modal state
   const [expenseStageFilter, setExpenseStageFilter] = useState<'ALL' | ExpenseStage>('ALL');
@@ -158,6 +163,16 @@ export function LandedCostView({
   // Draft overrides for sheet settings before explicit save
   const [draftFxEst, setDraftFxEst] = useState<Record<string, string> | null>(null);
   const [draftFxFinal, setDraftFxFinal] = useState<Record<string, string> | null>(null);
+
+  const productPhotoBySku = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of products) {
+      if (!p.photo?.url) continue;
+      const key = (p.normalized_sku || p.internal_sku || '').trim().toUpperCase();
+      if (key && !map.has(key)) map.set(key, p.photo.url);
+    }
+    return map;
+  }, [products]);
   const [draftPoFxOverrides, setDraftPoFxOverrides] = useState<Record<string, string> | null>(null);
   const [draftPricingTargets, setDraftPricingTargets] = useState<Record<string, SellingPriceTarget> | null>(null);
   const [draftNotes, setDraftNotes] = useState<string | null>(null);
@@ -825,17 +840,46 @@ export function LandedCostView({
                         />
                       </td>
                       <td className="px-3 py-2">
-                        {line.product_photo_url ? (
-                          <img
-                            src={line.product_photo_url}
-                            alt={line.product_name}
-                            className="h-9 w-9 rounded-lg border border-slate-200 object-cover"
-                          />
-                        ) : (
-                          <div className="flex h-9 w-9 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-[10px] font-semibold text-slate-500">
-                            SKU
-                          </div>
-                        )}
+                        {(() => {
+                          const resolvedLinePhotoUrl =
+                            line.product_photo_url ||
+                            productPhotoBySku.get(line.internal_sku.trim().toUpperCase()) ||
+                            null;
+                          if (!resolvedLinePhotoUrl) {
+                            return (
+                              <div className="flex h-12 w-12 items-center justify-center rounded-lg border border-slate-200 bg-slate-100 text-[10px] font-semibold text-slate-500">
+                                SKU
+                              </div>
+                            );
+                          }
+                          return (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhoto({
+                                  url: resolvedLinePhotoUrl,
+                                  name: line.product_name,
+                                  sku: line.internal_sku,
+                                  recordId: line.po_id,
+                                })
+                              }
+                              title={`View ${line.product_name} photo`}
+                              className="group relative block rounded-lg border border-slate-200 bg-white p-0.5 hover:border-[#1D5CF0] cursor-pointer"
+                            >
+                              <AuthorizedImage
+                                url={resolvedLinePhotoUrl}
+                                recordId={line.po_id}
+                                alt={line.product_name}
+                                className="h-11 w-11 rounded object-contain bg-white"
+                                fallback={
+                                  <div className="flex h-11 w-11 items-center justify-center rounded bg-slate-100 text-[10px] font-semibold text-slate-500">
+                                    SKU
+                                  </div>
+                                }
+                              />
+                            </button>
+                          );
+                        })()}
                       </td>
                       <td className="whitespace-nowrap px-3 py-2.5 font-mono font-semibold text-slate-900">
                         {line.internal_sku}
@@ -1748,14 +1792,15 @@ export function LandedCostView({
                                   {exp.invoice_ref && <span className="font-mono">Inv: {exp.invoice_ref}</span>}
                                   {exp.invoice_date && <span>{exp.invoice_date}</span>}
                                   {exp.invoice_attachment?.url && (
-                                    <a
-                                      href={exp.invoice_attachment.url}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="inline-flex items-center gap-0.5 text-[#1D5CF0] hover:underline"
+                                    <AuthorizedDownloadButton
+                                      url={exp.invoice_attachment.url}
+                                      filename={exp.invoice_attachment.name}
+                                      recordId={activeShipment.id}
+                                      onError={(msg) => onNotify(msg)}
+                                      className="inline-flex items-center gap-0.5 text-[#1D5CF0] hover:underline cursor-pointer"
                                     >
                                       <Paperclip className="h-3 w-3" /> {exp.invoice_attachment.name}
-                                    </a>
+                                    </AuthorizedDownloadButton>
                                   )}
                                 </div>
                               </td>
@@ -2253,6 +2298,40 @@ export function LandedCostView({
               }}
             />
           )}
+
+          {previewPhoto && (
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4"
+              onClick={() => setPreviewPhoto(null)}
+            >
+              <div
+                className="w-full max-w-2xl rounded-2xl border border-slate-200 bg-white p-4 shadow-2xl space-y-3"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="flex items-center justify-between border-b border-slate-200 pb-2.5">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">{previewPhoto.name}</div>
+                    <div className="text-xs font-mono text-slate-500">SKU: {previewPhoto.sku}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPreviewPhoto(null)}
+                    className="rounded-lg border border-slate-200 p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                <div className="flex max-h-[70vh] items-center justify-center overflow-hidden rounded-xl bg-slate-50 p-3">
+                  <AuthorizedImage
+                    url={previewPhoto.url}
+                    recordId={previewPhoto.recordId}
+                    alt={previewPhoto.name}
+                    className="max-h-[65vh] w-auto max-w-full rounded-lg object-contain"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
     </div>
@@ -2358,7 +2437,12 @@ function ExpenseEditorModal({
     if (!file) return;
     setUploading(true);
     try {
-      const uploaded = await uploadFileChunked(file);
+      const uploaded = await uploadFileChunked(file, undefined, {
+        recordId: shipment.id,
+        supplierId: shipment.supplier_id,
+        scope: 'general',
+        allowAllFileTypes: true,
+      });
       setAttachment({
         id: uploaded.fileId,
         name: uploaded.filename,

@@ -41,6 +41,16 @@ export function isShipmentInTransitStatus(status?: string): boolean {
   );
 }
 
+export function isEligibleReplacementShipment(
+  shipment?: SFRecord | null,
+  expectedSupplierId?: string,
+): boolean {
+  if (!shipment || shipment.kind !== 'Shipment') return false;
+  if (expectedSupplierId && shipment.supplier_id !== expectedSupplierId) return false;
+  const status = String(shipment.status || '').trim();
+  return !['Cancelled', 'Delivered', 'Received', 'Completed', 'Closed'].includes(status);
+}
+
 export function deterministicCreditId(claimId: string): string {
   return `cred-${claimId}`.slice(0, 128);
 }
@@ -418,7 +428,7 @@ export function formatClaimActionError(err: unknown): string {
       if (inner.includes('permission') || inner.includes('insufficient')) {
         return `Permission denied while saving (${parsed.operationType || 'write'} on ${
           parsed.path || 'claim'
-        }). Verify your supplier account is approved, has Claims permission enabled, and owns this claim.`;
+        }). Verify your account is approved, has Claims permission enabled, and the claim and shipment belong to the same supplier.`;
       }
       return `${parsed.error}${parsed.path ? ` (${parsed.path})` : ''}`;
     }
@@ -427,7 +437,7 @@ export function formatClaimActionError(err: unknown): string {
   }
 
   if (lower.includes('permission') || lower.includes('insufficient')) {
-    return 'Permission denied by Firestore security rules. Ensure your account is approved, assigned to this supplier company, and has the Claims permission enabled.';
+    return 'Permission denied by Firestore security rules. Ensure your account is approved, has the Claims permission enabled, and the claim and shipment belong to the expected supplier.';
   }
   if (lower.includes('network') || lower.includes('unavailable') || lower.includes('offline')) {
     return 'Network error communicating with Firestore. Please check your connection and try submitting again.';

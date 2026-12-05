@@ -196,6 +196,26 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
         )}
       </div>
 
+      {!isStaff && (() => {
+        const pendingReceipts = installments.filter((i) => !i.supplier_confirmed);
+        if (pendingReceipts.length === 0) return null;
+        return (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 text-xs text-amber-950">
+            <div className="flex items-center gap-2">
+              <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-amber-600 px-1.5 text-[11px] font-bold font-mono-tabular text-white">
+                {pendingReceipts.length}
+              </span>
+              <span>
+                <strong>
+                  {pendingReceipts.length} payment{pendingReceipts.length === 1 ? '' : 's'} recorded by importer
+                </strong>{' '}
+                awaiting your receipt confirmation below.
+              </span>
+            </div>
+          </div>
+        );
+      })()}
+
       {totalCreditSummaryByCurrency.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3 text-xs">
           <div className="flex flex-wrap items-center gap-2 text-emerald-900">
@@ -362,7 +382,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       <div key={img.id} className="rounded-lg border border-[#E2E8F0] bg-white p-1.5 space-y-1">
                         {img.kind === 'image' ? (
                           <button type="button" onClick={() => setLightboxImg(img)} className="block w-full cursor-pointer">
-                            <AuthorizedImage url={img.url} alt={img.name} className="h-24 w-full rounded object-cover" />
+                            <AuthorizedImage
+                              url={img.url}
+                              recordId={inst.payment_record_id}
+                              alt={img.name}
+                              className="h-24 w-full rounded object-cover"
+                            />
                           </button>
                         ) : (
                           <div className="flex h-24 items-center justify-center rounded bg-[#F1F5F9] text-xs text-[#475569] p-2 text-center">
@@ -374,6 +399,7 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           <AuthorizedDownloadButton
                             url={img.url}
                             filename={img.name}
+                            recordId={inst.payment_record_id}
                             className="text-[#1D5CF0] hover:underline shrink-0 ml-1 cursor-pointer"
                           >
                             <Download className="h-3 w-3" />
@@ -623,10 +649,19 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                       setSlipUploadError('');
                       setSlipUploadStatus('Starting upload...');
                       try {
+                        const existingTarget =
+                          targetMode === 'existing' ? payments.find((p) => p.id === paymentRecordId) : null;
+                        const uploadSupplierId = existingTarget?.supplier_id || supplierId || undefined;
+                        const uploadRecordId = existingTarget?.id || poId || undefined;
                         const atts = await uploadFilesAsMediaAttachments(
                           files,
                           (label) => setSlipUploadStatus(`Uploading ${label}`),
                           'payimg',
+                          {
+                            supplierId: uploadSupplierId,
+                            recordId: uploadRecordId,
+                            scope: 'payment',
+                          },
                         );
                         setConfirmationImages((prev) => [...prev, ...atts]);
                       } catch (err) {
@@ -715,7 +750,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           className="rounded border border-[#E2E8F0] bg-white p-1 cursor-pointer"
                         >
                           {img.kind === 'image' ? (
-                            <AuthorizedImage url={img.url} alt={img.name} className="h-20 w-28 rounded object-cover" />
+                            <AuthorizedImage
+                              url={img.url}
+                              recordId={activePayment.id}
+                              alt={img.name}
+                              className="h-20 w-28 rounded object-cover"
+                            />
                           ) : (
                             <span className="px-2 py-1 text-xs">{img.name}</span>
                           )}

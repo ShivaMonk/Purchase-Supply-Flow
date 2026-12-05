@@ -611,7 +611,7 @@ export function sanitizeProductForFirestore(product: CatalogueProduct): Record<s
     last_price_date: product.last_price_date?.slice(0, 40),
     last_lead_time: product.last_lead_time?.slice(0, 64),
     moq: product.moq?.slice(0, 64),
-    units_per_carton: Math.max(1, Number(product.units_per_carton || 1)),
+    units_per_carton: Math.max(1, Number(product.units_per_carton) || 1),
     carton_dimensions: product.carton_dimensions?.slice(0, 120),
     carton_cbm: String(product.carton_cbm || '0.0000').slice(0, 32),
     carton_gross_kg: String(product.carton_gross_kg || '0.00').slice(0, 32),
@@ -2221,6 +2221,7 @@ export interface UpdateClaimWorkflowBatchParams {
   creditPatch?: Record<string, unknown> | null;
   replacementIdToUpdate?: string | null;
   replacementPatch?: Record<string, unknown> | null;
+  replacementFallback?: ClaimReplacementRecord | null;
   alert?: (AlertItem & { supplier_id: string }) | null;
   activity: ActivityEntry & { supplier_id: string };
 }
@@ -2239,6 +2240,7 @@ export async function updateClaimWorkflowBatchInFirestore(
     creditPatch,
     replacementIdToUpdate,
     replacementPatch,
+    replacementFallback,
     alert,
     activity,
   } = params;
@@ -2248,7 +2250,9 @@ export async function updateClaimWorkflowBatchInFirestore(
 
   const [creditSnap, replSnap] = await Promise.all([
     creditRef && creditPatch ? getDoc(creditRef).catch(() => null) : Promise.resolve(null),
-    replRef && replacementPatch ? getDoc(replRef).catch(() => null) : Promise.resolve(null),
+    replRef && (replacementPatch || replacementFallback)
+      ? getDoc(replRef).catch(() => null)
+      : Promise.resolve(null),
   ]);
 
   const batch = writeBatch(db);
@@ -2276,9 +2280,40 @@ export async function updateClaimWorkflowBatchInFirestore(
       replRef,
       stripUndefined({
         ...replacementPatch,
+        affects_po_payable: false,
         updatedAt: serverTimestamp(),
       }),
     );
+  } else if (replRef && replacementFallback && !replSnap?.exists()) {
+    const cleanFallback = stripUndefined({
+      id: replacementFallback.id,
+      claim_id: replacementFallback.claim_id,
+      claim_ref: replacementFallback.claim_ref.slice(0, 120),
+      supplier_id: replacementFallback.supplier_id,
+      internal_sku: replacementFallback.internal_sku.slice(0, 80),
+      product_name: replacementFallback.product_name.slice(0, 200),
+      quantity: Math.max(1, Math.round(Number(replacementFallback.quantity || 1))),
+      linked_po_id: replacementFallback.linked_po_id
+        ? replacementFallback.linked_po_id.slice(0, 128)
+        : null,
+      linked_po_ref: (replacementFallback.linked_po_ref || '').slice(0, 120),
+      linked_shipment_id: replacementFallback.linked_shipment_id
+        ? replacementFallback.linked_shipment_id.slice(0, 128)
+        : null,
+      shipment_ref: replacementFallback.shipment_ref.slice(0, 120),
+      status: replacementFallback.status,
+      affects_po_payable: false,
+      notes: (replacementFallback.notes || '').slice(0, 2000),
+      submitted_by: replacementFallback.submitted_by.slice(0, 120),
+      submitted_by_id: replacementFallback.submitted_by_id.slice(0, 128),
+      submitted_at: replacementFallback.submitted_at.slice(0, 64),
+      updated_at: replacementFallback.updated_at.slice(0, 64),
+    });
+    batch.set(replRef, {
+      ...cleanFallback,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
   }
 
   if (alert) {
@@ -2565,12 +2600,12 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
   }
 
   for (const line of lines) {
-    const normSku = normalizeSku(line.internal_sku);
+    const normSku = normalizeSku(line.internal_sku).slice(0, 80);
     if (!normSku) continue;
     const skuKey = skuIndexDocId(normSku);
     const idxRef = doc(db, 'sku_index', skuKey);
     const fallbackExisting = existingByNorm.get(normSku);
-    const deterministicProdId = `prod-${skuKey}`;
+    const deterministicProdId = `prod-${skuKey}`.slice(0, 128);
     const safeLineSuffix = line.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
     const safePoSuffix = po.id.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
     const phId = `ph-cpo-${safePoSuffix}-${safeLineSuffix}`;
@@ -2638,7 +2673,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
             last_price_date: now.slice(0, 10),
             last_lead_time: line.lead_time || undefined,
             moq: line.moq || undefined,
-            units_per_carton: Math.max(1, Number(line.units_per_carton || 1)),
+            units_per_carton: Math.max(1, Number(line.units_per_carton) || 1),
             carton_dimensions: line.carton_dimensions || undefined,
             carton_cbm: String(line.carton_cbm || '0.0000'),
             carton_gross_kg: String(line.carton_gross_kg || '0.00'),
@@ -2692,15 +2727,15 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
                 internal_sku: normSku,
                 supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
                 supplier_id: po.supplier_id || null,
-                supplier_name: (supplierName || po.supplier_id).slice(0, 160),
+                supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
                 currency: po.currency,
-                unit_price: unitPriceStr.slice(0, 32),
+                unit_price: (unitPriceStr || '0').slice(0, 32),
                 quantity: String(numericQty).slice(0, 32),
                 po_id: po.id,
                 rfq_ref: line.source_rfq_ref?.slice(0, 120),
                 confirmed_po: true,
                 source_type: 'PO',
-                source_ref: po.reference.slice(0, 120),
+                source_ref: (po.reference || po.id || 'PO').slice(0, 120),
                 recorded_at: now,
                 createdAt: serverTimestamp(),
               }),
@@ -2836,15 +2871,15 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
               internal_sku: normSku,
               supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
               supplier_id: po.supplier_id || null,
-              supplier_name: (supplierName || po.supplier_id).slice(0, 160),
+              supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
               currency: po.currency,
-              unit_price: unitPriceStr.slice(0, 32),
+              unit_price: (unitPriceStr || '0').slice(0, 32),
               quantity: String(numericQty).slice(0, 32),
               po_id: po.id,
               rfq_ref: line.source_rfq_ref?.slice(0, 120),
               confirmed_po: true,
               source_type: 'PO',
-              source_ref: po.reference.slice(0, 120),
+              source_ref: (po.reference || po.id || 'PO').slice(0, 120),
               recorded_at: now,
               createdAt: serverTimestamp(),
             }),

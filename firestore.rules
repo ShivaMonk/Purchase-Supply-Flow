@@ -200,12 +200,56 @@ service cloud.firestore {
         );
     }
 
+    function isEligibleReplacementShipmentData(shp, supplierId) {
+      return shp.kind == 'Shipment' &&
+        shp.supplier_id == supplierId &&
+        !(shp.status in ['Cancelled', 'Delivered', 'Received', 'Completed', 'Closed']);
+    }
+
+    function isEligibleReplacementShipment(shipmentId, supplierId) {
+      return shipmentId is string &&
+        isValidId(shipmentId) &&
+        exists(/databases/$(database)/documents/records/$(shipmentId)) &&
+        isEligibleReplacementShipmentData(
+          get(/databases/$(database)/documents/records/$(shipmentId)).data,
+          supplierId
+        );
+    }
+
+    function isClaimShipmentAllocationValid(existingData, incomingData) {
+      let changingShipment =
+        incomingData.diff(existingData).affectedKeys().hasAny([
+          'claim_replacement_shipment_id',
+          'claim_replacement_status'
+        ]) &&
+        (!('claim_replacement_shipment_id' in existingData) ||
+          incomingData.claim_replacement_shipment_id != existingData.claim_replacement_shipment_id);
+      return !changingShipment || (
+        !(existingData.status in ['Closed', 'Resolved']) &&
+        (
+          (('claim_outcome' in existingData) && existingData.claim_outcome == 'Replacement Issued') ||
+          (('claim_outcome' in incomingData) && incomingData.claim_outcome == 'Replacement Issued')
+        ) &&
+        (
+          !('claim_replacement_shipment_id' in incomingData) ||
+          incomingData.claim_replacement_shipment_id == null ||
+          isEligibleReplacementShipment(incomingData.claim_replacement_shipment_id, existingData.supplier_id)
+        )
+      );
+    }
+
     function canUpdateClaimTargetedWithProfile(p) {
       return (
           !(existing().status in ['Closed', 'Resolved']) &&
           !(incoming().status in ['Closed', 'Resolved']) &&
           profileIsOwnSupplier(p, existing().supplier_id) &&
           profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+          isClaimShipmentAllocationValid(existing(), incoming()) &&
+          (
+            !('claim_replacement_status' in incoming()) ||
+            incoming().claim_replacement_status == null ||
+            incoming().claim_replacement_status in ['Replacement Pending', 'Replacement In Transit', 'Cancelled']
+          ) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'progress',
             'claim_sku', 'claim_product_name',
@@ -216,11 +260,12 @@ service cloud.firestore {
           ])
         ) ||
         (
-          profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) &&
+          profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
           (
             !(incoming().status in ['Closed', 'Resolved']) ||
             (('claim_outcome' in existing()) && existing().claim_outcome in ['Credit Added', 'Replacement Issued', 'Declined'])
           ) &&
+          isClaimShipmentAllocationValid(existing(), incoming()) &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'progress',
             'claim_outcome_ref',
@@ -352,37 +397,66 @@ service cloud.firestore {
         );
     }
 
+    function isClaimReplacementShipmentValid(data) {
+      return !('linked_shipment_id' in data) ||
+        data.linked_shipment_id == null ||
+        isEligibleReplacementShipment(data.linked_shipment_id, data.supplier_id);
+    }
+
     function canCreateClaimReplacementWithProfile(p) {
-      return profileIsImporterAdmin(p) || (
-        profileIsOwnSupplier(p, incoming().supplier_id) &&
-        profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+      return incoming().affects_po_payable == false &&
         incoming().submitted_by_id == request.auth.uid &&
-        incoming().affects_po_payable == false &&
-        incoming().status in ['Replacement Pending', 'Replacement In Transit']
-      );
+        incoming().status in ['Replacement Pending', 'Replacement In Transit'] &&
+        isClaimReplacementShipmentValid(incoming()) &&
+        (
+          profileIsImporterAdmin(p) ||
+          profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) ||
+          (
+            profileIsOwnSupplier(p, incoming().supplier_id) &&
+            profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics'])
+          )
+        );
     }
 
     function canUpdateClaimReplacementWithProfile(p) {
-      return profileIsImporterAdmin(p) ||
+      let shipmentChanged = ('linked_shipment_id' in incoming()) &&
+        incoming().linked_shipment_id != null &&
+        (!('linked_shipment_id' in existing()) || incoming().linked_shipment_id != existing().linked_shipment_id);
+      let parentClaimOpen = !(get(/databases/$(database)/documents/records/$(existing().claim_id)).data.status in ['Closed', 'Resolved']);
+      return incoming().affects_po_payable == false &&
+        (!shipmentChanged || (parentClaimOpen && isClaimReplacementShipmentValid(incoming()))) &&
         (
-          profileIsOwnSupplier(p, existing().supplier_id) &&
-          profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
-          existing().status != 'Received' &&
-          incoming().affects_po_payable == false &&
-          incoming().status in ['Replacement Pending', 'Replacement In Transit', 'Cancelled'] &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'internal_sku', 'product_name', 'quantity',
-            'linked_po_id', 'linked_po_ref', 'linked_shipment_id', 'shipment_ref',
-            'status', 'affects_po_payable', 'notes',
-            'submitted_by', 'submitted_by_id', 'submitted_at', 'updated_at', 'updatedAt'
-          ])
-        ) ||
-        (
-          profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) &&
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'linked_shipment_id', 'shipment_ref', 'status',
-            'received_by', 'received_at', 'notes', 'updated_at', 'updatedAt'
-          ])
+          (
+            profileIsImporterAdmin(p) &&
+            (
+              incoming().status == 'Received' ||
+              (existing().status != 'Received' && parentClaimOpen)
+            )
+          ) ||
+          (
+            profileIsOwnSupplier(p, existing().supplier_id) &&
+            profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+            existing().status != 'Received' &&
+            parentClaimOpen &&
+            incoming().status in ['Replacement Pending', 'Replacement In Transit', 'Cancelled'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'internal_sku', 'product_name', 'quantity',
+              'linked_po_id', 'linked_po_ref', 'linked_shipment_id', 'shipment_ref',
+              'status', 'affects_po_payable', 'notes',
+              'submitted_by', 'submitted_by_id', 'submitted_at', 'updated_at', 'updatedAt'
+            ])
+          ) ||
+          (
+            profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+            (
+              incoming().status == 'Received' ||
+              (existing().status != 'Received' && parentClaimOpen)
+            ) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'linked_shipment_id', 'shipment_ref', 'status',
+              'received_by', 'received_at', 'notes', 'updated_at', 'updatedAt'
+            ])
+          )
         );
     }
 
@@ -473,7 +547,7 @@ service cloud.firestore {
       return profileStaffHasPerm(p, 'payment_view', ['admin', 'purchasing', 'accounts']) ||
         profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) ||
         profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) ||
-        profileIsOwnSupplier(p, existing().supplier_id);
+        (profileIsSupplier(p) && (resource == null || existing().supplier_id == p.supplier_id));
     }
 
     function canUpdatePaymentInstallmentWithProfile(p) {
@@ -1662,11 +1736,11 @@ service cloud.firestore {
         isValidProduct(incoming(), productId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        staffHasPerm('orders', ['admin', 'purchasing']) &&
+        (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
         (
           incoming().supplier_id == null ||
           incoming().supplier_id == '' ||
-          existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
+          exists(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
         );
 
       allow update: if isEmailVerified() &&
@@ -1772,7 +1846,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /price_history/{entryId} {
-      allow get: if isEmailVerified() && isValidId(entryId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(entryId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -1790,7 +1867,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /records/{recordId} {
-      allow get: if isEmailVerified() && isValidId(recordId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(recordId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -1870,6 +1950,7 @@ service cloud.firestore {
             (
               (
                 isBootstrapAdmin() &&
+                isClaimShipmentAllocationValid(existing(), incoming()) &&
                 incoming().diff(existing()).affectedKeys().hasOnly([
                   'status', 'progress',
                   'claim_outcome_ref',
@@ -1900,7 +1981,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /allocations/{allocationId} {
-      allow get: if isEmailVerified() && isValidId(allocationId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(allocationId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -1961,7 +2045,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /custom_docs/{docId} {
-      allow get: if isEmailVerified() && isValidId(docId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(docId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -2044,7 +2131,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /alerts/{alertId} {
-      allow get: if isEmailVerified() && isValidId(alertId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(alertId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -2071,7 +2161,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /messages/{messageId} {
-      allow get: if isEmailVerified() && isValidId(messageId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(messageId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -2093,7 +2186,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /activity/{activityId} {
-      allow get: if isEmailVerified() && isValidId(activityId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(activityId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -2114,7 +2210,10 @@ service cloud.firestore {
     // =========================================================================
 
     match /freight_quotes/{quoteId} {
-      allow get: if isEmailVerified() && isValidId(quoteId) && canReadSupplierScoped(existing().supplier_id);
+      allow get: if isEmailVerified() && isValidId(quoteId) && (
+        isStaffUser() ||
+        (isApprovedSupplier() && (resource == null || existing().supplier_id == myProfile().supplier_id))
+      );
       allow list: if isStaffUser() || (isApprovedSupplier() && existing().supplier_id == myProfile().supplier_id);
 
       allow create: if isEmailVerified() &&
@@ -2195,11 +2294,12 @@ service cloud.firestore {
       allow create: if isEmailVerified() &&
         isValidId(replacementId) &&
         isValidClaimReplacement(incoming(), replacementId) &&
+        incoming().affects_po_payable == false &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
         existsAfter(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
         (
-          isBootstrapAdmin() ||
+          (isBootstrapAdmin() && isClaimReplacementShipmentValid(incoming())) ||
           (hasProfile() && canCreateClaimReplacementWithProfile(myProfile()))
         );
 
@@ -2209,10 +2309,22 @@ service cloud.firestore {
         incoming().id == existing().id &&
         incoming().claim_id == existing().claim_id &&
         incoming().supplier_id == existing().supplier_id &&
+        incoming().affects_po_payable == false &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         (
-          isBootstrapAdmin() ||
+          (
+            isBootstrapAdmin() &&
+            (
+              !('linked_shipment_id' in incoming()) ||
+              incoming().linked_shipment_id == null ||
+              (('linked_shipment_id' in existing()) && incoming().linked_shipment_id == existing().linked_shipment_id) ||
+              (
+                !(get(/databases/$(database)/documents/records/$(existing().claim_id)).data.status in ['Closed', 'Resolved']) &&
+                isClaimReplacementShipmentValid(incoming())
+              )
+            )
+          ) ||
           (hasProfile() && canUpdateClaimReplacementWithProfile(myProfile()))
         );
 

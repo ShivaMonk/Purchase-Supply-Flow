@@ -21,6 +21,24 @@ export type PermissionKey =
 
 export type CurrencyCode = 'USD' | 'NZD' | 'CNY';
 
+export type NavPage =
+  | 'Dashboard'
+  | 'Products'
+  | 'RFQs'
+  | 'Purchase Orders'
+  | 'Shipments'
+  | 'Landed Cost'
+  | 'Custom Docs'
+  | 'Suppliers'
+  | 'Payments'
+  | 'Claims'
+  | 'Supplier Credits'
+  | 'Activity History'
+  | 'Team'
+  | 'Alerts'
+  | 'Settings'
+  | 'Deliverables & Zip';
+
 export type FreightMode = 'Container' | 'Air Freight';
 
 export type RecordKind = 'PO' | 'RFQ' | 'Shipment' | 'Payment' | 'Claim' | 'Product';
