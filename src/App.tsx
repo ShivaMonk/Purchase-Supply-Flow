@@ -71,6 +71,7 @@ import {
   applyResolvedRfqLineSkuForApproval,
   buildGlobalSearchMatches,
   getProductSupplierIds,
+  getProductSupplierMappings,
   isConfirmedPurchaseOrder,
   isNewSkuPlaceholder,
   matchRecordSearch,
@@ -122,6 +123,7 @@ import {
   archiveProductsBatchInFirestore,
   bootstrapAdminProfile,
   confirmPaymentInstallmentInFirestore,
+  confirmSupplierSkuIdentityInFirestore,
   createActivityInFirestore,
   createAlertInFirestore,
   createCustomDocInFirestore,
@@ -238,6 +240,7 @@ import type {
   Supplier,
   SupplierCreditRecord,
   SupplierProductRecord,
+  SupplierSkuMapping,
   TeamRole,
   UserProfile,
 } from './lib/types';
@@ -1823,6 +1826,36 @@ export default function App() {
       }
       setFatalError(err instanceof Error ? err : new Error(msg));
     }
+  };
+
+  const handleConfirmSupplierSkuIdentity = async (
+    product: CatalogueProduct,
+    mapping: SupplierSkuMapping,
+  ) => {
+    if (!activeProfile || !isStaff || !(has('orders') || has('confirm') || has('suppliers'))) {
+      throw new Error('Only authorised importer users can confirm Supplier SKU identity.');
+    }
+    const result = await confirmSupplierSkuIdentityInFirestore({
+      productId: product.id,
+      supplierId: mapping.supplier_id,
+      supplierSku: mapping.supplier_sku,
+      sourceRef: mapping.source_ref || null,
+      introducedAt: mapping.introduced_at || null,
+      actorName: activeProfile.name,
+      fallbackMappings: getProductSupplierMappings(product, suppliers),
+    });
+    logActivity(
+      'Catalogue',
+      product.id,
+      product.internal_sku,
+      'SUPPLIER_SKU_IDENTITY_CONFIRMED',
+      `Confirmed identity for supplier SKU ${mapping.supplier_sku}${mapping.source_ref ? ` (${mapping.source_ref})` : ''} on ${product.internal_sku} (${product.status}).`,
+      mapping.supplier_id || product.supplier_id || '',
+    );
+    notify(
+      `Identity confirmed for ${mapping.supplier_sku} on ${product.internal_sku}.`,
+    );
+    return result;
   };
 
   const handleArchiveOrRestoreProduct = async (
@@ -5724,7 +5757,7 @@ export default function App() {
               isStaff={isStaff}
               isAdmin={isImporterAdmin}
               viewerSupplierId={activeProfile.supplier_id || null}
-              canWrite={isStaff && (has('orders') || has('suppliers'))}
+              canWrite={isStaff && (has('orders') || has('confirm') || has('suppliers'))}
               initialSearch={catalogueInitialSearch}
               initialProductId={catalogueInitialProductId}
               onConsumeInitialSearch={() => setCatalogueInitialSearch('')}
@@ -5738,6 +5771,7 @@ export default function App() {
                 setSubRetryNonce((n) => n + 1);
               }}
               onSaveProduct={handleSaveProduct}
+              onConfirmSupplierSkuIdentity={handleConfirmSupplierSkuIdentity}
               onBulkImportProducts={handleBulkImportProducts}
               onArchiveOrRestoreProduct={handleArchiveOrRestoreProduct}
             />

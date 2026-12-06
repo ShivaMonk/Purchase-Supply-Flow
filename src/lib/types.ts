@@ -82,6 +82,9 @@ export interface SupplierSkuMapping {
   confirmed_by?: string;
   specs_note?: string;
   specs_mismatch_pending?: boolean;
+  identity_confirmed?: boolean;
+  identity_confirmed_by?: string;
+  identity_confirmed_at?: string;
 }
 
 export interface ProductPurchaseSummary {

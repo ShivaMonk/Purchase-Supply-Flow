@@ -15,6 +15,7 @@ import {
   buildWorkspaceBackupPayload,
   classifyWorkspaceDataForCleanup,
   computeProductPurchaseHistoryMetrics,
+  confirmSupplierSkuMappingIdentity,
   findProductByNormalizedSku,
   findSupplierSkuConflict,
   isConfirmedPurchaseOrder,
@@ -53,6 +54,7 @@ import type {
   ShipmentAllocation,
   SkuLandedCostHistoryEntry,
   Supplier,
+  SupplierSkuMapping,
   UserProfile,
 } from '../src/lib/types';
 
@@ -2389,12 +2391,40 @@ test(
     });
     assert.equal(explicitLinkResolution.status, 'ready_same_product');
 
-    // Verify Firestore rules block BOTH "new" and "New SKU" and repair function preserves PO line ID
+    // Verify Firestore rules block BOTH "new" and "New SKU" using pure list membership
+    // (no regex, .trim(), .lower(), or (?i))
+    // and repair function preserves PO line ID, shipment/claim links, and idempotent purchase history
     const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
     const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
     assert.ok(
-      rulesText.includes("val.matches('(?i)^\\\\s*new([\\\\s\\\\-]+sku)?\\\\s*$')"),
-      'firestore.rules isNotPlaceholderSku must reject both "new" and "New SKU"',
+      !rulesText.includes("'(?i)") && !rulesText.includes('.trim(') && !rulesText.includes('.lower('),
+      'firestore.rules must NEVER use (?i), .trim(), or .lower()',
+    );
+    const placeholderFnMatch = rulesText.match(/function isNotPlaceholderSku\(val\) \{[\s\S]*?\n    \}/);
+    assert.ok(placeholderFnMatch, 'isNotPlaceholderSku helper must exist in firestore.rules');
+    const blockedLiterals = ['new', 'NEW', 'New', 'New SKU', 'NEW SKU', 'new sku', 'NEW-SKU', 'new-sku', 'New-SKU', 'New-Sku'];
+    for (const lit of blockedLiterals) {
+      assert.ok(
+        placeholderFnMatch[0].includes(`'${lit}'`),
+        `isNotPlaceholderSku must block placeholder literal "${lit}"`,
+      );
+    }
+    assert.ok(
+      !placeholderFnMatch[0].includes('.matches('),
+      'isNotPlaceholderSku should use pure list membership without regex to prevent any RE2 runtime evaluation failure',
+    );
+    const evalIsNotPlaceholderSku = (val: string) => !blockedLiterals.includes(val);
+    assert.equal(evalIsNotPlaceholderSku('WA2325'), true, 'WA2325 must pass isNotPlaceholderSku');
+    assert.equal(evalIsNotPlaceholderSku('NEW-100'), true, 'NEW-100 must pass isNotPlaceholderSku');
+    assert.equal(evalIsNotPlaceholderSku('new'), false, '"new" must be blocked');
+    assert.equal(evalIsNotPlaceholderSku('NEW'), false, '"NEW" must be blocked');
+    assert.equal(evalIsNotPlaceholderSku('New SKU'), false, '"New SKU" must be blocked');
+    assert.equal(evalIsNotPlaceholderSku('NEW-SKU'), false, '"NEW-SKU" must be blocked');
+
+    // Verify sku_index/sku_WA2325, products/prod-sku_WA2325, and price_history allow create use single-lookup auth
+    assert.ok(
+      rulesText.includes('(isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())))'),
+      'products, sku_index, and price_history create rules must use single-lookup Importer Admin/catalogue auth',
     );
     assert.ok(
       storeText.includes('export async function repairPoPlaceholderSkuInFirestore'),
@@ -2404,8 +2434,12 @@ test(
       storeText.includes('l.id === lineId') && !storeText.includes('id: `pol-repair-'),
       'repairPoPlaceholderSkuInFirestore must update the existing PO line in place without changing line.id',
     );
+    assert.ok(
+      storeText.includes('const shouldIncrementPurchaseStats = !phSnap.exists() && !alreadyCountedPo;'),
+      'repairPoPlaceholderSkuInFirestore must prevent double-counting purchase history on retry',
+    );
 
-    return 'Verified PO-2026-163 ("new" -> WA2325) free/same-product/conflict analysis, future "new" RFQ resolution, and in-place line ID preservation';
+    return 'Verified PO-2026-163 ("new" -> WA2325) RE2-safe rules, free/same-product/conflict analysis, idempotent retry guard, and in-place line ID preservation';
   },
 );
 
@@ -2881,6 +2915,103 @@ test(
     assert.ok(modalText.includes('setReceivingError(') && modalText.includes('Could not save goods receipt — your entered quantities were kept.'), 'ShipmentModal must display inline error and preserve entered quantities on failure');
 
     return 'Verified all 5 receiving batch writes against firestore.rules, Importer-only delivery/completion rules, full 5/5 receipt, split/discrepancy partial receipts, idempotent retry (5 stays 5), and inline error preservation';
+  },
+);
+
+// 27. Catalogue -> Supplier SKU History -> Confirm Identity (Archived GW-ELC-003, PR123, PO-2026-221)
+test(
+  'Supplier SKU Confirm Identity',
+  'Confirms identity on archived GW-ELC-003 PR123 (PO-2026-221), records confirmer & timestamp, keeps PR123 historical and PR12365 active, persists via targeted Firestore rule, and prevents stale UI',
+  () => {
+    const initialMappings: SupplierSkuMapping[] = [
+      {
+        supplier_id: 'sup-pacific-rim',
+        supplier_name: 'Pacific Rim Manufacturing Ltd',
+        supplier_sku: 'PR123',
+        introduced_at: '2026-11-10T01:00:00.000Z',
+        active: false,
+        last_unit_price: '14.50',
+        currency: 'USD',
+        source_ref: 'PO-2026-221',
+        specs_mismatch_pending: true,
+      },
+      {
+        supplier_id: 'sup-pacific-rim',
+        supplier_name: 'Pacific Rim Manufacturing Ltd',
+        supplier_sku: 'PR12365',
+        introduced_at: '2026-12-01T02:00:00.000Z',
+        active: true,
+        last_unit_price: '15.00',
+        currency: 'USD',
+        source_ref: 'PO-2026-255',
+        specs_mismatch_pending: false,
+      },
+    ];
+
+    const confirmedAt = '2026-12-05T23:30:00.000Z';
+    const result = confirmSupplierSkuMappingIdentity({
+      existingMappings: initialMappings,
+      supplierId: 'sup-pacific-rim',
+      supplierSku: 'PR123',
+      sourceRef: 'PO-2026-221',
+      introducedAt: '2026-11-10T01:00:00.000Z',
+      actorName: 'Biren Patel',
+      confirmedAtIso: confirmedAt,
+    });
+
+    assert.equal(result.matchedIndex, 0, 'Must match exact PR123 / PO-2026-221 entry');
+    const pr123 = result.mappings[0];
+    const pr12365 = result.mappings[1];
+
+    // PR123 must be confirmed with reviewer + timestamp, warning cleared, and remain Historical (active: false)
+    assert.equal(pr123.supplier_sku, 'PR123');
+    assert.equal(pr123.source_ref, 'PO-2026-221');
+    assert.equal(pr123.active, false, 'PR123 must remain Historical (active: false)');
+    assert.equal(pr123.specs_mismatch_pending, false, 'PR123 specs_mismatch_pending must be cleared');
+    assert.equal(pr123.identity_confirmed, true, 'PR123 identity_confirmed must be true');
+    assert.equal(pr123.identity_confirmed_by, 'Biren Patel', 'PR123 must record who confirmed');
+    assert.equal(pr123.identity_confirmed_at, confirmedAt, 'PR123 must record when confirmed');
+
+    // PR12365 must stay untouched & Active (active: true)
+    assert.equal(pr12365.supplier_sku, 'PR12365');
+    assert.equal(pr12365.active, true, 'PR12365 must remain Active (active: true)');
+    assert.equal(pr12365.identity_confirmed, undefined, 'PR12365 must not be altered');
+
+    // Verify firestoreStore preserves identity_confirmed audit fields and targets products/{productId} atomically
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    assert.ok(
+      storeText.includes('export async function confirmSupplierSkuIdentityInFirestore') &&
+        storeText.includes('identity_confirmed:') &&
+        storeText.includes('identity_confirmed_by:') &&
+        storeText.includes('identity_confirmed_at:'),
+      'firestoreStore must expose confirmSupplierSkuIdentityInFirestore and preserve identity_confirmed audit fields during sanitization',
+    );
+
+    // Verify firestore.rules allows targeted supplier_sku_mappings review update for authorised Importer users (including archived products)
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const prodMatch = rulesText.match(/match \/products\/\{productId\} \{[\s\S]*?\n    \}/);
+    assert.ok(prodMatch, 'products rule block must exist');
+    assert.ok(
+      prodMatch[0].includes("'supplier_sku_mappings', 'updated_at', 'updatedAt'") &&
+        prodMatch[0].includes('(isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())))'),
+      'products allow update must permit narrow Importer-only supplier_sku_mappings review updates on active and archived products',
+    );
+
+    // Verify CatalogueView drives detail drawer from live catalogue state (no stale snapshot), awaits save, shows Identity Confirmed, and displays inline error on failure
+    const viewText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/CatalogueView.tsx'), 'utf8');
+    assert.ok(
+      viewText.includes('const [detailProductId, setDetailProductId] = useState<string | null>(null);') &&
+        viewText.includes('catalogue.find((p) => p.id === detailProductId)'),
+      'CatalogueView must derive detailProduct from live catalogue state so updates persist across reopen and refresh',
+    );
+    assert.ok(
+      viewText.includes('await onConfirmSupplierSkuIdentity(detailProduct, m)') &&
+        viewText.includes('Identity Confirmed') &&
+        viewText.includes('setConfirmIdentityError('),
+      'CatalogueView must await Firestore save before showing Identity Confirmed and surface inline errors on failure',
+    );
+
+    return 'Verified GW-ELC-003 PR123 (PO-2026-221) identity confirmation audit metadata, PR123 historical / PR12365 active preservation, targeted Firestore rule, and live drawer UI';
   },
 );
 

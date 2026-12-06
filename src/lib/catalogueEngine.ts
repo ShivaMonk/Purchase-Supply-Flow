@@ -775,6 +775,7 @@ export function upsertSupplierSkuMapping(params: {
   }
 
   if (existingIdx >= 0) {
+    const nextPending = specsMismatch || next[existingIdx].specs_mismatch_pending || false;
     next[existingIdx] = {
       ...next[existingIdx],
       supplier_name: params.supplierName || next[existingIdx].supplier_name,
@@ -783,7 +784,14 @@ export function upsertSupplierSkuMapping(params: {
       currency: params.currency ?? next[existingIdx].currency,
       source_ref: params.sourceRef ?? next[existingIdx].source_ref,
       confirmed_by: params.confirmedBy ?? next[existingIdx].confirmed_by,
-      specs_mismatch_pending: specsMismatch || next[existingIdx].specs_mismatch_pending || false,
+      specs_mismatch_pending: nextPending,
+      ...(specsMismatch
+        ? {
+            identity_confirmed: false,
+            identity_confirmed_by: undefined,
+            identity_confirmed_at: undefined,
+          }
+        : {}),
     };
     return { mappings: next, isNewMapping: false, specsMismatch };
   }
@@ -803,6 +811,83 @@ export function upsertSupplierSkuMapping(params: {
   });
 
   return { mappings: next, isNewMapping: true, specsMismatch };
+}
+
+/**
+ * Confirms product identity on one exact Supplier SKU History entry without mutating
+ * any other mapping's `active` status (so historical SKUs stay historical and active SKUs stay active).
+ */
+export function confirmSupplierSkuMappingIdentity(params: {
+  existingMappings: SupplierSkuMapping[];
+  supplierId: string;
+  supplierSku: string;
+  sourceRef?: string | null;
+  introducedAt?: string | null;
+  actorName: string;
+  confirmedAtIso?: string;
+}): {
+  mappings: SupplierSkuMapping[];
+  matchedIndex: number;
+  confirmedMapping: SupplierSkuMapping;
+} {
+  const confirmedAt = (params.confirmedAtIso || new Date().toISOString()).trim().slice(0, 64);
+  const safeActor = String(params.actorName || 'Importer').trim().slice(0, 120) || 'Importer';
+  const targetNormSku = normalizeSku(params.supplierSku);
+  const targetSourceRef = String(params.sourceRef || '').trim();
+  const targetIntro = String(params.introducedAt || '').trim();
+
+  const next = params.existingMappings.map((m) => ({ ...m }));
+
+  // Match in order of strictness:
+  // 1) supplier_id + supplier_sku + source_ref + introduced_at
+  // 2) supplier_id + supplier_sku + source_ref
+  // 3) supplier_id + supplier_sku + introduced_at
+  // 4) supplier_id + supplier_sku (preferring an entry with specs_mismatch_pending === true)
+  const sameSupplierAndSku = (m: SupplierSkuMapping) =>
+    m.supplier_id === params.supplierId && normalizeSku(m.supplier_sku) === targetNormSku;
+
+  let matchedIndex = -1;
+  if (targetSourceRef && targetIntro) {
+    matchedIndex = next.findIndex(
+      (m) =>
+        sameSupplierAndSku(m) &&
+        String(m.source_ref || '').trim() === targetSourceRef &&
+        String(m.introduced_at || '').trim() === targetIntro,
+    );
+  }
+  if (matchedIndex < 0 && targetSourceRef) {
+    matchedIndex = next.findIndex(
+      (m) => sameSupplierAndSku(m) && String(m.source_ref || '').trim() === targetSourceRef,
+    );
+  }
+  if (matchedIndex < 0 && targetIntro) {
+    matchedIndex = next.findIndex(
+      (m) => sameSupplierAndSku(m) && String(m.introduced_at || '').trim() === targetIntro,
+    );
+  }
+  if (matchedIndex < 0) {
+    matchedIndex = next.findIndex((m) => sameSupplierAndSku(m) && Boolean(m.specs_mismatch_pending));
+  }
+  if (matchedIndex < 0) {
+    matchedIndex = next.findIndex((m) => sameSupplierAndSku(m));
+  }
+
+  if (matchedIndex < 0) {
+    throw new Error(
+      `Supplier SKU history entry ${params.supplierSku}${targetSourceRef ? ` (${targetSourceRef})` : ''} was not found on this product.`,
+    );
+  }
+
+  const confirmedMapping: SupplierSkuMapping = {
+    ...next[matchedIndex],
+    specs_mismatch_pending: false,
+    identity_confirmed: true,
+    identity_confirmed_by: safeActor,
+    identity_confirmed_at: confirmedAt,
+  };
+  next[matchedIndex] = confirmedMapping;
+
+  return { mappings: next, matchedIndex, confirmedMapping };
 }
 
 // =============================================================================

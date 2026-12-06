@@ -10,6 +10,7 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
+  confirmSupplierSkuMappingIdentity,
   isConfirmedPurchaseOrder,
   isNewSkuPlaceholder,
   isSameCatalogueProductForPoLine,
@@ -577,6 +578,35 @@ export async function syncSupplierProductsForMasterProduct(product: CataloguePro
   }
 }
 
+export function sanitizeSupplierSkuMappingsForFirestore(
+  mappings: CatalogueProduct['supplier_sku_mappings'],
+  fallbackNow: string = new Date().toISOString(),
+): Record<string, unknown>[] {
+  if (!Array.isArray(mappings)) return [];
+  return mappings.slice(0, 60).map((m) =>
+    stripUndefined({
+      supplier_id: String(m.supplier_id || '').slice(0, 128),
+      supplier_name: String(m.supplier_name || '').slice(0, 160),
+      supplier_sku: String(m.supplier_sku || '').trim().slice(0, 80),
+      introduced_at: String(m.introduced_at || fallbackNow).slice(0, 64),
+      active: Boolean(m.active),
+      last_unit_price: m.last_unit_price ? String(m.last_unit_price).slice(0, 32) : undefined,
+      currency: m.currency,
+      source_ref: m.source_ref ? String(m.source_ref).slice(0, 120) : undefined,
+      confirmed_by: m.confirmed_by ? String(m.confirmed_by).slice(0, 120) : undefined,
+      specs_note: m.specs_note ? String(m.specs_note).slice(0, 500) : undefined,
+      specs_mismatch_pending: Boolean(m.specs_mismatch_pending),
+      identity_confirmed: m.identity_confirmed ? true : undefined,
+      identity_confirmed_by: m.identity_confirmed_by
+        ? String(m.identity_confirmed_by).trim().slice(0, 120)
+        : undefined,
+      identity_confirmed_at: m.identity_confirmed_at
+        ? String(m.identity_confirmed_at).trim().slice(0, 64)
+        : undefined,
+    }),
+  );
+}
+
 export function sanitizeProductForFirestore(product: CatalogueProduct): Record<string, unknown> {
   const normSku = normalizeSku(product.normalized_sku || product.internal_sku);
   const supplierIds = collectDistinctProductSupplierIds(product);
@@ -585,12 +615,17 @@ export function sanitizeProductForFirestore(product: CatalogueProduct): Record<s
   // Each supplier reads only their isolated projection in /supplier_products/{supplierId}__{productId}.
   const scopedMasterSupplierId = supplierIds.length === 1 ? supplierIds[0] : null;
 
+  const fallbackNow = new Date().toISOString();
+  const safeName = String(product.name || normSku || 'Product').trim().slice(0, 200) || normSku || 'Product';
+  const safeCreatedAt = String(product.created_at || fallbackNow).trim().slice(0, 64) || fallbackNow;
+  const safeUpdatedAt = String(product.updated_at || fallbackNow).trim().slice(0, 64) || fallbackNow;
+
   return stripUndefined({
     id: product.id,
     internal_sku: product.internal_sku.trim().slice(0, 80),
     normalized_sku: normSku.slice(0, 80),
     supplier_sku: (product.supplier_sku || '').trim().slice(0, 80),
-    name: product.name.trim().slice(0, 200),
+    name: safeName,
     category: product.category ? product.category.trim().slice(0, 80) : undefined,
     description: product.description ? product.description.slice(0, 1000) : undefined,
     specifications: product.specifications ? product.specifications.slice(0, 2000) : undefined,
@@ -598,43 +633,37 @@ export function sanitizeProductForFirestore(product: CatalogueProduct): Record<s
     supplier_id: scopedMasterSupplierId,
     supplier_ids: supplierIds,
     supplier_sku_mappings: Array.isArray(product.supplier_sku_mappings)
-      ? product.supplier_sku_mappings.slice(0, 60).map((m) =>
-          stripUndefined({
-            supplier_id: String(m.supplier_id || '').slice(0, 128),
-            supplier_name: String(m.supplier_name || '').slice(0, 160),
-            supplier_sku: String(m.supplier_sku || '').trim().slice(0, 80),
-            introduced_at: String(m.introduced_at || new Date().toISOString()).slice(0, 64),
-            active: Boolean(m.active),
-            last_unit_price: m.last_unit_price ? String(m.last_unit_price).slice(0, 32) : undefined,
-            currency: m.currency,
-            source_ref: m.source_ref ? String(m.source_ref).slice(0, 120) : undefined,
-            confirmed_by: m.confirmed_by ? String(m.confirmed_by).slice(0, 120) : undefined,
-            specs_note: m.specs_note ? String(m.specs_note).slice(0, 500) : undefined,
-            specs_mismatch_pending: Boolean(m.specs_mismatch_pending),
-          }),
-        )
+      ? sanitizeSupplierSkuMappingsForFirestore(product.supplier_sku_mappings, fallbackNow)
       : undefined,
-    unit: (product.unit || 'pcs').slice(0, 32),
-    default_currency: product.default_currency,
-    last_unit_price: String(product.last_unit_price || '0').slice(0, 32),
-    last_price_source: product.last_price_source?.slice(0, 80),
-    last_price_date: product.last_price_date?.slice(0, 40),
-    last_lead_time: product.last_lead_time?.slice(0, 64),
-    moq: product.moq?.slice(0, 64),
-    units_per_carton: Math.max(1, Number(product.units_per_carton) || 1),
-    carton_dimensions: product.carton_dimensions?.slice(0, 120),
-    carton_cbm: String(product.carton_cbm || '0.0000').slice(0, 32),
-    carton_gross_kg: String(product.carton_gross_kg || '0.00').slice(0, 32),
-    carton_net_kg: String(product.carton_net_kg || '0.00').slice(0, 32),
-    hs_code: product.hs_code?.slice(0, 40),
-    country_of_origin: product.country_of_origin?.slice(0, 80),
-    creation_source: product.creation_source || 'Manual',
+    unit: String(product.unit || 'pcs').trim().slice(0, 32) || 'pcs',
+    default_currency: product.default_currency === 'NZD' || product.default_currency === 'CNY' ? product.default_currency : 'USD',
+    last_unit_price: String(product.last_unit_price || '0').trim().slice(0, 32) || '0',
+    last_price_source: product.last_price_source != null ? String(product.last_price_source).slice(0, 80) : undefined,
+    last_price_date: product.last_price_date != null ? String(product.last_price_date).slice(0, 40) : undefined,
+    last_lead_time: product.last_lead_time != null ? String(product.last_lead_time).slice(0, 64) : undefined,
+    moq: product.moq != null ? String(product.moq).slice(0, 64) : undefined,
+    units_per_carton: Math.min(1000000, Math.max(1, Number(product.units_per_carton) || 1)),
+    carton_dimensions: product.carton_dimensions != null ? String(product.carton_dimensions).slice(0, 120) : undefined,
+    carton_cbm: String(product.carton_cbm || '0.0000').trim().slice(0, 32) || '0.0000',
+    carton_gross_kg: String(product.carton_gross_kg || '0.00').trim().slice(0, 32) || '0.00',
+    carton_net_kg: String(product.carton_net_kg || '0.00').trim().slice(0, 32) || '0.00',
+    hs_code: product.hs_code != null ? String(product.hs_code).slice(0, 40) : undefined,
+    country_of_origin: product.country_of_origin != null ? String(product.country_of_origin).slice(0, 80) : undefined,
+    creation_source:
+      product.creation_source === 'Manual' ||
+      product.creation_source === 'CSV Import' ||
+      product.creation_source === 'Confirmed PO'
+        ? product.creation_source
+        : 'Manual',
     purchase_summary: product.purchase_summary ? stripUndefined(product.purchase_summary) : undefined,
-    status: product.status || 'Active',
+    status:
+      product.status === 'Active' || product.status === 'Archived' || product.status === 'Inactive'
+        ? product.status
+        : 'Active',
     archived_at: product.archived_at ? String(product.archived_at).slice(0, 64) : undefined,
     archived_by: product.archived_by ? String(product.archived_by).slice(0, 120) : undefined,
-    created_at: product.created_at,
-    updated_at: product.updated_at,
+    created_at: safeCreatedAt,
+    updated_at: safeUpdatedAt,
   });
 }
 
@@ -708,6 +737,83 @@ export async function saveProductInFirestore(product: CatalogueProduct, isUpdate
       throw error;
     }
     handleFirestoreError(error, isUpdate ? OperationType.UPDATE : OperationType.CREATE, path);
+  }
+}
+
+export async function confirmSupplierSkuIdentityInFirestore(params: {
+  productId: string;
+  supplierId: string;
+  supplierSku: string;
+  sourceRef?: string | null;
+  introducedAt?: string | null;
+  actorName: string;
+  fallbackMappings?: CatalogueProduct['supplier_sku_mappings'];
+}): Promise<{
+  updatedMappings: NonNullable<CatalogueProduct['supplier_sku_mappings']>;
+  confirmedMapping: NonNullable<CatalogueProduct['supplier_sku_mappings']>[number];
+  updatedAt: string;
+}> {
+  const {
+    productId,
+    supplierId,
+    supplierSku,
+    sourceRef = null,
+    introducedAt = null,
+    actorName,
+    fallbackMappings = [],
+  } = params;
+
+  const cleanProductId = String(productId || '').trim();
+  if (!cleanProductId) {
+    throw new Error('Cannot confirm identity: missing product record ID.');
+  }
+
+  const now = new Date().toISOString();
+  const prodRef = doc(db, 'products', cleanProductId);
+  const path = `products/${cleanProductId}`;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const prodSnap = await tx.get(prodRef);
+      if (!prodSnap.exists()) {
+        throw new Error(`Product record ${cleanProductId} was not found in Firestore.`);
+      }
+      const liveProd = prodSnap.data() as CatalogueProduct;
+      const baseMappings =
+        Array.isArray(liveProd.supplier_sku_mappings) && liveProd.supplier_sku_mappings.length > 0
+          ? liveProd.supplier_sku_mappings
+          : Array.isArray(fallbackMappings)
+          ? fallbackMappings
+          : [];
+
+      const { mappings: updatedMappings, confirmedMapping } = confirmSupplierSkuMappingIdentity({
+        existingMappings: baseMappings,
+        supplierId,
+        supplierSku,
+        sourceRef,
+        introducedAt,
+        actorName,
+        confirmedAtIso: now,
+      });
+
+      const sanitizedMappings = sanitizeSupplierSkuMappingsForFirestore(updatedMappings, now);
+      tx.update(prodRef, {
+        supplier_sku_mappings: sanitizedMappings,
+        updated_at: now,
+        updatedAt: serverTimestamp(),
+      });
+
+      return {
+        updatedMappings,
+        confirmedMapping,
+        updatedAt: now,
+      };
+    });
+  } catch (error) {
+    if (error instanceof Error && /was not found/i.test(error.message)) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 
@@ -3061,6 +3167,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
     const numericQty = Math.max(0, Number(targetLine.quantity || 0));
 
     let syncedProduct: CatalogueProduct | null = null;
+    let txDiag = `sku:${skuKey}|prod:${deterministicProdId}|ph:${phId}|sup:${po.supplier_id || 'null'}`;
 
     try {
       const txOutcome = await runTransaction(db, async (tx) => {
@@ -3080,6 +3187,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
           prodRef = doc(db, 'products', targetProdId);
           prodSnap = await tx.get(prodRef);
         }
+        txDiag = `idx:${skuKey}(${idxSnap.exists() ? 'upd' : 'cre'})|prod:${targetProdId}(${prodSnap.exists() ? 'upd' : 'cre'})|ph:${phId}(${phSnap.exists() ? 'skip' : 'cre'})|sup:${po.supplier_id || 'null'}`;
 
         if (!prodSnap.exists()) {
           const initialMappings = effectiveSupplierSku
@@ -3158,7 +3266,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
             product_id: targetProdId,
             created_at:
               existingIdx && typeof existingIdx.created_at === 'string' && existingIdx.created_at.trim()
-                ? existingIdx.created_at
+                ? existingIdx.created_at.trim().slice(0, 64)
                 : now,
             updated_at: now,
             createdAt: existingIdx?.createdAt || serverTimestamp(),
@@ -3179,15 +3287,15 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
                 supplier_sku: effectiveSupplierSku.slice(0, 80),
                 supplier_id: po.supplier_id || null,
                 supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-                currency: po.currency,
-                unit_price: (unitPriceStr || '0').slice(0, 32),
+                currency: po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD',
+                unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
                 quantity: String(numericQty).slice(0, 32),
-                po_id: po.id,
-                rfq_ref: targetLine.source_rfq_ref?.slice(0, 120),
+                po_id: String(po.id).slice(0, 128),
+                rfq_ref: targetLine.source_rfq_ref ? String(targetLine.source_rfq_ref).slice(0, 120) : undefined,
                 confirmed_po: true,
                 source_type: 'PO',
                 source_ref: (po.reference || po.id || 'PO').slice(0, 120),
-                recorded_at: preservedRecordedAt,
+                recorded_at: String(preservedRecordedAt || now).trim().slice(0, 64) || now,
                 createdAt: serverTimestamp(),
               }),
             );
@@ -3304,7 +3412,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
             product_id: targetProdId,
             created_at:
               typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
-                ? existingProd.created_at
+                ? existingProd.created_at.trim().slice(0, 64)
                 : now,
             updated_at: now,
             createdAt: serverTimestamp(),
@@ -3316,7 +3424,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
           id: targetProdId,
           created_at:
             typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
-              ? existingProd.created_at
+              ? existingProd.created_at.trim().slice(0, 64)
               : now,
           createdAt: existingProdRaw.createdAt || serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -3331,15 +3439,15 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
               supplier_sku: effectiveSupplierSku.slice(0, 80),
               supplier_id: po.supplier_id || null,
               supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-              currency: po.currency,
-              unit_price: (unitPriceStr || '0').slice(0, 32),
+              currency: po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD',
+              unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
               quantity: String(numericQty).slice(0, 32),
-              po_id: po.id,
-              rfq_ref: targetLine.source_rfq_ref?.slice(0, 120),
+              po_id: String(po.id).slice(0, 128),
+              rfq_ref: targetLine.source_rfq_ref ? String(targetLine.source_rfq_ref).slice(0, 120) : undefined,
               confirmed_po: true,
               source_type: 'PO',
               source_ref: (po.reference || po.id || 'PO').slice(0, 120),
-              recorded_at: preservedRecordedAt,
+              recorded_at: String(preservedRecordedAt || now).trim().slice(0, 64) || now,
               createdAt: serverTimestamp(),
             }),
           );
@@ -3352,7 +3460,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
       catalogueMode = txOutcome.mode;
       syncedProduct = txOutcome.product;
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `products/repair_${normSku}`);
+      handleFirestoreError(error, OperationType.WRITE, `products/repair_${normSku}[${txDiag}]`);
     }
 
     if (syncedProduct) {

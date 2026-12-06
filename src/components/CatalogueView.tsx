@@ -33,6 +33,7 @@ import {
 import { parseCSV } from '../lib/csv';
 import { exportCatalogueCSV, exportCataloguePDF, exportCatalogueXlsx } from '../lib/exports';
 import { uploadFileChunked } from '../lib/fileUpload';
+import { formatDateTimeInTimezone } from '../lib/timezone';
 import type {
   CatalogueProduct,
   CurrencyCode,
@@ -42,6 +43,7 @@ import type {
   ShipmentAllocation,
   SkuLandedCostHistoryEntry,
   Supplier,
+  SupplierSkuMapping,
 } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
 
@@ -64,6 +66,10 @@ interface CatalogueViewProps {
   isLoading?: boolean;
   onRetry?: () => void;
   onSaveProduct: (product: CatalogueProduct, isUpdate: boolean) => void | Promise<void>;
+  onConfirmSupplierSkuIdentity?: (
+    product: CatalogueProduct,
+    mapping: SupplierSkuMapping,
+  ) => Promise<unknown> | void;
   onBulkImportProducts: (products: CatalogueProduct[]) => void | Promise<void>;
   onArchiveOrRestoreProduct?: (product: CatalogueProduct, nextStatus: 'Active' | 'Archived') => void | Promise<void>;
 }
@@ -111,6 +117,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   isLoading = false,
   onRetry,
   onSaveProduct,
+  onConfirmSupplierSkuIdentity,
   onBulkImportProducts,
   onArchiveOrRestoreProduct,
 }) => {
@@ -124,10 +131,17 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   const [form, setForm] = useState<Partial<CatalogueProduct>>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
-  const [detailProduct, setDetailProduct] = useState<CatalogueProduct | null>(null);
+  const [detailProductId, setDetailProductId] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<'overview' | 'purchases' | 'suppliers' | 'landed'>('overview');
+  const [confirmingMappingKey, setConfirmingMappingKey] = useState<string | null>(null);
+  const [confirmIdentityError, setConfirmIdentityError] = useState('');
   const [importNotice, setImportNotice] = useState('');
   const fileRef = useRef<HTMLInputElement | null>(null);
+
+  const detailProduct = useMemo(
+    () => (detailProductId ? catalogue.find((p) => p.id === detailProductId) || null : null),
+    [detailProductId, catalogue],
+  );
 
   React.useEffect(() => {
     if (initialSearch) {
@@ -141,8 +155,9 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
     if (!initialProductId) return;
     const target = catalogue.find((p) => p.id === initialProductId);
     if (target) {
-      setDetailProduct(target);
+      setDetailProductId(target.id);
       setDetailTab('overview');
+      setConfirmIdentityError('');
       onConsumeInitialProductId?.();
     }
   }, [initialProductId, catalogue, onConsumeInitialProductId]);
@@ -242,8 +257,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
   };
 
   const openDetails = (p: CatalogueProduct, initialTab: 'overview' | 'purchases' | 'suppliers' | 'landed' = 'overview') => {
-    setDetailProduct(p);
+    setDetailProductId(p.id);
     setDetailTab(initialTab);
+    setConfirmIdentityError('');
+    setConfirmingMappingKey(null);
   };
 
   const handlePhotoUpload = async (file: File | undefined) => {
@@ -1349,7 +1366,8 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     type="button"
                     onClick={() => {
                       const target = detailProduct;
-                      setDetailProduct(null);
+                      setDetailProductId(null);
+                      setConfirmIdentityError('');
                       openEdit(target);
                     }}
                     className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
@@ -1359,7 +1377,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                 )}
                 <button
                   type="button"
-                  onClick={() => setDetailProduct(null)}
+                  onClick={() => {
+                    setDetailProductId(null);
+                    setConfirmIdentityError('');
+                  }}
                   className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
                 >
                   <X className="h-4 w-4" />
@@ -1380,7 +1401,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                 <button
                   key={t.id}
                   type="button"
-                  onClick={() => setDetailTab(t.id)}
+                  onClick={() => {
+                    setDetailTab(t.id);
+                    setConfirmIdentityError('');
+                  }}
                   className={`border-b-2 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
                     detailTab === t.id
                       ? 'border-[#1D5CF0] text-[#1D5CF0]'
@@ -1524,6 +1548,12 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                 <p className="text-xs text-[#64748B]">
                   One internal SKU can map to multiple supplier-specific SKUs while preserving historical SKUs per supplier. Suppliers cannot overwrite the importer&apos;s Internal SKU.
                 </p>
+                {confirmIdentityError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span className="break-words">{confirmIdentityError}</span>
+                  </div>
+                )}
                 {detailMappings.length > 0 ? (
                   <div className="overflow-x-auto rounded-lg border border-[#E2E8F0]">
                     <table className="w-full text-left text-xs">
@@ -1538,59 +1568,128 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#F1F5F9]">
-                        {detailMappings.map((m, i) => (
-                          <tr key={`${m.supplier_id}-${m.supplier_sku}-${i}`}>
-                            <td className="px-3 py-2 font-medium text-[#0F172A]">{m.supplier_name}</td>
-                            <td className="px-3 py-2 font-mono-tabular font-semibold text-[#0F172A]">
-                              {m.supplier_sku}
-                            </td>
-                            <td className="px-3 py-2 font-mono-tabular text-[#475569]">
-                              {(m.introduced_at || '').slice(0, 10) || '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono-tabular text-[#334155]">
-                              {m.last_unit_price ? `${m.currency || detailProduct.default_currency} ${m.last_unit_price}` : '—'}
-                            </td>
-                            <td className="px-3 py-2 font-mono-tabular text-[#475569]">{m.source_ref || '—'}</td>
-                            <td className="px-3 py-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span
-                                  className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                                    m.active
-                                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                                      : 'border-slate-200 bg-slate-100 text-slate-600'
-                                  }`}
-                                >
-                                  {m.active ? 'Active SKU' : 'Historical SKU'}
-                                </span>
-                                {m.specs_mismatch_pending && (
-                                  <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                                    <AlertTriangle className="h-3 w-3" /> Specs differ — verify
-                                  </span>
-                                )}
-                                {m.specs_mismatch_pending && isStaff && canWrite && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const updatedMappings = detailMappings.map((x, idx) =>
-                                        idx === i ? { ...x, specs_mismatch_pending: false } : x,
-                                      );
-                                      const updatedProd: CatalogueProduct = {
-                                        ...detailProduct,
-                                        supplier_sku_mappings: updatedMappings,
-                                        updated_at: new Date().toISOString(),
-                                      };
-                                      onSaveProduct(updatedProd, true);
-                                      setDetailProduct(updatedProd);
-                                    }}
-                                    className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                        {detailMappings.map((m, i) => {
+                          const rowKey = `${m.supplier_id}::${m.supplier_sku}::${m.source_ref || ''}::${m.introduced_at || i}`;
+                          const isConfirming = confirmingMappingKey === rowKey;
+                          return (
+                            <tr key={rowKey}>
+                              <td className="px-3 py-2 font-medium text-[#0F172A]">{m.supplier_name}</td>
+                              <td className="px-3 py-2 font-mono-tabular font-semibold text-[#0F172A]">
+                                {m.supplier_sku}
+                              </td>
+                              <td className="px-3 py-2 font-mono-tabular text-[#475569]">
+                                {(m.introduced_at || '').slice(0, 10) || '—'}
+                              </td>
+                              <td className="px-3 py-2 font-mono-tabular text-[#334155]">
+                                {m.last_unit_price ? `${m.currency || detailProduct.default_currency} ${m.last_unit_price}` : '—'}
+                              </td>
+                              <td className="px-3 py-2 font-mono-tabular text-[#475569]">{m.source_ref || '—'}</td>
+                              <td className="px-3 py-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                                      m.active
+                                        ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                        : 'border-slate-200 bg-slate-100 text-slate-600'
+                                    }`}
                                   >
-                                    <CheckCircle2 className="h-3 w-3" /> Confirm Identity
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                                    {m.active ? 'Active SKU' : 'Historical SKU'}
+                                  </span>
+                                  {m.specs_mismatch_pending ? (
+                                    <>
+                                      <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                                        <AlertTriangle className="h-3 w-3" /> Specs differ — verify
+                                      </span>
+                                      {isStaff && canWrite && (
+                                        <button
+                                          type="button"
+                                          disabled={Boolean(confirmingMappingKey)}
+                                          onClick={async () => {
+                                            setConfirmIdentityError('');
+                                            setConfirmingMappingKey(rowKey);
+                                            try {
+                                              if (onConfirmSupplierSkuIdentity) {
+                                                await onConfirmSupplierSkuIdentity(detailProduct, m);
+                                              } else {
+                                                const nowIso = new Date().toISOString();
+                                                const updatedMappings = detailMappings.map((x, idx) =>
+                                                  idx === i
+                                                    ? {
+                                                        ...x,
+                                                        specs_mismatch_pending: false,
+                                                        identity_confirmed: true,
+                                                        identity_confirmed_at: nowIso,
+                                                      }
+                                                    : x,
+                                                );
+                                                await onSaveProduct(
+                                                  {
+                                                    ...detailProduct,
+                                                    supplier_sku_mappings: updatedMappings,
+                                                    updated_at: nowIso,
+                                                  },
+                                                  true,
+                                                );
+                                              }
+                                            } catch (err) {
+                                              const raw = err instanceof Error ? err.message : String(err);
+                                              let friendly = raw;
+                                              try {
+                                                const parsed = JSON.parse(raw) as { error?: string; path?: string };
+                                                if (parsed?.error) {
+                                                  friendly = parsed.path
+                                                    ? `${parsed.error} (${parsed.path})`
+                                                    : parsed.error;
+                                                }
+                                              } catch {
+                                                // plain error string
+                                              }
+                                              setConfirmIdentityError(
+                                                `Could not confirm identity for ${m.supplier_sku}: ${friendly}`,
+                                              );
+                                            } finally {
+                                              setConfirmingMappingKey(null);
+                                            }
+                                          }}
+                                          className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-white px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                                        >
+                                          <CheckCircle2 className="h-3 w-3" />{' '}
+                                          {isConfirming ? 'Confirming...' : 'Confirm Identity'}
+                                        </button>
+                                      )}
+                                    </>
+                                  ) : m.identity_confirmed ? (
+                                    <span
+                                      title={
+                                        [
+                                          m.identity_confirmed_by ? `Confirmed by ${m.identity_confirmed_by}` : '',
+                                          m.identity_confirmed_at
+                                            ? formatDateTimeInTimezone(m.identity_confirmed_at)
+                                            : '',
+                                        ]
+                                          .filter(Boolean)
+                                          .join(' · ') || 'Identity Confirmed'
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700"
+                                    >
+                                      <CheckCircle2 className="h-3 w-3" /> Identity Confirmed
+                                    </span>
+                                  ) : null}
+                                </div>
+                                {!m.specs_mismatch_pending &&
+                                  m.identity_confirmed &&
+                                  (m.identity_confirmed_by || m.identity_confirmed_at) && (
+                                    <div className="mt-1 text-[10px] text-[#64748B]">
+                                      {m.identity_confirmed_by ? `Confirmed by ${m.identity_confirmed_by}` : 'Confirmed'}
+                                      {m.identity_confirmed_at
+                                        ? ` · ${formatDateTimeInTimezone(m.identity_confirmed_at)}`
+                                        : ''}
+                                    </div>
+                                  )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

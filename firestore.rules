@@ -133,7 +133,8 @@ service cloud.firestore {
 
     function canWriteCatalogueWithProfile(p) {
       return profileStaffHasPerm(p, 'orders', ['admin', 'purchasing']) ||
-        profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing']);
+        profileStaffHasPerm(p, 'confirm', ['admin', 'purchasing']) ||
+        profileStaffHasPerm(p, 'suppliers', ['admin', 'purchasing']);
     }
 
     function canWriteRfqTargetsWithProfile(p) {
@@ -658,7 +659,8 @@ service cloud.firestore {
     }
 
     function isNotPlaceholderSku(val) {
-      return val is string && !val.matches('(?i)^\\s*new([\\s\\-]+sku)?\\s*$');
+      return val is string &&
+        !(val in ['new', 'NEW', 'New', 'New SKU', 'NEW SKU', 'new sku', 'NEW-SKU', 'new-sku', 'New-SKU', 'New-Sku']);
     }
 
     // =========================================================================
@@ -1756,38 +1758,51 @@ service cloud.firestore {
         isValidProduct(incoming(), productId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
+        (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile()))) &&
         (
           incoming().supplier_id == null ||
           incoming().supplier_id == '' ||
+          isBootstrapAdmin() ||
           exists(/databases/$(database)/documents/suppliers/$(incoming().supplier_id))
         );
 
       allow update: if isEmailVerified() &&
         isValidId(productId) &&
-        isValidProduct(incoming(), productId) &&
-        incoming().id == existing().id &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
-          isBootstrapAdmin() ||
           (
-            hasProfile() &&
-            (profileStaffHasPerm(myProfile(), 'orders', ['admin', 'purchasing']) || profileStaffHasPerm(myProfile(), 'confirm', ['admin', 'purchasing'])) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'supplier_sku_mappings', 'updated_at', 'updatedAt'
+            ]) &&
+            isOptMapList(incoming(), 'supplier_sku_mappings', 60) &&
+            isReqStr(incoming(), 'updated_at', 1, 64) &&
+            (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())))
+          ) ||
+          (
+            isValidProduct(incoming(), productId) &&
+            (!('id' in existing()) || incoming().id == existing().id) &&
+            (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
             (
-              profileIsImporterAdmin(myProfile()) ||
+              isBootstrapAdmin() ||
               (
-                incoming().internal_sku == existing().internal_sku &&
-                incoming().diff(existing()).affectedKeys().hasOnly([
-                  'normalized_sku', 'supplier_sku', 'name', 'category', 'description',
-                  'specifications', 'photo', 'supplier_id', 'supplier_ids',
-                  'supplier_sku_mappings', 'unit', 'default_currency', 'last_unit_price',
-                  'last_price_source', 'last_price_date', 'last_lead_time', 'moq',
-                  'units_per_carton', 'carton_dimensions', 'carton_cbm', 'carton_gross_kg',
-                  'carton_net_kg', 'hs_code', 'country_of_origin', 'creation_source',
-                  'purchase_summary', 'status', 'archived_at', 'archived_by',
-                  'updated_at', 'updatedAt'
-                ])
+                hasProfile() &&
+                canWriteCatalogueWithProfile(myProfile()) &&
+                (
+                  profileIsImporterAdmin(myProfile()) ||
+                  (
+                    incoming().internal_sku == existing().internal_sku &&
+                    incoming().diff(existing()).affectedKeys().hasOnly([
+                      'normalized_sku', 'supplier_sku', 'name', 'category', 'description',
+                      'specifications', 'photo', 'supplier_id', 'supplier_ids',
+                      'supplier_sku_mappings', 'unit', 'default_currency', 'last_unit_price',
+                      'last_price_source', 'last_price_date', 'last_lead_time', 'moq',
+                      'units_per_carton', 'carton_dimensions', 'carton_cbm', 'carton_gross_kg',
+                      'carton_net_kg', 'hs_code', 'country_of_origin', 'creation_source',
+                      'purchase_summary', 'status', 'archived_at', 'archived_by',
+                      'updated_at', 'updatedAt'
+                    ])
+                  )
+                )
               )
             )
           )
@@ -1809,18 +1824,19 @@ service cloud.firestore {
         isValidSkuIndex(incoming(), skuKey) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing']));
+        (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())));
 
       allow update: if isEmailVerified() &&
         isValidId(skuKey) &&
         isValidSkuIndex(incoming(), skuKey) &&
-        incoming().id == existing().id &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('id' in existing()) || incoming().id == existing().id) &&
+        (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isImporterAdmin() ||
           (
-            (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing'])) &&
+            hasProfile() &&
+            canWriteCatalogueWithProfile(myProfile()) &&
             !exists(/databases/$(database)/documents/products/$(existing().product_id))
           )
         );
@@ -1882,7 +1898,7 @@ service cloud.firestore {
         isValidId(entryId) &&
         isValidPriceHistory(incoming(), entryId) &&
         incoming().createdAt == request.time &&
-        (staffHasPerm('orders', ['admin', 'purchasing']) || staffHasPerm('confirm', ['admin', 'purchasing']));
+        (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())));
 
       allow update: if false;
       allow delete: if isEmailVerified() && isValidId(entryId) && isImporterAdmin();
