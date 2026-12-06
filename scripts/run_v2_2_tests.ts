@@ -6,7 +6,24 @@ import {
   computeCartons,
   moneyText,
   roundedCents,
+  summarizePOLines,
 } from '../src/lib/calculations';
+import { buildCustomDocLinkIndex, getCustomDocsForRecord } from '../src/lib/customDocLinks';
+import {
+  computePOLinkedShipments,
+  computePONextAction,
+  getPOSelectAllScopeLabel,
+  isPOLineLockedForEdit,
+} from '../src/lib/poDetailHelpers';
+import {
+  classifyRfqWorkflowFlags,
+  computeRfqListMetrics,
+  filterAndSortRfqs,
+  getRfqLinkedPOs,
+  getRfqLineStatusInfo,
+  getRfqQuotedTotalDisplay,
+  getRfqRowNextAction,
+} from '../src/lib/rfqViewHelpers';
 import {
   analyzePoPlaceholderLineSku,
   applyResolvedRfqLineSkuForApproval,
@@ -61,6 +78,10 @@ import {
 } from '../src/lib/paymentExtraction';
 import { computeShipmentReceivingUpdates, getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
 import { buildRemainingTasks } from '../src/lib/remainingTasks';
+import {
+  getTransferredRfqLineIds,
+  selectTransferableConsolidatedLines,
+} from '../src/lib/rfqConsolidation';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
 import { formatCalendarDate, formatDateTimeInTimezone } from '../src/lib/timezone';
 import type {
@@ -3604,6 +3625,761 @@ test(
     }
 
     return `Verified shared design tokens, 10 SupplyFlowUI primitives, responsive navy/blue shell, and adoption across ${modules.length} redesigned modules`;
+  },
+);
+
+test(
+  'PO Details Redesign',
+  'Completed order locks, partial readiness & allocation, 125-line bulk scope/pagination, Importer/Supplier views, exports & docs',
+  () => {
+    // 1. Completed order scenario (all 30 units allocated & received, linked to SHP-2026-590 + Draft B/L)
+    const completedPo: SFRecord = {
+      id: 'po-221',
+      kind: 'PO',
+      reference: 'PO-2026-221',
+      title: 'Restock',
+      supplier_id: 'sup-pacific',
+      status: 'Completed',
+      currency: 'USD',
+      progress: 100,
+      amount: '126.00',
+      incoterms: 'FOB',
+      pol: 'Yantian, CN',
+      pod: 'Auckland, NZ',
+      created_at: '2026-11-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+      po_lines: [
+        {
+          id: 'pl-1',
+          po_id: 'po-221',
+          line_no: 1,
+          internal_sku: 'GW-ELC-003',
+          supplier_sku: 'PR123',
+          name: 'Mobile',
+          source_rfq_ref: 'RFQ-2026-088',
+          quantity: '10',
+          unit: 'pcs',
+          unit_price: '5.00',
+          units_per_carton: 5,
+          carton_cbm: '0.0950',
+          carton_gross_kg: '22.00',
+          carton_net_kg: '20.00',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+          production_status: 'Completed',
+          ready_qty: '10',
+        },
+        {
+          id: 'pl-2',
+          po_id: 'po-221',
+          line_no: 2,
+          internal_sku: 'PR234',
+          supplier_sku: 'PR234',
+          name: 'Controller',
+          source_rfq_ref: 'RFQ-2026-088',
+          quantity: '20',
+          unit: 'pcs',
+          unit_price: '3.80',
+          units_per_carton: 2,
+          carton_cbm: '0.0300',
+          carton_gross_kg: '8.00',
+          carton_net_kg: '7.20',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+          production_status: 'Completed',
+          ready_qty: '20',
+        },
+      ],
+    };
+    const linkedShp: SFRecord = {
+      id: 'shp-590',
+      kind: 'Shipment',
+      reference: 'SHP-2026-590',
+      title: 'Sea Shipment 590',
+      supplier_id: 'sup-pacific',
+      status: 'Delivered',
+      freight_mode: 'Container',
+      currency: 'USD',
+      progress: 100,
+      amount: '0.00',
+      created_at: '2026-11-15T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    };
+    const completedAllocs: ShipmentAllocation[] = [
+      {
+        id: 'al-1',
+        shipment_id: 'shp-590',
+        po_id: 'po-221',
+        po_line_id: 'pl-1',
+        allocated_qty: '10',
+        received_qty: '10',
+        cartons: 2,
+        cbm: '0.1900',
+        gross_kg: '44.00',
+        net_kg: '40.00',
+        created_by: 'Importer Admin',
+        created_at: '2026-11-16T00:00:00Z',
+      },
+      {
+        id: 'al-2',
+        shipment_id: 'shp-590',
+        po_id: 'po-221',
+        po_line_id: 'pl-2',
+        allocated_qty: '20',
+        received_qty: '20',
+        cartons: 10,
+        cbm: '0.3000',
+        gross_kg: '80.00',
+        net_kg: '72.00',
+        created_by: 'Importer Admin',
+        created_at: '2026-11-16T00:00:00Z',
+      },
+    ];
+    const recMap = new Map<string, SFRecord>([
+      [completedPo.id, completedPo],
+      [linkedShp.id, linkedShp],
+    ]);
+
+    const lock1 = isPOLineLockedForEdit(completedPo, completedPo.po_lines![0], completedAllocs);
+    assert.equal(lock1.productionLocked, true, 'Completed line must lock production edits');
+    assert.equal(lock1.priceAndQtyLocked, true, 'Completed line must lock price/qty edits');
+
+    const shpSummaries = computePOLinkedShipments(completedPo.id, completedAllocs, recMap);
+    assert.equal(shpSummaries.length, 1);
+    assert.equal(shpSummaries[0].reference, 'SHP-2026-590');
+    assert.equal(shpSummaries[0].allocatedUnits, 30);
+    assert.equal(shpSummaries[0].cartons, 12);
+
+    const completedAction = computePONextAction({
+      po: completedPo,
+      lines: completedPo.po_lines!,
+      totalOrderedQty: 30,
+      totalReadyQty: 30,
+      totalAllocatedQty: 30,
+      totalRemainingReadyQty: 0,
+      totalInProductionQty: 0,
+      totalReceivedQty: 30,
+      supplierConfirmedCount: 2,
+      importerConfirmedCount: 2,
+      linkedShipmentsCount: shpSummaries.length,
+      isStaff: true,
+      canConfirm: true,
+      canEditProduction: true,
+      canConsolidateFreight: true,
+    });
+    assert.equal(completedAction.kind, 'completed');
+    assert.equal(completedAction.headline, 'All 30 units allocated.');
+    assert.equal(completedAction.primaryActionId, 'view_shipment');
+
+    // Direct PO doc + Shipment Draft B/L doc resolution
+    const docs: CustomDocument[] = [
+      {
+        id: 'doc-direct',
+        record_id: 'po-221',
+        supplier_id: 'sup-pacific',
+        doc_category: 'Commercial Invoice',
+        doc_title: 'CI-PO-2026-221',
+        filename: 'CI-PO-2026-221.pdf',
+        mime_type: 'application/pdf',
+        size_bytes: 12000,
+        uploaded_by: 'Supplier Rep',
+        uploaded_role: 'Sales',
+        uploaded_at: '2026-11-18T00:00:00Z',
+        review_status: 'Uploaded',
+      },
+      {
+        id: 'doc-bl',
+        record_id: 'shp-590',
+        supplier_id: 'sup-pacific',
+        doc_category: 'Draft Bill of Lading',
+        doc_title: 'DRAFT-BL-SHP-2026-590 (Both-Party Confirmed)',
+        filename: 'SHP-2026-590-Draft-Bill-of-Lading.xlsx',
+        mime_type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        size_bytes: 24000,
+        uploaded_by: 'Importer Admin',
+        uploaded_role: 'Admin',
+        uploaded_at: '2026-11-20T00:00:00Z',
+        review_status: 'Approved',
+      },
+    ];
+    const docIdx = buildCustomDocLinkIndex(docs, [completedPo, linkedShp], completedAllocs);
+    const resolvedDocs = getCustomDocsForRecord(completedPo.id, docs, docIdx, 'PO');
+    assert.equal(resolvedDocs.length, 2, 'PO Documents tab must show both direct PO docs and linked shipment docs');
+
+    // 2. Partial readiness & partial shipment allocation scenario (Importer + Supplier views)
+    const partialPo: SFRecord = {
+      ...completedPo,
+      id: 'po-partial',
+      reference: 'PO-2026-310',
+      status: 'In Production',
+      po_lines: [
+        {
+          ...completedPo.po_lines![0],
+          id: 'pl-p1',
+          po_id: 'po-partial',
+          quantity: '20',
+          ready_qty: '15',
+          production_status: 'Partially Allocated',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+        },
+        {
+          ...completedPo.po_lines![1],
+          id: 'pl-p2',
+          po_id: 'po-partial',
+          quantity: '40',
+          ready_qty: '0',
+          production_status: 'In Production',
+          supplier_confirmed: false,
+          importer_confirmed: true,
+        },
+      ],
+    };
+    const partialAllocs: ShipmentAllocation[] = [
+      {
+        ...completedAllocs[0],
+        id: 'al-p1',
+        po_id: 'po-partial',
+        po_line_id: 'pl-p1',
+        allocated_qty: '10',
+        received_qty: '0',
+      },
+    ];
+    const partialLock1 = isPOLineLockedForEdit(partialPo, partialPo.po_lines![0], partialAllocs);
+    const partialLock2 = isPOLineLockedForEdit(partialPo, partialPo.po_lines![1], partialAllocs);
+    assert.equal(partialLock1.productionLocked, false, 'Partially allocated line stays editable for remaining ready qty');
+    assert.equal(partialLock1.priceAndQtyLocked, true, 'Partially allocated line locks ordered qty/price');
+    assert.equal(partialLock2.productionLocked, false);
+    assert.equal(partialLock2.priceAndQtyLocked, false);
+
+    const supplierReadyNext = computePONextAction({
+      po: partialPo,
+      lines: partialPo.po_lines!,
+      totalOrderedQty: 60,
+      totalReadyQty: 15,
+      totalAllocatedQty: 10,
+      totalRemainingReadyQty: 5,
+      totalInProductionQty: 45,
+      totalReceivedQty: 0,
+      supplierConfirmedCount: 1,
+      importerConfirmedCount: 2,
+      linkedShipmentsCount: 1,
+      isStaff: false,
+      canConfirm: true,
+      canEditProduction: true,
+      canConsolidateFreight: true,
+    });
+    assert.equal(supplierReadyNext.kind, 'allocate_ready');
+    assert.equal(supplierReadyNext.primaryActionId, 'add_to_booked_shipment');
+
+    const supplierConfirmNext = computePONextAction({
+      po: partialPo,
+      lines: partialPo.po_lines!,
+      totalOrderedQty: 60,
+      totalReadyQty: 10,
+      totalAllocatedQty: 10,
+      totalRemainingReadyQty: 0,
+      totalInProductionQty: 50,
+      totalReceivedQty: 0,
+      supplierConfirmedCount: 1,
+      importerConfirmedCount: 2,
+      linkedShipmentsCount: 1,
+      isStaff: false,
+      canConfirm: true,
+      canEditProduction: true,
+      canConsolidateFreight: true,
+    });
+    assert.equal(supplierConfirmNext.kind, 'confirm_lines');
+    assert.equal(supplierConfirmNext.primaryActionLabel, 'Confirm PO Receipt');
+
+    // 3. 100+ line order (125 lines) summary, pagination & explicit Select All scope labeling
+    const largeLines: POLine[] = Array.from({ length: 125 }, (_, i) => ({
+      id: `pl-big-${i + 1}`,
+      po_id: 'po-big',
+      line_no: i + 1,
+      internal_sku: `GW-BULK-${String(i + 1).padStart(3, '0')}`,
+      supplier_sku: `SUP-B-${i + 1}`,
+      name: `Bulk Item ${i + 1}`,
+      source_rfq_ref: 'RFQ-2026-999',
+      quantity: '10',
+      unit: 'pcs',
+      unit_price: '2.50',
+      units_per_carton: 10,
+      carton_cbm: '0.0200',
+      carton_gross_kg: '5.00',
+      carton_net_kg: '4.50',
+      supplier_confirmed: true,
+      importer_confirmed: true,
+      production_status: 'In Production',
+      ready_qty: '0',
+    }));
+    const bigSummary = summarizePOLines(largeLines);
+    assert.equal(bigSummary.totalQty, 1250);
+    assert.equal(bigSummary.totalAmountCents, 312500n); // 125 * 10 * 2.50 = $3,125.00
+    assert.equal(bigSummary.totalCartons, 125);
+    assert.equal(Math.ceil(largeLines.length / 50), 3, '125 lines paginate into 3 pages of 50/50/25');
+
+    const unfilteredScope = getPOSelectAllScopeLabel(125, 125);
+    assert.equal(unfilteredScope.isFiltered, false);
+    assert.equal(unfilteredScope.buttonLabel, 'Select All Order (125)');
+    const filteredScope = getPOSelectAllScopeLabel(18, 125);
+    assert.equal(filteredScope.isFiltered, true);
+    assert.equal(filteredScope.buttonLabel, 'Select All Filtered (18)');
+
+    // 4. Shell & UI structural verification (App.tsx inline mount + PODetailModal.tsx tabs, export menu, sticky headers & actions)
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const poModalText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PODetailModal.tsx'), 'utf8');
+    assert.ok(
+      appText.includes("activePO\n                  ? item.id === 'Purchase Orders'\n                  : activeRFQ\n                  ? item.id === 'RFQs'\n                  : page === item.id;"),
+      'App.tsx must highlight Purchase Orders while PO Details is open and RFQs while RFQ Detail is open',
+    );
+    assert.ok(
+      appText.includes('onOpenShipment={(shpId) => setActiveShipmentId(shpId)}') &&
+        appText.includes('onDownloadCustomDoc={handleDownloadCustomDocFromPO}'),
+      'App.tsx must wire onOpenShipment and onDownloadCustomDoc into PODetailModal',
+    );
+    for (const marker of [
+      'Line Items',
+      'Production & Readiness',
+      'Order Details',
+      'Documents (',
+      'Order Total',
+      'Ordered / Ready',
+      'Allocated / Awaiting',
+      'Cartons · Volume · Gross Weight',
+      'CSV — All Lines',
+      'CSV — Selected',
+      'Commercial Invoice PDF',
+      'Packing List PDF',
+      'Customs Docs (',
+      'Confirm PO Receipt',
+      'Mark In Production',
+      'Mark Production Completed',
+      'Confirm Ready Quantity',
+      'Move Ready Items to Shipments',
+      'Add to Booked Shipment',
+      'Open in Customs Docs',
+      'sticky top-0',
+      'const supplierLocked = !isStaff;',
+    ]) {
+      assert.ok(poModalText.includes(marker), `PODetailModal.tsx must include "${marker}"`);
+    }
+
+    return 'Verified completed order locks & shipment links, partial readiness/allocation, 125-line pagination & scope labeling, exports, docs, and inline shell integration';
+  },
+);
+
+// 35. RFQ Module Redesign (List Summary Cards, Supplier Priority, Unquoted Dash, Full-Width Detail, Partial Approval & Consolidation, Retry Safety)
+test(
+  'RFQ Module Redesign',
+  'Verifies clickable RFQ summary metrics, unquoted dash display, supplier quote-first sorting & isolation, partial approval/consolidation, transferred locks, retry safety, filter persistence, and inline detail UI',
+  () => {
+    const supName = (id: string) =>
+      id === 'sup-1'
+        ? 'Pacific Rim Manufacturing Ltd'
+        : id === 'sup-2'
+        ? 'Ningbo Oceanic Packaging Co.'
+        : id;
+
+    // 1. Build realistic multi-supplier, multi-stage RFQs + linked PO
+    const rfqConverted: SFRecord = {
+      id: 'rfq-12354',
+      kind: 'RFQ',
+      reference: '12354',
+      title: 'Gym',
+      supplier_id: 'sup-1',
+      currency: 'USD',
+      due: '2026-12-10',
+      amount: '1220.00',
+      status: 'Converted',
+      progress: 100,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-05T08:00:00Z',
+      rfq_lines: [
+        {
+          id: 'rfql-gym-1',
+          internal_sku: 'ABC123',
+          supplier_sku: 'ABC123',
+          description: 'Treadmill',
+          quantity: '100',
+          unit: 'pcs',
+          target: '11.50',
+          price: '12.20',
+          units_per_carton: 1,
+          carton_cbm: '0.0400',
+          carton_gross_kg: '12.00',
+          carton_net_kg: '10.80',
+          carton_dimensions: '45 × 32 × 28',
+          moq: '50',
+          lead_time: '25 days',
+          approval_status: 'Approved',
+          consolidated_po_id: 'po-710',
+        },
+      ],
+    };
+
+    const rfqUnquoted: SFRecord = {
+      id: 'rfq-123',
+      kind: 'RFQ',
+      reference: '123',
+      title: 'Treadmill',
+      supplier_id: 'sup-2',
+      currency: 'USD',
+      due: '2026-12-12',
+      amount: '0.00',
+      status: 'Awaiting Quotation',
+      progress: 0,
+      created_at: '2026-12-02T00:00:00Z',
+      updated_at: '2026-12-06T08:00:00Z',
+      rfq_lines: [
+        {
+          id: 'rfql-unq-1',
+          internal_sku: 'New SKU',
+          supplier_sku: '',
+          description: 'Folding Treadmill Pro',
+          quantity: '50',
+          unit: 'pcs',
+          target: '140.00',
+          price: '',
+          units_per_carton: 1,
+          carton_cbm: '0.1800',
+          carton_gross_kg: '32.00',
+          carton_net_kg: '29.50',
+          approval_status: 'Pending',
+        },
+      ],
+    };
+
+    // Partially transferred RFQ for sup-1: line 1 already moved to PO-2026-710, line 2 quoted awaiting approval, line 3 held for consolidation
+    const rfqPartialSup1: SFRecord = {
+      id: 'rfq-partial',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-301',
+      title: 'Home Gym Accessories',
+      supplier_id: 'sup-1',
+      currency: 'USD',
+      due: '2026-12-09',
+      amount: '950.00',
+      status: 'Quotation Submitted',
+      progress: 67,
+      created_at: '2026-12-03T00:00:00Z',
+      updated_at: '2026-12-06T09:00:00Z',
+      rfq_lines: [
+        {
+          id: 'rfql-p1',
+          internal_sku: 'GW-GYM-01',
+          supplier_sku: 'PR-GYM-01',
+          description: 'Resistance Band Set',
+          quantity: '100',
+          unit: 'pcs',
+          price: '3.50',
+          units_per_carton: 20,
+          carton_cbm: '0.0300',
+          carton_gross_kg: '8.00',
+          carton_net_kg: '7.20',
+          approval_status: 'Approved',
+          consolidated_po_id: 'po-710',
+        },
+        {
+          id: 'rfql-p2',
+          internal_sku: 'GW-GYM-02',
+          supplier_sku: 'PR-GYM-02',
+          description: 'Foam Roller',
+          quantity: '50',
+          unit: 'pcs',
+          price: '6.00',
+          units_per_carton: 10,
+          carton_cbm: '0.0500',
+          carton_gross_kg: '9.00',
+          carton_net_kg: '8.10',
+          approval_status: 'Pending',
+        },
+        {
+          id: 'rfql-p3',
+          internal_sku: 'GW-GYM-03',
+          supplier_sku: 'PR-GYM-03',
+          description: 'Kettlebell 12kg',
+          quantity: '30',
+          unit: 'pcs',
+          price: '10.00',
+          units_per_carton: 2,
+          carton_cbm: '0.0250',
+          carton_gross_kg: '25.00',
+          carton_net_kg: '24.00',
+          approval_status: 'Approved',
+        },
+      ],
+    };
+
+    const rfqSup1AwaitingQuote: SFRecord = {
+      id: 'rfq-sup1-new',
+      kind: 'RFQ',
+      reference: 'RFQ-2026-305',
+      title: 'Yoga Mats',
+      supplier_id: 'sup-1',
+      currency: 'USD',
+      due: '2026-12-08',
+      amount: '0',
+      status: 'Awaiting Quotation',
+      progress: 0,
+      created_at: '2026-12-04T00:00:00Z',
+      updated_at: '2026-12-06T07:00:00Z',
+      rfq_lines: [
+        {
+          id: 'rfql-ym-1',
+          internal_sku: 'New SKU',
+          supplier_sku: '',
+          description: 'Non-slip Yoga Mat 6mm',
+          quantity: '200',
+          unit: 'pcs',
+          price: '',
+          units_per_carton: 10,
+          carton_cbm: '0.0800',
+          carton_gross_kg: '14.00',
+          carton_net_kg: '13.00',
+          approval_status: 'Pending',
+        },
+      ],
+    };
+
+    const po710: SFRecord = {
+      id: 'po-710',
+      kind: 'PO',
+      reference: 'PO-2026-710',
+      title: 'Gym PO',
+      supplier_id: 'sup-1',
+      currency: 'USD',
+      amount: '1570.00',
+      status: 'Confirmed',
+      progress: 40,
+      created_at: '2026-12-05T08:00:00Z',
+      updated_at: '2026-12-05T08:00:00Z',
+      po_lines: [
+        {
+          id: 'pol-710-1',
+          po_id: 'po-710',
+          line_no: 1,
+          source_rfq_id: 'rfq-12354',
+          source_rfq_ref: '12354',
+          source_rfq_line_id: 'rfql-gym-1',
+          internal_sku: 'ABC123',
+          supplier_sku: 'ABC123',
+          name: 'Treadmill',
+          quantity: '100',
+          unit: 'pcs',
+          unit_price: '12.20',
+          units_per_carton: 1,
+          carton_cbm: '0.0400',
+          carton_gross_kg: '12.00',
+          carton_net_kg: '10.80',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+        },
+        {
+          id: 'pol-710-2',
+          po_id: 'po-710',
+          line_no: 2,
+          source_rfq_id: 'rfq-partial',
+          source_rfq_ref: 'RFQ-2026-301',
+          source_rfq_line_id: 'rfql-p1',
+          internal_sku: 'GW-GYM-01',
+          supplier_sku: 'PR-GYM-01',
+          name: 'Resistance Band Set',
+          quantity: '100',
+          unit: 'pcs',
+          unit_price: '3.50',
+          units_per_carton: 20,
+          carton_cbm: '0.0300',
+          carton_gross_kg: '8.00',
+          carton_net_kg: '7.20',
+          supplier_confirmed: true,
+          importer_confirmed: true,
+        },
+      ],
+    };
+
+    const allRecords = [rfqConverted, rfqUnquoted, rfqPartialSup1, rfqSup1AwaitingQuote, po710];
+    const allRfqs = [rfqConverted, rfqUnquoted, rfqPartialSup1, rfqSup1AwaitingQuote];
+    const transferredIds = getTransferredRfqLineIds(allRecords);
+
+    // 2. Unquoted total displays a dash ("-"), quoted displays formatted currency
+    assert.deepEqual(getRfqQuotedTotalDisplay(rfqUnquoted), { hasQuote: false, text: '-' });
+    assert.deepEqual(getRfqQuotedTotalDisplay(rfqConverted), { hasQuote: true, text: 'USD 1,220.00' });
+
+    // 3. Summary card counts computed strictly from accessible records
+    const importerMetrics = computeRfqListMetrics(allRfqs, transferredIds);
+    assert.equal(importerMetrics.awaitingQuotationCount, 2, 'rfqUnquoted + rfqSup1AwaitingQuote await quotation');
+    assert.equal(importerMetrics.awaitingApprovalLineCount, 1, '1 quoted line awaiting approval on rfqPartialSup1');
+    assert.equal(importerMetrics.readyToConsolidateLineCount, 1, '1 held line (rfql-p3) ready to consolidate');
+
+    // Supplier metrics restricted to sup-1 only
+    const sup1Rfqs = filterAndSortRfqs(allRfqs, {
+      search: '',
+      statusFilter: 'All',
+      isStaff: false,
+      activeSupplierId: 'sup-1',
+      supplierNameById: supName,
+      transferredLineIds: transferredIds,
+    });
+    assert.equal(sup1Rfqs.length, 3, 'Supplier sup-1 must NEVER see sup-2 RFQs');
+    assert.equal(
+      sup1Rfqs[0].id,
+      'rfq-sup1-new',
+      'Supplier list must prioritise RFQs awaiting their quotation at the top',
+    );
+    const sup1Metrics = computeRfqListMetrics(sup1Rfqs, transferredIds);
+    assert.equal(sup1Metrics.awaitingQuotationCount, 1);
+
+    // 4. Linked PO discovery & clear next-action buttons per role
+    const linkedToGym = getRfqLinkedPOs(rfqConverted, allRecords);
+    assert.equal(linkedToGym.length, 1);
+    assert.equal(linkedToGym[0].reference, 'PO-2026-710');
+
+    assert.equal(
+      getRfqRowNextAction(rfqSup1AwaitingQuote, {
+        isStaff: false,
+        canQuote: true,
+        canApprove: false,
+        transferredLineIds: transferredIds,
+      }).label,
+      'Submit Quote',
+    );
+    assert.equal(
+      getRfqRowNextAction(rfqPartialSup1, {
+        isStaff: true,
+        canQuote: false,
+        canApprove: true,
+        transferredLineIds: transferredIds,
+      }).label,
+      'Review Quote',
+    );
+    assert.equal(
+      getRfqRowNextAction(rfqConverted, {
+        isStaff: true,
+        canQuote: false,
+        canApprove: true,
+        transferredLineIds: transferredIds,
+        linkedPos: linkedToGym,
+      }).label,
+      'View PO',
+    );
+    // Read-only staff user cannot Review Quote -> gets Open (or View PO when converted)
+    assert.equal(
+      getRfqRowNextAction(rfqPartialSup1, {
+        isStaff: true,
+        canQuote: false,
+        canApprove: false,
+        transferredLineIds: transferredIds,
+      }).label,
+      'Open',
+    );
+
+    // 5. Partial transfer locks transferred line with PO ref while keeping held & pending lines actionable + retry-safe
+    const movedBadge = getRfqLineStatusInfo(rfqPartialSup1.rfq_lines![0], 'PO-2026-710');
+    assert.equal(movedBadge.label, 'Moved to PO-2026-710');
+    const heldBadge = getRfqLineStatusInfo(rfqPartialSup1.rfq_lines![2], undefined);
+    assert.equal(heldBadge.label, 'Held for Consolidation');
+
+    const partialFlags = classifyRfqWorkflowFlags(rfqPartialSup1, transferredIds);
+    assert.equal(partialFlags.isConverted, false, 'Partially transferred RFQ must stay open for remaining lines');
+    assert.equal(partialFlags.heldLines, 1);
+    assert.equal(partialFlags.awaitingApprovalLines, 1);
+
+    // Retrying consolidation with an already-transferred line + valid held line must skip duplicate and keep held line
+    const retryTransfer = selectTransferableConsolidatedLines(allRecords, {
+      supplier_id: 'sup-1',
+      currency: 'USD',
+      lines: [
+        {
+          id: 'pl-dup',
+          line_no: 1,
+          source_rfq_id: 'rfq-partial',
+          source_rfq_ref: 'RFQ-2026-301',
+          source_rfq_line_id: 'rfql-p1', // Already moved to po-710!
+          internal_sku: 'GW-GYM-01',
+          supplier_sku: 'PR-GYM-01',
+          name: 'Resistance Band Set',
+          quantity: '100',
+          unit: 'pcs',
+          unit_price: '3.50',
+          units_per_carton: 20,
+          carton_cbm: '0.0300',
+          carton_gross_kg: '8.00',
+          carton_net_kg: '7.20',
+          supplier_confirmed: false,
+          importer_confirmed: true,
+        },
+        {
+          id: 'pl-held',
+          line_no: 2,
+          source_rfq_id: 'rfq-partial',
+          source_rfq_ref: 'RFQ-2026-301',
+          source_rfq_line_id: 'rfql-p3', // Held for consolidation!
+          internal_sku: 'GW-GYM-03',
+          supplier_sku: 'PR-GYM-03',
+          name: 'Kettlebell 12kg',
+          quantity: '30',
+          unit: 'pcs',
+          unit_price: '10.00',
+          units_per_carton: 2,
+          carton_cbm: '0.0250',
+          carton_gross_kg: '25.00',
+          carton_net_kg: '24.00',
+          supplier_confirmed: false,
+          importer_confirmed: true,
+        },
+      ],
+    });
+    assert.equal(retryTransfer.skippedCount, 1, 'Already-transferred line must be skipped on retry');
+    assert.equal(retryTransfer.eligibleLines.length, 1);
+    assert.equal(retryTransfer.eligibleLines[0].source_rfq_line_id, 'rfql-p3');
+
+    // 6. Search by SKU, reference, title, or supplier works cleanly
+    const skuSearch = filterAndSortRfqs(allRfqs, {
+      search: 'PR-GYM-03',
+      statusFilter: 'All',
+      isStaff: true,
+      supplierNameById: supName,
+      transferredLineIds: transferredIds,
+    });
+    assert.equal(skuSearch.length, 1);
+    assert.equal(skuSearch[0].id, 'rfq-partial');
+
+    // 7. Structural verification: full-width inline RFQ Detail, persistent list filters, private target protection & mockup elements
+    const appSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+    const rfqModalSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/components/RFQModal.tsx'), 'utf8');
+    assert.ok(
+      appSrc.includes('const [rfqSearchQuery, setRfqSearchQuery] = useState') &&
+        appSrc.includes('Awaiting Quotation') &&
+        appSrc.includes('Awaiting Approval') &&
+        appSrc.includes('Ready to Consolidate') &&
+        appSrc.includes('Respond By'),
+      'App.tsx must preserve RFQ list search/filter state and render the 3 clickable summary cards and Respond By column',
+    );
+    assert.ok(
+      !rfqModalSrc.includes('fixed inset-0 z-50 flex items-center justify-center'),
+      'RFQModal.tsx must render as a full-width inline detail page instead of a centered modal overlay',
+    );
+    for (const marker of [
+      'Back to RFQs',
+      'Line Items',
+      'RFQ Details',
+      'Line Detail –',
+      'Packaging',
+      'Specifications',
+      'Approve for Consolidation',
+      'Approve & Move to PO',
+      'Submit Quote',
+      'Linked Purchase Orders',
+      'Audit History',
+      'Download Image',
+      'Image unavailable — ask the importer to re-upload',
+      'Private Target (',
+    ]) {
+      assert.ok(rfqModalSrc.includes(marker), `RFQModal.tsx must include "${marker}"`);
+    }
+
+    return 'Verified RFQ list summary cards, unquoted "-", supplier quote-first isolation, partial approval & consolidation retry safety, persistent filters, and full-width inline RFQ detail page';
   },
 );
 

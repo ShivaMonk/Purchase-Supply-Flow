@@ -106,7 +106,7 @@ import {
   summarizePOLines,
 } from './lib/calculations';
 import { buildCustomDocLinkIndex, getCustomDocsForRecord } from './lib/customDocLinks';
-import { buildDraftBillOfLadingXlsx } from './lib/excelBL';
+import { buildDraftBillOfLadingXlsx, triggerBytesDownload } from './lib/excelBL';
 import { resolvePOStatusOnLineChange, shouldAutoConfirmDraftPO } from './lib/poStatus';
 import {
   computeNextRfqStatusAndProgress,
@@ -119,8 +119,18 @@ import {
   type RFQApprovalTransferMode,
 } from './lib/rfqConsolidation';
 import {
+  classifyRfqWorkflowFlags,
+  computeRfqListMetrics,
+  filterAndSortRfqs,
+  getRfqLinkedPOs,
+  getRfqQuotedTotalDisplay,
+  getRfqRowNextAction,
+  type RFQListFilterStatus,
+} from './lib/rfqViewHelpers';
+import {
   bindPrivateFilesIfUnboundInFirestore,
   bindPrivateFilesToRecord,
+  triggerAuthorizedDownload,
 } from './lib/fileUpload';
 import {
   computeTabNotifications,
@@ -233,6 +243,7 @@ import {
   getLiveTimingSummary,
   resolveBrowserLocation,
   resolveUserLocation,
+  formatCalendarDate,
   timezoneForCountry,
 } from './lib/timezone';
 import type {
@@ -381,7 +392,8 @@ export default function App() {
     prefillFromQuote?: FreightQuote | null;
   } | null>(null);
   const [shipmentModeFilter, setShipmentModeFilter] = useState<'All' | FreightMode>('All');
-  const [rfqStatusFilter, setRfqStatusFilter] = useState<'All' | 'Open' | 'Approved'>('All');
+  const [rfqSearchQuery, setRfqSearchQuery] = useState('');
+  const [rfqStatusFilter, setRfqStatusFilter] = useState<RFQListFilterStatus>('All');
   const [poStatusFilter, setPoStatusFilter] = useState<'All' | 'In Production' | 'Confirmed' | 'Completed'>('All');
   const [showSupplierForm, setShowSupplierForm] = useState<Supplier | null | 'new'>(null);
   const [supForm, setSupForm] = useState({ name: '', country: '', email: '' });
@@ -1558,9 +1570,13 @@ export default function App() {
 
     const rec = recordById(recordId);
     if (!rec) return;
-    if (rec.kind === 'RFQ') setActiveRFQ(rec);
-    else if (rec.kind === 'PO') setActivePOId(rec.id);
-    else if (rec.kind === 'Shipment') setActiveShipmentId(rec.id);
+    if (rec.kind === 'RFQ') {
+      setActivePOId(null);
+      setActiveRFQ(rec);
+    } else if (rec.kind === 'PO') {
+      setActiveRFQ(null);
+      setActivePOId(rec.id);
+    } else if (rec.kind === 'Shipment') setActiveShipmentId(rec.id);
     else if (rec.kind === 'Claim') {
       setActiveClaimIdToOpen(rec.id);
       setPage('Claims');
@@ -5627,6 +5643,45 @@ export default function App() {
       setActiveShipmentId(target.id);
     }
   };
+  const handleDownloadCustomDocFromPO = async (docItem: CustomDocument) => {
+    const rec = visibleRecordById.get(docItem.record_id);
+    if (docItem.doc_category === 'Draft Bill of Lading' && rec && rec.kind === 'Shipment') {
+      const allPOs = visibleRecords.filter((r) => r.kind === 'PO');
+      const poLines = allPOs.flatMap((p) => p.po_lines || []);
+      const shpAllocs = allocations.filter((a) => a.shipment_id === rec.id);
+      const result = await buildDraftBillOfLadingXlsx({
+        shipment: rec,
+        supplier: suppliers.find((s) => s.id === rec.supplier_id),
+        suppliers,
+        containers: rec.containers || [],
+        allocations: shpAllocs,
+        poLines,
+        purchaseOrders: allPOs,
+      });
+      triggerBytesDownload(
+        result.filename,
+        result.bytes,
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+      return;
+    }
+    if (docItem.data_url) {
+      await triggerAuthorizedDownload(docItem.data_url, docItem.filename, { recordId: docItem.record_id });
+      return;
+    }
+    const content = `SupplyFlow – Global Waves Limited Custom Document\nTitle: ${docItem.doc_title}\nCategory: ${docItem.doc_category}${
+      docItem.custom_category_description ? ` (${docItem.custom_category_description})` : ''
+    }\nRecord: ${rec?.reference || docItem.record_id}\nUploaded By: ${docItem.uploaded_by}\nUploaded At: ${docItem.uploaded_at}\n`;
+    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = docItem.filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
   const canAccessSupplierCredits = isStaff
     ? has('payment_view') || has('payment_write') || has('claims') || isImporterAdmin
     : true;
@@ -5796,9 +5851,13 @@ export default function App() {
           if (match.entityType === 'record') {
             const r = visibleRecords.find((rec) => rec.id === match.entityId);
             if (!r) return;
-            if (r.kind === 'RFQ') setActiveRFQ(r);
-            else if (r.kind === 'PO') setActivePOId(r.id);
-            else if (r.kind === 'Shipment') setActiveShipmentId(r.id);
+            if (r.kind === 'RFQ') {
+              setActivePOId(null);
+              setActiveRFQ(r);
+            } else if (r.kind === 'PO') {
+              setActiveRFQ(null);
+              setActivePOId(r.id);
+            } else if (r.kind === 'Shipment') setActiveShipmentId(r.id);
             else if (r.kind === 'Payment') setPage('Payments');
             else {
               setActiveClaimIdToOpen(r.id);
@@ -5829,9 +5888,12 @@ export default function App() {
           }
         }
         if (kind === 'RFQ' && rfqStatusFilter !== 'All') {
-          const lines = r.rfq_lines || [];
-          const allApproved = lines.length > 0 && lines.every((l) => l.approval_status === 'Approved');
-          return rfqStatusFilter === 'Approved' ? allApproved : !allApproved;
+          const flags = classifyRfqWorkflowFlags(r, transferredRfqLineIds);
+          if (rfqStatusFilter === 'Awaiting Quotation') return flags.needsSupplierQuote;
+          if (rfqStatusFilter === 'Awaiting Approval') return flags.needsImporterApproval;
+          if (rfqStatusFilter === 'Ready to Consolidate') return flags.readyToConsolidate;
+          if (rfqStatusFilter === 'Converted') return flags.isConverted;
+          if (rfqStatusFilter === 'Draft') return flags.isDraft;
         }
         if (kind === 'PO' && poStatusFilter !== 'All') {
           return r.status === poStatusFilter;
@@ -5867,7 +5929,11 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setPage('Dashboard')}
+            onClick={() => {
+              setActivePOId(null);
+              setActiveRFQ(null);
+              setPage('Dashboard');
+            }}
             title="SupplyFlow – Global Waves Limited"
             className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
           >
@@ -5944,7 +6010,11 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setPage('Alerts')}
+            onClick={() => {
+              setActivePOId(null);
+              setActiveRFQ(null);
+              setPage('Alerts');
+            }}
             title="Notifications"
             className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
           >
@@ -5958,7 +6028,11 @@ export default function App() {
 
           <button
             type="button"
-            onClick={() => setPage('Alerts')}
+            onClick={() => {
+              setActivePOId(null);
+              setActiveRFQ(null);
+              setPage('Alerts');
+            }}
             title="Messages"
             className="relative flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
           >
@@ -6055,12 +6129,18 @@ export default function App() {
 
             <nav className="flex flex-col gap-1 flex-1">
               {visibleNavItems.map((item) => {
-                const isActive = page === item.id;
+                const isActive = activePO
+                  ? item.id === 'Purchase Orders'
+                  : activeRFQ
+                  ? item.id === 'RFQs'
+                  : page === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     onClick={() => {
+                      setActivePOId(null);
+                      setActiveRFQ(null);
                       setPage(item.id);
                       setSearchQuery('');
                       setMobileNavOpen(false);
@@ -6120,13 +6200,19 @@ export default function App() {
             {/* Sidebar Navigation */}
             <nav className="flex flex-col gap-0.5">
               {visibleNavItems.map((item) => {
-                const isActive = page === item.id;
+                const isActive = activePO
+                  ? item.id === 'Purchase Orders'
+                  : activeRFQ
+                  ? item.id === 'RFQs'
+                  : page === item.id;
                 return (
                   <button
                     key={item.id}
                     type="button"
                     title={item.tooltip ? `${item.label} (${item.tooltip})` : item.label}
                     onClick={() => {
+                      setActivePOId(null);
+                      setActiveRFQ(null);
                       setPage(item.id);
                       setSearchQuery('');
                     }}
@@ -6209,6 +6295,98 @@ export default function App() {
                 </SFBanner>
               );
             })()}
+            {activePO ? (
+              <PODetailModal
+                po={activePO}
+                supplier={suppliers.find((s) => s.id === activePO.supplier_id)}
+                catalogue={visibleProducts}
+                messages={messages.filter((m) => m.record_id === activePO.id)}
+                activity={visibleActivity}
+                allocations={allocations}
+                linkedCustomDocs={getCustomDocsForRecord(activePO.id, visibleCustomDocs, customDocLinkIndex, 'PO')}
+                recordById={visibleRecordById}
+                isStaff={isStaff}
+                canWriteOrders={has('orders')}
+                canConfirm={has('confirm') || (isStaff && has('orders'))}
+                canChat={has('chat')}
+                canConsolidateFreight={isStaff ? has('shipping') || has('orders') : canSupplierShip}
+                viewerTimezone={viewerLocation.timezone}
+                currentUserName={activeProfile.name}
+                onClose={() => {
+                  setActivePOId(null);
+                  setPage('Purchase Orders');
+                }}
+                onUpdateLines={handleUpdatePOLines}
+                onConfirmLines={handleConfirmPOLines}
+                onUpdateProduction={handleUpdatePOProduction}
+                onMoveReadyToShipments={handleMoveReadyItemsToShipments}
+                onOpenConsolidateFreight={(po, preselectedIds) => {
+                  setFreightConsolidatorConfig({
+                    initialPO: po,
+                    initialLineIds: preselectedIds,
+                    initialTargetMode: 'existing',
+                    lockMode: 'existing',
+                  });
+                }}
+                onOpenShipment={(shpId) => setActiveShipmentId(shpId)}
+                onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
+                onDownloadCustomDoc={handleDownloadCustomDocFromPO}
+                onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
+                onSendMessage={handleSendMessage}
+                onLogDocument={(docType, docNum, po) => {
+                  logActivity(
+                    'Document',
+                    po.id,
+                    po.reference,
+                    'DOCUMENT_EXPORTED',
+                    `Generated ${docType} (${docNum}) for ${po.reference}.`,
+                    po.supplier_id,
+                  );
+                  notify(`Downloaded ${docType} PDF.`);
+                }}
+                onRepairPlaceholderSku={handleRepairPoPlaceholderSku}
+              />
+            ) : activeRFQ ? (() => {
+              const liveRfq =
+                activeRFQ === 'new'
+                  ? null
+                  : visibleRecords.find((r) => r.id === activeRFQ.id) ||
+                    records.find((r) => r.id === activeRFQ.id) ||
+                    activeRFQ;
+              const rfqLinkedPos = getRfqLinkedPOs(liveRfq, visibleRecords);
+              return (
+                <RFQModal
+                  rfq={liveRfq}
+                  suppliers={visibleSuppliers}
+                  catalogue={visibleProducts}
+                  priceHistory={priceHistory}
+                  skuLandedCostHistory={isStaff ? skuCostHistory : []}
+                  transferredPoRefByLineId={transferredPoRefByRfqLineId}
+                  linkedPos={rfqLinkedPos}
+                  activity={visibleActivity}
+                  viewerTimezone={viewerLocation.timezone}
+                  isStaff={isStaff}
+                  canWrite={has('orders')}
+                  canApprove={has('approve')}
+                  canQuote={has('quote')}
+                  currentUserName={activeProfile.name}
+                  onClose={() => {
+                    setActiveRFQ(null);
+                    setPage('RFQs');
+                  }}
+                  onOpenPO={(poId) => {
+                    setActiveRFQ(null);
+                    setActivePOId(poId);
+                  }}
+                  onOpenConsolidator={
+                    isStaff && has('approve') ? () => setShowConsolidator(true) : undefined
+                  }
+                  onSaveRFQ={handleSaveRFQ}
+                  onApproveLines={handleApproveRFQLines}
+                />
+              );
+            })() : (
+              <>
             {page === 'Dashboard' && (
               <DashboardView
                 isStaff={isStaff}
@@ -6234,10 +6412,19 @@ export default function App() {
                   setShipmentsTab(tab);
                   setPage('Shipments');
                 }}
-                onNewRFQ={() => setActiveRFQ('new')}
+                onNewRFQ={() => {
+                  setActivePOId(null);
+                  setActiveRFQ('new');
+                }}
                 onOpenConsolidator={() => setShowConsolidator(true)}
-                onOpenRFQ={(rfq) => setActiveRFQ(rfq)}
-                onOpenPO={(poId) => setActivePOId(poId)}
+                onOpenRFQ={(rfq) => {
+                  setActivePOId(null);
+                  setActiveRFQ(rfq);
+                }}
+                onOpenPO={(poId) => {
+                  setActiveRFQ(null);
+                  setActivePOId(poId);
+                }}
                 onOpenShipment={(shpId) => setActiveShipmentId(shpId)}
                 onOpenCustomDoc={(docId, recId) => {
                   if (docId) setActiveCustomDocId(docId);
@@ -6283,17 +6470,24 @@ export default function App() {
           )}
 
           {page === 'RFQs' && (() => {
-            const allRfqs = visibleRecords.filter((r) => r.kind === 'RFQ');
-            const pendingQuoteCount = allRfqs.filter((r) => r.status === 'Awaiting Quotation').length;
-            const awaitingApprovalLines = allRfqs.reduce(
-              (sum, r) =>
-                sum +
-                (r.rfq_lines || []).filter(
-                  (l) => Boolean(l.price && l.price.trim()) && l.approval_status !== 'Approved' && l.approval_status !== 'Rejected',
-                ).length,
-              0,
+            const accessibleRfqs = visibleRecords.filter(
+              (r) =>
+                r.kind === 'RFQ' &&
+                (isStaff || !activeProfile.supplier_id || r.supplier_id === activeProfile.supplier_id),
             );
-            const filteredRfqs = filteredTableRecords('RFQ');
+            const rfqMetrics = computeRfqListMetrics(accessibleRfqs, transferredRfqLineIds);
+            const filteredRfqs = filterAndSortRfqs(accessibleRfqs, {
+              search: rfqSearchQuery,
+              statusFilter: rfqStatusFilter,
+              isStaff,
+              activeSupplierId: activeProfile.supplier_id,
+              supplierNameById: supplierName,
+              transferredLineIds: transferredRfqLineIds,
+            });
+            const hasActiveRfqFilters = Boolean(rfqSearchQuery.trim()) || rfqStatusFilter !== 'All';
+            const toggleRfqCardFilter = (target: RFQListFilterStatus) => {
+              setRfqStatusFilter((prev) => (prev === target ? 'All' : target));
+            };
 
             return (
               <div className="space-y-6">
@@ -6302,22 +6496,27 @@ export default function App() {
                   subtitle={
                     isStaff
                       ? 'Request quotes, review supplier pricing and SKUs, approve lines, and consolidate into Purchase Orders.'
-                      : 'Review incoming quote requests, enter supplier SKUs and unit prices, and track importer approval.'
+                      : 'Review incoming quote requests assigned to your company, submit pricing and packaging, and track approval.'
                   }
                   actions={
                     <>
                       {isStaff && has('approve') && (
                         <SFButton variant="outlineBlue" onClick={() => setShowConsolidator(true)}>
                           <span>Consolidate to PO</span>
-                          {heldConsolidationCount > 0 && (
+                          {rfqMetrics.readyToConsolidateLineCount > 0 && (
                             <span className="rounded-md bg-[#1660F6] px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
-                              {heldConsolidationCount} held
+                              {rfqMetrics.readyToConsolidateLineCount} held
                             </span>
                           )}
                         </SFButton>
                       )}
                       {isStaff && has('orders') && (
-                        <SFButton onClick={() => setActiveRFQ('new')}>
+                        <SFButton
+                          onClick={() => {
+                            setActivePOId(null);
+                            setActiveRFQ('new');
+                          }}
+                        >
                           <Plus className="h-3.5 w-3.5" /> New RFQ
                         </SFButton>
                       )}
@@ -6327,46 +6526,103 @@ export default function App() {
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <SummaryCard
-                    label="Active RFQs"
-                    value={allRfqs.length}
-                    sublabel={`${pendingQuoteCount} awaiting quotation`}
+                    label="Awaiting Quotation"
+                    value={rfqMetrics.awaitingQuotationCount}
+                    sublabel={
+                      rfqMetrics.awaitingQuotationCount === 0
+                        ? 'No open quotation requests'
+                        : rfqMetrics.awaitingQuotationCount === 1
+                        ? '1 RFQ with open quotation'
+                        : `${rfqMetrics.awaitingQuotationCount} RFQs with open quotation`
+                    }
                     icon={<ClipboardList className="h-5 w-5" />}
                     tone="blue"
+                    onClick={() => toggleRfqCardFilter('Awaiting Quotation')}
+                    className={
+                      rfqStatusFilter === 'Awaiting Quotation'
+                        ? 'ring-2 ring-[#1660F6]/40 border-[#1660F6]'
+                        : ''
+                    }
                   />
                   <SummaryCard
-                    label="Items Awaiting Approval"
-                    value={awaitingApprovalLines}
-                    sublabel={awaitingApprovalLines > 0 ? 'Quoted lines ready for decision' : 'All quoted lines reviewed'}
+                    label="Awaiting Approval"
+                    value={rfqMetrics.awaitingApprovalLineCount}
+                    sublabel={
+                      rfqMetrics.awaitingApprovalLineCount === 0
+                        ? 'All quoted lines reviewed'
+                        : `${rfqMetrics.awaitingApprovalLineCount} quoted line${
+                            rfqMetrics.awaitingApprovalLineCount === 1 ? '' : 's'
+                          } across ${rfqMetrics.awaitingApprovalRfqCount} RFQ${
+                            rfqMetrics.awaitingApprovalRfqCount === 1 ? '' : 's'
+                          }`
+                    }
                     icon={<Clock className="h-5 w-5" />}
-                    tone={awaitingApprovalLines > 0 ? 'amber' : 'slate'}
-                    onClick={() => setRfqStatusFilter('Open')}
+                    tone={rfqMetrics.awaitingApprovalLineCount > 0 ? 'amber' : 'slate'}
+                    onClick={() => toggleRfqCardFilter('Awaiting Approval')}
+                    className={
+                      rfqStatusFilter === 'Awaiting Approval'
+                        ? 'ring-2 ring-[#1660F6]/40 border-[#1660F6]'
+                        : ''
+                    }
                   />
                   <SummaryCard
-                    label="Held for PO Consolidation"
-                    value={heldConsolidationCount}
-                    sublabel={heldConsolidationCount > 0 ? 'Approved items ready to transfer' : 'No lines held'}
+                    label="Ready to Consolidate"
+                    value={rfqMetrics.readyToConsolidateLineCount}
+                    sublabel={
+                      rfqMetrics.readyToConsolidateLineCount === 0
+                        ? 'No lines held'
+                        : `${rfqMetrics.readyToConsolidateLineCount} approved line${
+                            rfqMetrics.readyToConsolidateLineCount === 1 ? '' : 's'
+                          } across ${rfqMetrics.readyToConsolidateRfqCount} RFQ${
+                            rfqMetrics.readyToConsolidateRfqCount === 1 ? '' : 's'
+                          }`
+                    }
                     icon={<ShoppingCart className="h-5 w-5" />}
-                    tone={heldConsolidationCount > 0 ? 'emerald' : 'slate'}
-                    onClick={isStaff && has('approve') ? () => setShowConsolidator(true) : undefined}
+                    tone={rfqMetrics.readyToConsolidateLineCount > 0 ? 'emerald' : 'slate'}
+                    onClick={() => toggleRfqCardFilter('Ready to Consolidate')}
+                    className={
+                      rfqStatusFilter === 'Ready to Consolidate'
+                        ? 'ring-2 ring-[#1660F6]/40 border-[#1660F6]'
+                        : ''
+                    }
                   />
                 </div>
 
                 <SurfaceCard>
                   <TableToolbar
-                    searchValue={searchQuery}
-                    onSearchChange={setSearchQuery}
-                    searchPlaceholder="Search RFQs by ref, SKU, title, or supplier..."
+                    searchValue={rfqSearchQuery}
+                    onSearchChange={setRfqSearchQuery}
+                    searchPlaceholder={
+                      isStaff
+                        ? 'Search RFQs by ref, SKU, title, or supplier...'
+                        : 'Search RFQs by ref, SKU, or title...'
+                    }
                   >
                     <select
                       value={rfqStatusFilter}
-                      onChange={(e) => setRfqStatusFilter(e.target.value as 'All' | 'Open' | 'Approved')}
+                      onChange={(e) => setRfqStatusFilter(e.target.value as RFQListFilterStatus)}
                       aria-label="Filter RFQs by status"
                       className="rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#334155]"
                     >
                       <option value="All">All Statuses</option>
-                      <option value="Open">Needs Review</option>
-                      <option value="Approved">Fully Approved</option>
+                      <option value="Awaiting Quotation">Awaiting Quotation</option>
+                      <option value="Awaiting Approval">Awaiting Approval</option>
+                      <option value="Ready to Consolidate">Ready to Consolidate</option>
+                      <option value="Converted">Converted</option>
+                      {isStaff && <option value="Draft">Draft</option>}
                     </select>
+                    {hasActiveRfqFilters && (
+                      <SFButton
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => {
+                          setRfqSearchQuery('');
+                          setRfqStatusFilter('All');
+                        }}
+                      >
+                        Clear filters
+                      </SFButton>
+                    )}
                   </TableToolbar>
 
                   <div className="sf-table-scroll">
@@ -6375,7 +6631,8 @@ export default function App() {
                         <tr>
                           <th className="px-5 py-3.5">Reference</th>
                           <th className="px-4 py-3.5">Title</th>
-                          <th className="px-4 py-3.5">Supplier</th>
+                          {isStaff && <th className="px-4 py-3.5">Supplier</th>}
+                          <th className="px-4 py-3.5">Respond By</th>
                           <th className="px-4 py-3.5 text-right">Approved / Total</th>
                           <th className="px-4 py-3.5 text-right">Quoted Total</th>
                           <th className="px-4 py-3.5">Status</th>
@@ -6384,47 +6641,83 @@ export default function App() {
                       </thead>
                       <tbody>
                         {filteredRfqs.map((rfq) => {
-                          const lines = rfq.rfq_lines || [];
-                          const appCount = lines.filter((l) => l.approval_status === 'Approved').length;
-                          const awaitingCount = lines.filter(
-                            (l) => Boolean(l.price && l.price.trim()) && l.approval_status !== 'Approved' && l.approval_status !== 'Rejected',
-                          ).length;
-                          const heldInRfq = lines.filter((l) =>
-                            isRfqLineHeldForConsolidation(l, transferredRfqLineIds),
-                          ).length;
+                          const flags = classifyRfqWorkflowFlags(rfq, transferredRfqLineIds);
+                          const quotedTotal = getRfqQuotedTotalDisplay(rfq);
+                          const linkedPos = getRfqLinkedPOs(rfq, visibleRecords);
+                          const nextAction = getRfqRowNextAction(rfq, {
+                            isStaff,
+                            canQuote: has('quote'),
+                            canApprove: has('approve'),
+                            transferredLineIds: transferredRfqLineIds,
+                            linkedPos,
+                          });
+
                           return (
-                            <tr key={rfq.id}>
+                            <tr
+                              key={rfq.id}
+                              onClick={() => {
+                                setActivePOId(null);
+                                setActiveRFQ(rfq);
+                              }}
+                              className="cursor-pointer hover:bg-[#F8FAFC] transition-colors"
+                            >
                               <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
                                 {rfq.reference}
                               </td>
                               <td className="px-4 py-3.5 font-medium text-[#0F172A]">{rfq.title}</td>
-                              <td className="px-4 py-3.5 text-[#475569]">{supplierName(rfq.supplier_id)}</td>
+                              {isStaff && (
+                                <td className="px-4 py-3.5 text-[#475569]">
+                                  {supplierName(rfq.supplier_id)}
+                                </td>
+                              )}
+                              <td className="px-4 py-3.5 font-mono-tabular text-[#475569] whitespace-nowrap">
+                                {formatCalendarDate(rfq.due)}
+                              </td>
                               <td className="px-4 py-3.5 text-right font-mono-tabular text-[#334155] whitespace-nowrap">
-                                <span>{appCount} / {lines.length}</span>
-                                {awaitingCount > 0 && (
+                                <span>
+                                  {flags.approvedLines} / {flags.totalLines}
+                                </span>
+                                {flags.awaitingApprovalLines > 0 && (
                                   <span className="ml-2 text-[11px] font-semibold text-[#A16207]">
-                                    {awaitingCount} to review
+                                    {flags.awaitingApprovalLines} to review
                                   </span>
                                 )}
-                                {heldInRfq > 0 && (
+                                {flags.heldLines > 0 && (
                                   <span className="ml-2 text-[11px] font-semibold text-[#1660F6]">
-                                    {heldInRfq} held
+                                    {flags.heldLines} held
                                   </span>
                                 )}
                               </td>
-                              <td className="px-4 py-3.5 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
-                                {rfq.currency} {Number(rfq.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              <td
+                                className={`px-4 py-3.5 text-right font-mono-tabular whitespace-nowrap ${
+                                  quotedTotal.hasQuote
+                                    ? 'font-semibold text-[#0F172A]'
+                                    : 'text-[#94A3B8]'
+                                }`}
+                              >
+                                {quotedTotal.text}
                               </td>
                               <td className="px-4 py-3.5 whitespace-nowrap">
-                                <StatusBadge status={rfq.status} />
+                                <StatusBadge status={flags.displayStatus} />
                               </td>
-                              <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                              <td
+                                className="px-5 py-3.5 text-right whitespace-nowrap"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <SFButton
                                   size="sm"
-                                  variant={(!isStaff && rfq.status === 'Awaiting Quotation') || (isStaff && awaitingCount > 0) ? 'primary' : 'outlineBlue'}
-                                  onClick={() => setActiveRFQ(rfq)}
+                                  variant={nextAction.variant}
+                                  onClick={() => {
+                                    if (nextAction.kind === 'view_po' && nextAction.targetPoId) {
+                                      setActiveRFQ(null);
+                                      setActivePOId(nextAction.targetPoId);
+                                    } else {
+                                      setActivePOId(null);
+                                      setActiveRFQ(rfq);
+                                    }
+                                  }}
                                 >
-                                  {isStaff ? (awaitingCount > 0 ? 'Review Quote' : 'Open') : 'Quote / View'}
+                                  {nextAction.label}
                                 </SFButton>
                               </td>
                             </tr>
@@ -6432,11 +6725,17 @@ export default function App() {
                         })}
                         {filteredRfqs.length === 0 && (
                           <tr>
-                            <td colSpan={7}>
+                            <td colSpan={isStaff ? 8 : 7}>
                               <EmptyState
                                 icon={<ClipboardList className="h-5 w-5" />}
                                 title="No RFQs match this filter"
-                                description="Try clearing your search or create a new RFQ to request pricing from a supplier."
+                                description={
+                                  hasActiveRfqFilters
+                                    ? 'Try clearing your search or status filter to view all accessible RFQs.'
+                                    : isStaff
+                                    ? 'Create a new RFQ to request pricing and packaging specs from a supplier.'
+                                    : 'No quote requests have been assigned to your company yet.'
+                                }
                               />
                             </td>
                           </tr>
@@ -7595,35 +7894,13 @@ export default function App() {
           )}
 
           {page === 'Deliverables & Zip' && activeProfile.role === 'importer' && <DeliverablesView />}
+              </>
+            )}
           </div>
         </main>
       </div>
 
       {/* Modals */}
-      {activeRFQ && (
-        <RFQModal
-          rfq={
-            activeRFQ === 'new'
-              ? null
-              : records.find((r) => r.id === activeRFQ.id) || activeRFQ
-          }
-          suppliers={visibleSuppliers}
-          catalogue={visibleProducts}
-          priceHistory={priceHistory}
-          skuLandedCostHistory={isStaff ? skuCostHistory : []}
-          transferredPoRefByLineId={transferredPoRefByRfqLineId}
-          isStaff={isStaff}
-          canWrite={has('orders')}
-          canApprove={has('approve')}
-          canQuote={has('quote')}
-          currentUserName={activeProfile.name}
-          onClose={() => setActiveRFQ(null)}
-          onOpenConsolidator={isStaff && has('approve') ? () => setShowConsolidator(true) : undefined}
-          onSaveRFQ={handleSaveRFQ}
-          onApproveLines={handleApproveRFQLines}
-        />
-      )}
-
       {showConsolidator && (
         <ConsolidatePOModal
           rfqs={visibleRecords.filter((r) => r.kind === 'RFQ')}
@@ -7672,54 +7949,6 @@ export default function App() {
               ? handleDeleteAllocation
               : undefined
           }
-        />
-      )}
-
-      {activePO && (
-        <PODetailModal
-          po={activePO}
-          supplier={suppliers.find((s) => s.id === activePO.supplier_id)}
-          catalogue={visibleProducts}
-          messages={messages.filter((m) => m.record_id === activePO.id)}
-          activity={visibleActivity}
-          allocations={allocations}
-          linkedCustomDocs={getCustomDocsForRecord(activePO.id, visibleCustomDocs, customDocLinkIndex, 'PO')}
-          recordById={visibleRecordById}
-          isStaff={isStaff}
-          canWriteOrders={has('orders')}
-          canConfirm={has('confirm') || (isStaff && has('orders'))}
-          canChat={has('chat')}
-          canConsolidateFreight={isStaff ? has('shipping') || has('orders') : canSupplierShip}
-          viewerTimezone={viewerLocation.timezone}
-          currentUserName={activeProfile.name}
-          onClose={() => setActivePOId(null)}
-          onUpdateLines={handleUpdatePOLines}
-          onConfirmLines={handleConfirmPOLines}
-          onUpdateProduction={handleUpdatePOProduction}
-          onMoveReadyToShipments={handleMoveReadyItemsToShipments}
-          onOpenConsolidateFreight={(po, preselectedIds) => {
-            setFreightConsolidatorConfig({
-              initialPO: po,
-              initialLineIds: preselectedIds,
-              initialTargetMode: 'existing',
-              lockMode: 'existing',
-            });
-          }}
-          onOpenCustomDoc={(docId, recId) => openCustomDocsForRecord(recId, docId)}
-          onViewAllCustomDocs={(recId) => openCustomDocsForRecord(recId)}
-          onSendMessage={handleSendMessage}
-          onLogDocument={(docType, docNum, po) => {
-            logActivity(
-              'Document',
-              po.id,
-              po.reference,
-              'DOCUMENT_EXPORTED',
-              `Generated ${docType} (${docNum}) for ${po.reference}.`,
-              po.supplier_id,
-            );
-            notify(`Downloaded ${docType} PDF.`);
-          }}
-          onRepairPlaceholderSku={handleRepairPoPlaceholderSku}
         />
       )}
 

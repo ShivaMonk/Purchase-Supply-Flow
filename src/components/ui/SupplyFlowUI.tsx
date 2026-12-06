@@ -126,7 +126,14 @@ export const StatusBadge: React.FC<{
   );
 };
 
-export type SFButtonVariant = 'primary' | 'outlineBlue' | 'secondary' | 'danger' | 'subtleDanger';
+export type SFButtonVariant =
+  | 'primary'
+  | 'outlineBlue'
+  | 'secondary'
+  | 'success'
+  | 'ghost'
+  | 'danger'
+  | 'subtleDanger';
 
 const BUTTON_VARIANTS: Record<SFButtonVariant, string> = {
   primary:
@@ -135,6 +142,10 @@ const BUTTON_VARIANTS: Record<SFButtonVariant, string> = {
     'bg-white text-[#1660F6] border border-[#CBD5E1] hover:bg-[#EFF6FF] hover:border-[#93C5FD]',
   secondary:
     'bg-white text-[#334155] border border-[#CBD5E1] hover:bg-[#F8FAFC] hover:border-[#94A3B8]',
+  success:
+    'bg-[#15803D] text-white border border-transparent hover:bg-[#166534] shadow-[0_1px_2px_rgba(21,128,61,0.2)]',
+  ghost:
+    'bg-transparent text-[#475569] border border-transparent hover:bg-[#F1F5F9] hover:text-[#0F172A]',
   danger:
     'bg-[#DC2626] text-white border border-transparent hover:bg-[#B91C1C]',
   subtleDanger:

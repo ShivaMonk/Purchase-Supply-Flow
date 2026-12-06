@@ -1,6 +1,35 @@
 import React, { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Clock, Download, Expand, FileUp, ImageOff, ImagePlus, Layers, Plus, Trash2, X } from 'lucide-react';
-import { calculateLineMetrics, formatPlainScaled, moneyText, summarizeRFQLines } from '../lib/calculations';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Box,
+  Check,
+  CheckCircle2,
+  Clock,
+  Download,
+  Expand,
+  ExternalLink,
+  FileText,
+  FileUp,
+  History,
+  ImageOff,
+  ImagePlus,
+  Layers,
+  Lock,
+  Package,
+  Pencil,
+  Plus,
+  Send,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  calculateLineMetrics,
+  formatPlainScaled,
+  moneyText,
+  summarizeRFQLines,
+} from '../lib/calculations';
 import {
   applyResolvedRfqLineSkuForApproval,
   buildRfqAutoPopulateFromProduct,
@@ -15,7 +44,15 @@ import {
 import { formatFileSize, triggerAuthorizedDownload, uploadFileChunked } from '../lib/fileUpload';
 import { isRfqLineQuoted } from '../lib/procurementWorkflow';
 import type { RFQApprovalTransferMode } from '../lib/rfqConsolidation';
+import {
+  classifyRfqWorkflowFlags,
+  getRfqLineStatusInfo,
+  getRfqQuotedTotalDisplay,
+  type LinkedPoSummary,
+} from '../lib/rfqViewHelpers';
+import { formatCalendarDate, formatDateTimeInTimezone } from '../lib/timezone';
 import type {
+  ActivityEntry,
   CatalogueProduct,
   CurrencyCode,
   MediaAttachment,
@@ -26,7 +63,14 @@ import type {
   Supplier,
 } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
-import { SFBanner, SFButton, StatusBadge } from './ui/SupplyFlowUI';
+import {
+  EmptyState,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SurfaceCard,
+  UnderlineTabs,
+} from './ui/SupplyFlowUI';
 
 interface RFQModalProps {
   rfq: SFRecord | null;
@@ -35,12 +79,16 @@ interface RFQModalProps {
   priceHistory: PriceHistoryEntry[];
   skuLandedCostHistory?: SkuLandedCostHistoryEntry[];
   transferredPoRefByLineId?: Map<string, string>;
+  linkedPos?: LinkedPoSummary[];
+  activity?: ActivityEntry[];
+  viewerTimezone?: string;
   isStaff: boolean;
   canWrite: boolean;
   canApprove: boolean;
   canQuote: boolean;
   currentUserName: string;
   onClose: () => void;
+  onOpenPO?: (poId: string) => void;
   onOpenConsolidator?: () => void;
   onSaveRFQ: (rfqData: {
     id?: string;
@@ -63,6 +111,8 @@ interface RFQModalProps {
   ) => void;
 }
 
+type RFQDetailTab = 'lines' | 'details';
+
 export const RFQModal: React.FC<RFQModalProps> = ({
   rfq,
   suppliers,
@@ -70,17 +120,23 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   priceHistory,
   skuLandedCostHistory = [],
   transferredPoRefByLineId,
+  linkedPos = [],
+  activity = [],
+  viewerTimezone,
   isStaff,
   canWrite,
   canApprove,
   canQuote,
   currentUserName,
   onClose,
+  onOpenPO,
   onOpenConsolidator,
   onSaveRFQ,
   onApproveLines,
 }) => {
-  const [reference, setReference] = useState(rfq?.reference || `RFQ-2026-${Math.floor(210 + Math.random() * 80)}`);
+  const [reference, setReference] = useState(
+    rfq?.reference || `RFQ-2026-${Math.floor(210 + Math.random() * 80)}`,
+  );
   const [title, setTitle] = useState(rfq?.title || '');
   const [supplierId, setSupplierId] = useState(rfq?.supplier_id || suppliers[0]?.id || '');
   const [currency, setCurrency] = useState<CurrencyCode>(rfq?.currency || 'USD');
@@ -107,6 +163,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
           },
         ],
   );
+  const [activeTab, setActiveTab] = useState<RFQDetailTab>('lines');
+  const [activeLineIndex, setActiveLineIndex] = useState<number>(0);
+  const [isEditingMeta, setIsEditingMeta] = useState<boolean>(!rfq);
   const [selectedLineIds, setSelectedLineIds] = useState<Set<string>>(new Set());
   const [activeSuggestIndex, setActiveSuggestIndex] = useState<number | null>(null);
   const [negotiateNoteInput, setNegotiateNoteInput] = useState('');
@@ -126,23 +185,52 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   }, [rfq?.id, rfq?.updated_at, rfq?.rfq_lines]);
 
   React.useEffect(() => {
-    if (rfq?.rfq_lines?.length) {
-      setLines(rfq.rfq_lines.map((l) => ({ ...l })));
+    if (rfq) {
+      setReference(rfq.reference);
+      setTitle(rfq.title);
+      setSupplierId(rfq.supplier_id);
+      setCurrency(rfq.currency);
+      setDue(rfq.due || '');
+      setDetails(rfq.details || '');
+      if (rfq.rfq_lines?.length) {
+        setLines(rfq.rfq_lines.map((l) => ({ ...l })));
+      }
+      setIsEditingMeta(false);
+    } else {
+      setIsEditingMeta(true);
     }
     setPhotoUnavailableByLineId({});
     setEditedInternalSkuLineIds(new Set());
     setSkuError('');
+    setImageError('');
+    setActiveLineIndex(0);
   }, [rfq?.id, rfq?.updated_at]);
+
+  // Keep activeLineIndex within bounds if lines change
+  const safeActiveIndex = Math.min(Math.max(0, activeLineIndex), Math.max(0, lines.length - 1));
+  const activeLine = lines[safeActiveIndex] || null;
 
   const rfqLocked = Boolean(rfq && ['Closed', 'Cancelled', 'Converted'].includes(rfq.status));
   const requestEditable = isStaff && canWrite && (!rfq || !rfqLocked);
   const quoteEditable = !isStaff && canQuote && Boolean(rfq) && !rfqLocked;
+  const isReadOnlyViewer = !requestEditable && !quoteEditable;
 
   const isLineTransferred = (line: RFQLine) =>
     Boolean(line.consolidated_po_id) || Boolean(transferredPoRefByLineId?.has(line.id));
 
   const getLinePoRef = (line: RFQLine) =>
     transferredPoRefByLineId?.get(line.id) || (line.consolidated_po_id ? 'PO' : undefined);
+
+  const transferredLineIdSet = useMemo(() => {
+    const set = new Set<string>();
+    if (transferredPoRefByLineId) {
+      for (const k of transferredPoRefByLineId.keys()) set.add(k);
+    }
+    for (const l of lines) {
+      if (l.consolidated_po_id) set.add(l.id);
+    }
+    return set;
+  }, [lines, transferredPoRefByLineId]);
 
   const selectableLines = useMemo(
     () => lines.filter((l) => !isLineTransferred(l)),
@@ -167,6 +255,34 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     return [...selectedLineIds].filter((id) => selectableIdSet.has(id));
   }, [selectedLineIds, selectableLines]);
 
+  const workflowFlags = useMemo(() => {
+    if (!rfq) {
+      return {
+        displayStatus: 'Draft',
+        isConverted: false,
+        needsSupplierQuote: false,
+        needsImporterApproval: false,
+        readyToConsolidate: false,
+      };
+    }
+    return classifyRfqWorkflowFlags(
+      { ...rfq, rfq_lines: lines },
+      transferredLineIdSet,
+    );
+  }, [rfq, lines, transferredLineIdSet]);
+
+  const supplierNameDisplay = useMemo(() => {
+    const found = suppliers.find((s) => s.id === supplierId);
+    return found?.name || rfq?.supplier_id || 'Unassigned supplier';
+  }, [suppliers, supplierId, rfq?.supplier_id]);
+
+  const rfqAuditEntries = useMemo(() => {
+    if (!rfq) return [];
+    return activity
+      .filter((a) => a.entity_id === rfq.id || (rfq.reference && a.entity_ref === rfq.reference))
+      .sort((a, b) => Date.parse(b.happened_at || '') - Date.parse(a.happened_at || ''));
+  }, [activity, rfq]);
+
   const findMatchedProduct = (line: RFQLine): CatalogueProduct | undefined => {
     if (line.product_id) {
       const byId = catalogue.find((p) => p.id === line.product_id);
@@ -185,6 +301,24 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   };
 
   const summary = useMemo(() => summarizeRFQLines(lines), [lines]);
+  const quotedTotalDisplay = useMemo(
+    () =>
+      getRfqQuotedTotalDisplay({
+        id: rfq?.id || 'draft',
+        kind: 'RFQ',
+        reference,
+        title,
+        supplier_id: supplierId,
+        currency,
+        amount: '0',
+        status: rfq?.status || 'Draft',
+        progress: rfq?.progress ?? 0,
+        created_at: rfq?.created_at || '',
+        updated_at: rfq?.updated_at || '',
+        rfq_lines: lines,
+      }),
+    [rfq?.id, rfq?.status, rfq?.progress, rfq?.created_at, rfq?.updated_at, reference, title, supplierId, currency, lines],
+  );
 
   const [uploadingPhotoIdx, setUploadingPhotoIdx] = useState<number | null>(null);
   const [uploadingDocIdx, setUploadingDocIdx] = useState<number | null>(null);
@@ -256,7 +390,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     try {
       await triggerAuthorizedDownload(photo.url, photo.name, { recordId: rfq?.id || null });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Image unavailable — ask the importer to re-upload.';
+      const msg =
+        err instanceof Error ? err.message : 'Image unavailable — ask the importer to re-upload.';
       if (msg.toLowerCase().includes('unavailable') || msg.toLowerCase().includes('missing')) {
         setPhotoUnavailableByLineId((prev) => ({ ...prev, [lineId]: true }));
       }
@@ -269,7 +404,6 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   const findPreviousPrice = (sku: string) => {
     const clean = normalizeSku(sku);
     if (!clean) return null;
-    // Prefer confirmed PO purchase history entries over unapproved RFQs
     const matches = priceHistory
       .filter((h) => normalizeSku(h.internal_sku) === clean && h.source_type === 'PO' && h.confirmed_po !== false)
       .sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
@@ -356,6 +490,7 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   };
 
   const addLine = () => {
+    const nextIdx = lines.length;
     setLines((prev) => [
       ...prev,
       {
@@ -374,6 +509,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
         approval_status: 'Pending',
       },
     ]);
+    setActiveLineIndex(nextIdx);
+  };
+
+  const removeLine = (index: number) => {
+    if (lines.length <= 1) return;
+    const removed = lines[index];
+    setLines((prev) => prev.filter((_, i) => i !== index));
+    if (removed) {
+      setSelectedLineIds((prev) => {
+        const next = new Set(prev);
+        next.delete(removed.id);
+        return next;
+      });
+    }
+    setActiveLineIndex((curr) => Math.max(0, Math.min(curr, lines.length - 2)));
   };
 
   const toggleSelectLine = (line: RFQLine) => {
@@ -384,14 +534,26 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     setSelectedLineIds(next);
   };
 
-  const buildApprovalLineOverrides = (targetIds: string[]): {
-    ok: true;
-    resolvedById: Map<string, RFQLine>;
-    overridesById: Record<string, RfqLineApprovalOverride>;
-  } | {
-    ok: false;
-    error: string;
-  } => {
+  const toggleSelectAllAvailable = () => {
+    if (activeSelectedIds.length === selectableLines.length) {
+      setSelectedLineIds(new Set());
+    } else {
+      setSelectedLineIds(new Set(selectableLines.map((l) => l.id)));
+    }
+  };
+
+  const buildApprovalLineOverrides = (
+    targetIds: string[],
+  ):
+    | {
+        ok: true;
+        resolvedById: Map<string, RFQLine>;
+        overridesById: Record<string, RfqLineApprovalOverride>;
+      }
+    | {
+        ok: false;
+        error: string;
+      } => {
     const resolvedById = new Map<string, RFQLine>();
     const overridesById: Record<string, RfqLineApprovalOverride> = {};
 
@@ -459,7 +621,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
               approved_by: currentUserName,
               approved_at: new Date().toISOString(),
-              negotiation_note: decision === 'Negotiate' ? negotiateNoteInput.trim() || l.negotiation_note : l.negotiation_note,
+              negotiation_note:
+                decision === 'Negotiate'
+                  ? negotiateNoteInput.trim() || l.negotiation_note
+                  : l.negotiation_note,
             }
           : l,
       ),
@@ -510,7 +675,10 @@ export const RFQModal: React.FC<RFQModalProps> = ({
               approved_qty: decision === 'Approved' ? l.approved_qty || l.quantity : undefined,
               approved_by: currentUserName,
               approved_at: new Date().toISOString(),
-              negotiation_note: decision === 'Negotiate' ? negotiateNoteInput.trim() || l.negotiation_note : l.negotiation_note,
+              negotiation_note:
+                decision === 'Negotiate'
+                  ? negotiateNoteInput.trim() || l.negotiation_note
+                  : l.negotiation_note,
             }
           : l,
       ),
@@ -537,6 +705,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
       const missingIdx = lines.findIndex((l) => isNewProductLine(l) && !String(l.supplier_sku || '').trim());
       if (missingIdx !== -1) {
         const missingLine = lines[missingIdx];
+        setActiveLineIndex(missingIdx);
+        setActiveTab('lines');
         setSkuError(
           `Line ${missingIdx + 1} (${missingLine.description || missingLine.internal_sku || 'New Product'}) is a new product — please enter your Supplier SKU before submitting your quotation.`,
         );
@@ -544,6 +714,8 @@ export const RFQModal: React.FC<RFQModalProps> = ({
       }
       const placeholderSupIdx = lines.findIndex((l) => isNewSkuPlaceholder(l.supplier_sku));
       if (placeholderSupIdx !== -1) {
+        setActiveLineIndex(placeholderSupIdx);
+        setActiveTab('lines');
         setSkuError(
           `Line ${placeholderSupIdx + 1}: Supplier SKU cannot be a placeholder ("new" / "New SKU"). Please enter your actual factory/supplier SKU.`,
         );
@@ -551,7 +723,9 @@ export const RFQModal: React.FC<RFQModalProps> = ({
       }
       const anyPriced = lines.some((l) => isRfqLineQuoted(l));
       if (!anyPriced) {
-        setSkuError('Enter at least one valid unit price (> 0) before submitting your quotation, or use Save Quote Draft.');
+        setSkuError(
+          'Enter at least one valid unit price (> 0) before submitting your quotation, or use Save Quote Draft.',
+        );
         return;
       }
     }
@@ -590,57 +764,253 @@ export const RFQModal: React.FC<RFQModalProps> = ({
     });
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
-        <div className="flex items-start justify-between gap-4 border-b border-[#EEF2F6] pb-3.5">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-bold text-[#0F172A]">
-                {rfq ? `RFQ · ${rfq.reference}` : '+ New RFQ'}
-              </h2>
-              {rfq?.status && <StatusBadge status={rfq.status} />}
-            </div>
-            <p className="mt-0.5 text-xs text-[#64748B]">
-              {isStaff
-                ? 'Importer manages Internal SKUs; Supplier enters Supplier SKUs (required for new products) and unit quotes.'
-                : 'Enter your Supplier SKU (required for new products) and quoted unit price for each line.'}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+  // Precompute active line inspection helpers
+  const activeLineTransferred = activeLine ? isLineTransferred(activeLine) : false;
+  const activeLinePoRef = activeLine ? getLinePoRef(activeLine) : undefined;
+  const activeLineEditable = Boolean(activeLine && !activeLineTransferred && (requestEditable || quoteEditable));
+  const activeLineCanEditRequest = Boolean(activeLine && !activeLineTransferred && requestEditable);
+  const activeLineCanEditQuote = Boolean(activeLine && !activeLineTransferred && quoteEditable);
+  const activeLineStatusInfo = activeLine
+    ? getRfqLineStatusInfo(activeLine, activeLinePoRef)
+    : null;
+  const activeLineMetrics = activeLine
+    ? calculateLineMetrics({
+        quantity: activeLine.quantity,
+        unit_price: activeLine.price || '0',
+        units_per_carton: activeLine.units_per_carton || 1,
+        carton_cbm: activeLine.carton_cbm || '0',
+        carton_gross_kg: activeLine.carton_gross_kg || '0',
+        carton_net_kg: activeLine.carton_net_kg || '0',
+      })
+    : null;
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitRfqWithStatus(false);
-          }}
-          className="space-y-4"
+  const activeLineMatchedProduct = activeLine ? findMatchedProduct(activeLine) : undefined;
+  const activeLineIsNewProduct = activeLine ? !activeLineMatchedProduct : false;
+  const activeLineIsNewSupplier = activeLine ? isNewSupplierForExistingProduct(activeLine) : false;
+  const activeLinePrevPrice = activeLine ? findPreviousPrice(activeLine.internal_sku) : null;
+  const activeLineLandedCost =
+    isStaff && activeLine ? getLatestLandedCostForSku(activeLine.internal_sku) : null;
+
+  const activeLineSkuResolution =
+    isStaff && activeLine
+      ? resolveRfqLineInternalSku({
+          line: activeLine,
+          catalogue,
+          startedAsPlaceholder:
+            originalPlaceholderLineIds.has(activeLine.id) || isNewSkuPlaceholder(activeLine.internal_sku),
+        })
+      : null;
+
+  const activeLineConflict =
+    isStaff && activeLine && !activeLineTransferred
+      ? activeLineSkuResolution?.conflictingCatalogueProduct ||
+        (isNewSkuPlaceholder(activeLine.internal_sku) && activeLine.supplier_sku?.trim()
+          ? findSupplierSkuConflict(
+              catalogue,
+              supplierId,
+              activeLine.supplier_sku,
+              activeLine.internal_sku,
+              activeLine.product_id || undefined,
+            )?.conflictingProduct || null
+          : null)
+      : null;
+
+  const activeLineProposedSku =
+    isStaff &&
+    activeLine &&
+    !activeLineTransferred &&
+    activeLineSkuResolution?.isProposedFromSupplier
+      ? activeLineSkuResolution.proposedInternalSku
+      : undefined;
+
+  const activeLineHasEditedSku = activeLine ? editedInternalSkuLineIds.has(activeLine.id) : false;
+  const activeLineSuggestions =
+    activeLineCanEditRequest && activeSuggestIndex === safeActiveIndex && activeLine
+      ? getSuggestions(activeLine.internal_sku || activeLine.description)
+      : [];
+
+  const headerSubtitle = isStaff
+    ? canWrite || canApprove
+      ? 'Importer manages Internal SKUs; Supplier enters Supplier SKUs (required for new products) and unit quotes.'
+      : 'Read-only view of this RFQ, supplier quotations, packaging specifications, and linked Purchase Orders.'
+    : canQuote
+    ? 'Enter Supplier SKUs (required for new products), unit quotes, packaging, and lead times, then submit your quotation.'
+    : 'Read-only view of this RFQ assigned to your company.';
+
+  return (
+    <div className="space-y-5">
+      {/* Top Breadcrumb + Header Bar */}
+      <div className="space-y-2.5">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#475569] hover:text-[#1660F6] transition-colors cursor-pointer"
         >
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-            <label className="block text-xs font-medium text-[#334155]">
-              RFQ Reference *
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>Back to RFQs</span>
+        </button>
+
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h1 className="text-[22px] sm:text-[24px] leading-tight font-bold tracking-tight text-[#0F172A]">
+                {rfq ? (
+                  <>
+                    <span className="font-mono-tabular">RFQ {reference}</span>
+                    {title ? (
+                      <>
+                        <span className="mx-2 font-normal text-[#CBD5E1]">|</span>
+                        <span>{title}</span>
+                      </>
+                    ) : null}
+                  </>
+                ) : (
+                  'New Request for Quotation'
+                )}
+              </h1>
+              <StatusBadge status={workflowFlags.displayStatus} />
+              {isReadOnlyViewer && rfq && !rfqLocked && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-[#F1F5F9] px-2 py-0.5 text-[11px] font-semibold text-[#475569]">
+                  <Lock className="h-3 w-3" /> Read-only
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-[13px] text-[#64748B]">{headerSubtitle}</p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {linkedPos.length > 0 && onOpenPO && (
+              <>
+                <SFButton variant="primary" onClick={() => onOpenPO(linkedPos[0].id)}>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                  <span>View {linkedPos[0].reference}</span>
+                </SFButton>
+                {linkedPos.slice(1, 3).map((po) => (
+                  <SFButton
+                    key={po.id}
+                    variant="outlineBlue"
+                    onClick={() => onOpenPO(po.id)}
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    <span>{po.reference}</span>
+                  </SFButton>
+                ))}
+              </>
+            )}
+
+            {isStaff && canApprove && heldCount > 0 && onOpenConsolidator && (
+              <SFButton variant="outlineBlue" onClick={onOpenConsolidator}>
+                <Layers className="h-3.5 w-3.5" />
+                <span>Consolidate Held ({heldCount})</span>
+              </SFButton>
+            )}
+
+            {quoteEditable && (
+              <SFButton variant="primary" onClick={() => submitRfqWithStatus(false)}>
+                <Send className="h-3.5 w-3.5" />
+                <span>Submit Quote</span>
+              </SFButton>
+            )}
+
+            {rfq && isStaff && canWrite && (
+              <SFButton
+                variant="secondary"
+                disabled={rfqLocked}
+                title={rfqLocked ? 'Converted or closed RFQs cannot be edited' : 'Edit RFQ header details'}
+                onClick={() => {
+                  setActiveTab('details');
+                  setIsEditingMeta(true);
+                }}
+              >
+                <Pencil className="h-3.5 w-3.5" />
+                <span>Edit RFQ</span>
+              </SFButton>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 4-Column Metadata Card (Existing RFQ) OR Inline Header Editor (New RFQ) */}
+      {rfq && !isEditingMeta ? (
+        <SurfaceCard className="px-5 py-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[#64748B]">Supplier</div>
+              <div className="mt-0.5 text-sm font-semibold text-[#0F172A] truncate">
+                {supplierNameDisplay}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[#64748B]">Currency</div>
+              <div className="mt-0.5 text-sm font-semibold font-mono-tabular text-[#0F172A]">
+                {currency}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[#64748B]">Respond By</div>
+              <div className="mt-0.5 text-sm font-semibold font-mono-tabular text-[#0F172A]">
+                {formatCalendarDate(due)}
+              </div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium text-[#64748B]">Status</div>
+              <div className="mt-1">
+                <StatusBadge status={workflowFlags.displayStatus} />
+              </div>
+            </div>
+          </div>
+        </SurfaceCard>
+      ) : (
+        <SurfaceCard className="p-5 space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-bold text-[#0F172A]">
+                {rfq ? 'Edit RFQ Details' : 'RFQ Header Information'}
+              </h2>
+              <p className="text-xs text-[#64748B]">
+                Assign supplier, quotation currency, and response deadline.
+              </p>
+            </div>
+            {rfq && (
+              <SFButton variant="ghost" size="sm" onClick={() => setIsEditingMeta(false)}>
+                Done Editing Header
+              </SFButton>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <div>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                RFQ Reference *
+              </label>
               <input
-                required
                 disabled={!requestEditable}
                 value={reference}
                 onChange={(e) => setReference(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                placeholder="RFQ-2026-225"
+                className="w-full rounded-lg border border-[#D5DFEC] bg-white px-3 py-2 text-xs font-mono-tabular text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
               />
-            </label>
-            <label className="block text-xs font-medium text-[#334155]">
-              Supplier *
+            </div>
+            <div className="lg:col-span-2">
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                RFQ Title *
+              </label>
+              <input
+                disabled={!requestEditable}
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="e.g. Q3 Fitness Equipment Restock"
+                className="w-full rounded-lg border border-[#D5DFEC] bg-white px-3 py-2 text-xs text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                Supplier *
+              </label>
               <select
-                disabled={!requestEditable || Boolean(rfq)}
+                disabled={!requestEditable}
                 value={supplierId}
                 onChange={(e) => setSupplierId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
+                className="w-full rounded-lg border border-[#D5DFEC] bg-white px-3 py-2 text-xs text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
               >
                 {suppliers.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -648,1011 +1018,1429 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="block text-xs font-medium text-[#334155]">
-              Currency
-              <select
-                disabled={!requestEditable}
-                value={currency}
-                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
-              >
-                <option value="USD">USD</option>
-                <option value="NZD">NZD</option>
-                <option value="CNY">CNY</option>
-              </select>
-            </label>
-            <label className="block text-xs font-medium text-[#334155]">
-              Respond By
-              <input
-                type="date"
-                disabled={!requestEditable}
-                value={due}
-                onChange={(e) => setDue(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
-              />
-            </label>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                  Currency
+                </label>
+                <select
+                  disabled={!requestEditable}
+                  value={currency}
+                  onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                  className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-2 text-xs font-mono-tabular text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
+                >
+                  <option value="USD">USD</option>
+                  <option value="NZD">NZD</option>
+                  <option value="CNY">CNY</option>
+                  <option value="EUR">EUR</option>
+                  <option value="AUD">AUD</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                  Respond By
+                </label>
+                <input
+                  type="date"
+                  disabled={!requestEditable}
+                  value={due}
+                  onChange={(e) => setDue(e.target.value)}
+                  className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2 py-2 text-xs font-mono-tabular text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
+                />
+              </div>
+            </div>
           </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <label className="block text-xs font-medium text-[#334155]">
-              RFQ Title *
-              <input
-                required
-                disabled={!requestEditable}
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder="Q1 Marine Electrical & Hardware Sourcing"
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
-              />
+          <div>
+            <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+              Request Instructions / Notes
             </label>
-            <label className="block text-xs font-medium text-[#334155]">
-              Notes
-              <input
-                disabled={!requestEditable && !quoteEditable}
-                value={details}
-                onChange={(e) => setDetails(e.target.value)}
-                placeholder="Incoterms, packaging requirements, or target lead time"
-                className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-2 text-sm disabled:bg-[#F8FAFC]"
-              />
-            </label>
+            <textarea
+              rows={2}
+              disabled={!requestEditable}
+              value={details}
+              onChange={(e) => setDetails(e.target.value)}
+              placeholder="Packaging expectations, target shipment window, Incoterms, or special instructions..."
+              className="w-full rounded-lg border border-[#D5DFEC] bg-white px-3 py-2 text-xs text-[#0F172A] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
+            />
           </div>
+        </SurfaceCard>
+      )}
 
-          {imageError && <SFBanner tone="error">{imageError}</SFBanner>}
-          {skuError && <SFBanner tone="error">{skuError}</SFBanner>}
+      {/* Alerts / Validation Errors */}
+      {skuError && (
+        <SFBanner tone="error" title="Action required" onDismiss={() => setSkuError('')}>
+          {skuError}
+        </SFBanner>
+      )}
+      {imageError && (
+        <SFBanner tone="warning" title="Attachment notice" onDismiss={() => setImageError('')}>
+          {imageError}
+        </SFBanner>
+      )}
 
-          {isStaff && canApprove && rfq && (
-            <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-[#F6F8FC] px-4 py-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-[#334155]">
-                  <SFButton
-                    size="sm"
-                    variant="secondary"
-                    disabled={selectableLines.length === 0}
-                    onClick={() => {
-                      const allChecked =
-                        selectableLines.length > 0 &&
-                        selectableLines.every((l) => selectedLineIds.has(l.id));
-                      setSelectedLineIds(
-                        allChecked ? new Set() : new Set(selectableLines.map((l) => l.id)),
-                      );
-                    }}
+      {/* Tabs: Line Items | RFQ Details */}
+      <UnderlineTabs<RFQDetailTab>
+        activeKey={activeTab}
+        onChange={setActiveTab}
+        tabs={[
+          { key: 'lines', label: 'Line Items', count: lines.length },
+          {
+            key: 'details',
+            label: 'RFQ Details',
+            count: rfqAuditEntries.length > 0 ? rfqAuditEntries.length : undefined,
+          },
+        ]}
+        rightSlot={
+          activeTab === 'lines' && requestEditable ? (
+            <SFButton variant="outlineBlue" size="sm" onClick={addLine}>
+              <Plus className="h-3.5 w-3.5" /> Add Product Line
+            </SFButton>
+          ) : undefined
+        }
+      />
+
+      {/* TAB 1: LINE ITEMS */}
+      {activeTab === 'lines' && (
+        <div className="space-y-4">
+          {/* Bulk Approval & Consolidation Bar (Importer Approvers) */}
+          {isStaff && canApprove && rfq && selectableLines.length > 0 && (
+            <SurfaceCard className="px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={toggleSelectAllAvailable}
+                    className="inline-flex items-center gap-1.5 font-semibold text-[#1660F6] hover:underline cursor-pointer"
                   >
-                    {selectableLines.length > 0 && selectableLines.every((l) => selectedLineIds.has(l.id))
-                      ? 'Deselect All'
-                      : 'Select Available Lines'}
-                  </SFButton>
-                  <span className="font-mono-tabular">
-                    {activeSelectedIds.length} selected · {heldCount} held · {movedCount} in PO
+                    {activeSelectedIds.length === selectableLines.length
+                      ? 'Clear selection'
+                      : `Select all eligible (${selectableLines.length})`}
+                  </button>
+                  <span className="font-mono-tabular font-semibold text-[#0F172A]">
+                    {activeSelectedIds.length} selected
+                  </span>
+                  <span className="text-[#CBD5E1]">·</span>
+                  <span className="text-[#64748B] font-mono-tabular">
+                    {heldCount} held · {movedCount} moved to PO
                   </span>
                 </div>
-                {heldCount > 0 && onOpenConsolidator && (
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    value={negotiateNoteInput}
+                    onChange={(e) => setNegotiateNoteInput(e.target.value)}
+                    placeholder="Negotiation note (optional)..."
+                    className="w-48 sm:w-56 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8]"
+                  />
                   <SFButton
                     size="sm"
                     variant="outlineBlue"
-                    onClick={() => {
-                      onClose();
-                      onOpenConsolidator();
-                    }}
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={() => handleBulkDecision('Approved', 'hold')}
                   >
-                    <Layers className="h-3.5 w-3.5" /> Consolidate Held Lines to PO
+                    <Layers className="h-3.5 w-3.5" />
+                    <span>Approve for Consolidation ({activeSelectedIds.length})</span>
                   </SFButton>
-                )}
+                  <SFButton
+                    size="sm"
+                    variant="primary"
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={() => handleBulkDecision('Approved', 'immediate')}
+                  >
+                    <ShoppingCart className="h-3.5 w-3.5" />
+                    <span>Approve & Move to PO ({activeSelectedIds.length})</span>
+                  </SFButton>
+                  <SFButton
+                    size="sm"
+                    variant="secondary"
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={() => handleBulkDecision('Negotiate')}
+                  >
+                    Negotiate
+                  </SFButton>
+                  <SFButton
+                    size="sm"
+                    variant="subtleDanger"
+                    disabled={activeSelectedIds.length === 0}
+                    onClick={() => handleBulkDecision('Rejected')}
+                  >
+                    Reject
+                  </SFButton>
+                </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <input
-                  value={negotiateNoteInput}
-                  onChange={(e) => setNegotiateNoteInput(e.target.value)}
-                  placeholder="Optional negotiation / counter-offer note..."
-                  className="rounded-lg border border-[#D5DFEC] bg-white px-3 py-1.5 text-xs min-w-[210px] flex-1 max-w-xs"
-                />
-                <SFButton
-                  size="sm"
-                  variant="primary"
-                  disabled={activeSelectedIds.length === 0}
-                  onClick={() => handleBulkDecision('Approved', 'hold')}
-                >
-                  <Clock className="h-3.5 w-3.5" /> Approve for Consolidation ({activeSelectedIds.length})
-                </SFButton>
-                <button
-                  type="button"
-                  disabled={activeSelectedIds.length === 0}
-                  onClick={() => handleBulkDecision('Approved', 'immediate')}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-45 cursor-pointer"
-                >
-                  <Check className="h-3.5 w-3.5" /> Approve &amp; Move to PO ({activeSelectedIds.length})
-                </button>
-                <button
-                  type="button"
-                  disabled={activeSelectedIds.length === 0}
-                  onClick={() => handleBulkDecision('Negotiate')}
-                  className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-45 cursor-pointer"
-                >
-                  Bulk Negotiate ({activeSelectedIds.length})
-                </button>
-                <SFButton
-                  size="sm"
-                  variant="subtleDanger"
-                  disabled={activeSelectedIds.length === 0}
-                  onClick={() => handleBulkDecision('Rejected')}
-                >
-                  Bulk Reject
-                </SFButton>
-              </div>
-              <p className="text-[11px] text-[#64748B]">
-                Choose <span className="font-semibold text-[#1660F6]">Approve for Consolidation</span> to hold approved lines across multiple RFQs for the same supplier &amp; currency, or <span className="font-semibold text-[#15803D]">Approve &amp; Move to PO</span> to transfer immediately. Lines already in a PO are locked to prevent duplicate transfer.
-              </p>
-            </div>
+            </SurfaceCard>
           )}
 
-          <div className="space-y-3">
-            {lines.map((line, idx) => {
-              const matchedProd = findMatchedProduct(line);
-              const startedAsPlaceholder =
-                originalPlaceholderLineIds.has(line.id) || isNewSkuPlaceholder(line.internal_sku);
-              const skuResolution = resolveRfqLineInternalSku({
-                line,
-                catalogue,
-                startedAsPlaceholder,
-              });
-              const showProposedFromSupplier =
-                isStaff &&
-                skuResolution.isProposedFromSupplier &&
-                !editedInternalSkuLineIds.has(line.id);
-              const displayedInternalSku = showProposedFromSupplier
-                ? skuResolution.proposedInternalSku
-                : line.internal_sku;
-              const effectiveSkuForLookups = skuResolution.proposedInternalSku || line.internal_sku;
-              const prevPrice = findPreviousPrice(effectiveSkuForLookups);
-              const latestLc = getLatestLandedCostForSku(effectiveSkuForLookups);
-              const isNewProduct = isNewProductLine(line);
-              const isNewSupplierMapping = isNewSupplierForExistingProduct(line);
-              const needsSupplierSku = (isNewProduct || isNewSupplierMapping) && !String(line.supplier_sku || '').trim();
-              const supplierSkuConflict = findSupplierSkuConflict(
-                catalogue,
-                supplierId,
-                line.supplier_sku,
-                effectiveSkuForLookups,
-                matchedProd?.id,
-              );
-              const lineTransferred = isLineTransferred(line);
-              const lineHeld = line.approval_status === 'Approved' && !lineTransferred;
-              const linePoRef = getLinePoRef(line);
-              const suggestions = activeSuggestIndex === idx && requestEditable && !lineTransferred ? getSuggestions(displayedInternalSku || line.description) : [];
-              const metrics = calculateLineMetrics({
-                quantity: line.quantity,
-                unit_price: isStaff ? line.price || line.target || '0' : line.price || '0',
-                units_per_carton: line.units_per_carton || 1,
-                carton_cbm: line.carton_cbm || '0',
-                carton_gross_kg: line.carton_gross_kg || '0',
-                carton_net_kg: line.carton_net_kg || '0',
-              });
-
-              return (
-                <div key={line.id} className="rounded-xl border border-[#E2E8F0] bg-white p-4 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
-                    <div className="flex flex-wrap items-center gap-2 text-xs">
-                      {isStaff && canApprove && rfq && (
+          {/* Compact Line Items Table */}
+          <SurfaceCard>
+            <div className="sf-table-scroll">
+              <table className="w-full text-left border-collapse text-[13px]">
+                <thead>
+                  <tr>
+                    {isStaff && canApprove && rfq && (
+                      <th className="w-10 px-4 py-3">
                         <input
                           type="checkbox"
-                          disabled={lineTransferred}
-                          title={lineTransferred ? `Already moved to ${linePoRef || 'PO'}` : 'Select line'}
-                          checked={!lineTransferred && selectedLineIds.has(line.id)}
-                          onChange={() => toggleSelectLine(line)}
+                          aria-label="Select all eligible RFQ lines"
+                          checked={
+                            selectableLines.length > 0 &&
+                            activeSelectedIds.length === selectableLines.length
+                          }
+                          disabled={selectableLines.length === 0}
+                          onChange={toggleSelectAllAvailable}
+                          className="h-4 w-4 rounded border-[#CBD5E1] text-[#1660F6] cursor-pointer disabled:opacity-40"
                         />
-                      )}
-                      <span className="font-semibold text-[#0F172A]">Line {idx + 1}</span>
-                      <span aria-hidden="true">·</span>
-                      <span
-                        className={
-                          line.approval_status === 'Approved'
-                            ? 'font-semibold text-emerald-700'
-                            : line.approval_status === 'Rejected'
-                            ? 'font-semibold text-red-700'
-                            : line.approval_status === 'Negotiate'
-                            ? 'font-semibold text-amber-700'
-                            : 'font-medium text-[#475569]'
-                        }
+                      </th>
+                    )}
+                    <th className="px-4 py-3">Product / SKU</th>
+                    <th className="px-4 py-3">Internal SKU</th>
+                    <th className="px-4 py-3">Supplier SKU</th>
+                    <th className="px-4 py-3 text-right">Qty</th>
+                    <th className="px-4 py-3 text-right">Unit Quote</th>
+                    <th className="px-4 py-3 text-right">Total</th>
+                    <th className="px-4 py-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {lines.map((line, idx) => {
+                    const transferred = isLineTransferred(line);
+                    const poRef = getLinePoRef(line);
+                    const statusInfo = getRfqLineStatusInfo(line, poRef);
+                    const quoted = isRfqLineQuoted(line);
+                    const metrics = calculateLineMetrics({
+                      quantity: line.quantity,
+                      unit_price: line.price || '0',
+                      units_per_carton: line.units_per_carton || 1,
+                      carton_cbm: line.carton_cbm || '0',
+                      carton_gross_kg: line.carton_gross_kg || '0',
+                      carton_net_kg: line.carton_net_kg || '0',
+                    });
+                    const isFocused = idx === safeActiveIndex;
+                    const rowResolution = isStaff
+                      ? resolveRfqLineInternalSku({
+                          line,
+                          catalogue,
+                          startedAsPlaceholder:
+                            originalPlaceholderLineIds.has(line.id) || isNewSkuPlaceholder(line.internal_sku),
+                        })
+                      : null;
+                    const rowProposedSku =
+                      isStaff && !transferred && rowResolution?.isProposedFromSupplier
+                        ? rowResolution.proposedInternalSku
+                        : undefined;
+                    const rowHasConflict =
+                      isStaff && !transferred && Boolean(rowResolution?.conflictingCatalogueProduct);
+
+                    return (
+                      <tr
+                        key={line.id}
+                        onClick={() => setActiveLineIndex(idx)}
+                        className={`cursor-pointer transition-colors ${
+                          isFocused ? 'bg-[#EFF6FF]/65' : 'hover:bg-[#F8FAFC]'
+                        }`}
                       >
-                        {line.approval_status}
-                      </span>
-                      {isNewProduct ? (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0]">
-                            New Product
-                          </span>
-                        </>
-                      ) : (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-700">
-                            Catalogue SKU{isNewSupplierMapping ? ' · New Supplier Mapping' : ''}
-                          </span>
-                        </>
-                      )}
-                      {needsSupplierSku && (
-                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
-                          {quoteEditable ? 'Supplier SKU Required' : 'Awaiting Supplier SKU'}
-                        </span>
-                      )}
-                      {lineTransferred && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
-                            <Check className="h-3 w-3" /> Moved to {linePoRef || 'PO'}
-                          </span>
-                        </>
-                      )}
-                      {lineHeld && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 font-semibold text-[#1D5CF0]">
-                            <Clock className="h-3 w-3" /> Held for Consolidation
-                          </span>
-                        </>
-                      )}
-                      {line.negotiation_note && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-2 py-0.5">
-                            Negotiation: {line.negotiation_note}
-                          </span>
-                        </>
-                      )}
-                      {(prevPrice || line.previous_unit_price) && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono-tabular text-[#475569]">
-                            Prev buy: {prevPrice?.currency || matchedProd?.purchase_summary?.purchase_currency || currency}{' '}
-                            {prevPrice?.unit_price || line.previous_unit_price} ({prevPrice?.source_ref || line.previous_price_ref})
-                          </span>
-                        </>
-                      )}
-                      {isStaff && latestLc && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-indigo-800">
-                            Latest Landed: NZD ${Number(latestLc.final_landed_unit_cost_nzd).toFixed(2)} ({latestLc.shipment_ref})
-                          </span>
-                        </>
-                      )}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {!isRfqLineQuoted(line) && (
-                        <span className="rounded border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-600">
-                          Awaiting Quote
-                        </span>
-                      )}
-                      {isStaff && canApprove && rfq && !lineTransferred && (
-                        <>
-                          {!lineHeld && (
-                            <button
-                              type="button"
-                              disabled={!isRfqLineQuoted(line)}
-                              title={!isRfqLineQuoted(line) ? 'Supplier must submit a unit price first' : 'Hold approved line for multi-RFQ PO consolidation'}
-                              onClick={() => handleSingleDecision(line, 'Approved', 'hold')}
-                              className="rounded border border-[#BFDBFE] bg-blue-50 px-2.5 py-1 text-xs font-medium text-[#1D5CF0] hover:bg-blue-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                            >
-                              Approve for Consolidation
-                            </button>
+                        {isStaff && canApprove && rfq && (
+                          <td
+                            className="px-4 py-3"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              aria-label={`Select line ${idx + 1}`}
+                              disabled={transferred}
+                              checked={!transferred && selectedLineIds.has(line.id)}
+                              onChange={() => toggleSelectLine(line)}
+                              className="h-4 w-4 rounded border-[#CBD5E1] text-[#1660F6] cursor-pointer disabled:opacity-40"
+                            />
+                          </td>
+                        )}
+                        <td className="px-4 py-3">
+                          <div className="flex items-center gap-2.5 min-w-[160px]">
+                            {line.product_image?.url ? (
+                              <div className="h-8 w-8 shrink-0 overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#F8FAFC]">
+                                <AuthorizedImage
+                                  url={line.product_image.url}
+                                  alt={line.description || line.internal_sku || 'Product'}
+                                  recordId={rfq?.id || null}
+                                  className="h-full w-full object-cover"
+                                  fallback={
+                                    <div className="flex h-full w-full items-center justify-center text-[#94A3B8]">
+                                      <Package className="h-3.5 w-3.5" />
+                                    </div>
+                                  }
+                                />
+                              </div>
+                            ) : null}
+                            <div className="min-w-0">
+                              <div className="font-semibold text-[#0F172A] truncate max-w-[240px]">
+                                {line.description || `Product Line ${idx + 1}`}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {isNewProductLine(line)
+                                  ? 'New product'
+                                  : isNewSupplierForExistingProduct(line)
+                                  ? 'Catalogue · New supplier'
+                                  : 'Catalogue product'}
+                                {line.negotiation_note ? ' · Negotiation note' : ''}
+                              </div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3 font-mono-tabular text-[#0F172A] whitespace-nowrap">
+                          <div className="font-medium">
+                            {line.internal_sku || <span className="text-[#94A3B8]">—</span>}
+                          </div>
+                          {rowProposedSku && (
+                            <div className="text-[10px] font-semibold text-[#1660F6]">
+                              Proposes {rowProposedSku}
+                            </div>
                           )}
-                          <button
-                            type="button"
-                            disabled={!isRfqLineQuoted(line)}
-                            title={!isRfqLineQuoted(line) ? 'Supplier must submit a unit price first' : 'Approve and transfer to Purchase Order'}
-                            onClick={() => handleSingleDecision(line, 'Approved', 'immediate')}
-                            className="rounded border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-medium text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer"
-                          >
-                            {lineHeld ? 'Move to PO Now' : 'Approve → PO'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSingleDecision(line, 'Negotiate')}
-                            className="rounded border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-800 hover:bg-amber-100 cursor-pointer"
-                          >
-                            Negotiate
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleSingleDecision(line, 'Rejected')}
-                            className="rounded border border-red-200 bg-white px-2.5 py-1 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
-                          >
-                            Reject
-                          </button>
-                        </>
-                      )}
-                      {requestEditable && !lineTransferred && lines.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => setLines((prev) => prev.filter((_, i) => i !== idx))}
-                          className="text-slate-400 hover:text-red-600 p-1 cursor-pointer"
-                          title="Remove line"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
+                          {rowHasConflict && (
+                            <div className="text-[10px] font-semibold text-[#B91C1C]">
+                              SKU conflict
+                            </div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 font-mono-tabular text-[#475569] whitespace-nowrap">
+                          {line.supplier_sku || (
+                            <span className="text-[#94A3B8]">
+                              {quoteEditable && isNewProductLine(line) ? 'Required' : '-'}
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular text-[#0F172A] whitespace-nowrap">
+                          {line.quantity || '0'} {line.unit || 'pcs'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular text-[#0F172A] whitespace-nowrap">
+                          {quoted ? `${currency} ${Number(line.price).toFixed(2)}` : '-'}
+                        </td>
+                        <td className="px-4 py-3 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                          {quoted ? moneyText(metrics.lineTotalCents, currency) : '-'}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <StatusBadge
+                            status={
+                              statusInfo.tone === 'emerald'
+                                ? `✓ ${statusInfo.shortLabel}`
+                                : statusInfo.label
+                            }
+                            tone={statusInfo.tone}
+                          />
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </SurfaceCard>
+
+          {/* Line Detail Panel (Directly Below Table, Matching Mockup Layout) */}
+          {activeLine && activeLineMetrics && activeLineStatusInfo && (
+            <SurfaceCard className="overflow-hidden">
+              {/* Line Detail Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] bg-[#FAFBFD] px-5 py-3.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[#EFF6FF] text-[#1660F6]">
+                    <Package className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-sm font-bold text-[#0F172A] truncate">
+                        Line Detail – {activeLine.description || activeLine.internal_sku || `Line ${safeActiveIndex + 1}`}
+                      </h2>
+                      {lines.length > 1 && (
+                        <span className="text-[11px] font-mono-tabular font-medium text-[#64748B]">
+                          (Line {safeActiveIndex + 1} of {lines.length})
+                        </span>
                       )}
                     </div>
                   </div>
+                </div>
 
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative">
-                    <label className="block text-xs font-medium text-[#334155]">
-                      <span className="flex items-center justify-between gap-1">
-                        <span>Internal SKU *</span>
-                        <span
-                          className={`text-[10px] ${
-                            isStaff && skuResolution.conflictingCatalogueProduct
-                              ? 'font-semibold text-red-700'
-                              : showProposedFromSupplier
-                              ? 'font-semibold text-[#1D5CF0]'
-                              : 'font-normal text-[#64748B]'
-                          }`}
-                        >
-                          {isStaff && skuResolution.conflictingCatalogueProduct
-                            ? 'Conflict · Action Required'
-                            : showProposedFromSupplier
-                            ? 'Proposed from Supplier SKU'
-                            : 'Importer'}
-                        </span>
-                      </span>
-                      <input
-                        ref={(el) => {
-                          internalSkuInputRefs.current[line.id] = el;
-                        }}
-                        required
-                        disabled={!requestEditable || lineTransferred}
-                        value={displayedInternalSku}
-                        onFocus={() => requestEditable && !lineTransferred && setActiveSuggestIndex(idx)}
-                        onChange={(e) => {
-                          setSkuError('');
-                          setActiveSuggestIndex(idx);
-                          const nextSku = e.target.value;
-                          setEditedInternalSkuLineIds((prev) => {
-                            const next = new Set(prev);
-                            next.add(line.id);
-                            return next;
-                          });
-                          const matchedCat = line.product_id
-                            ? catalogue.find((p) => p.id === line.product_id)
-                            : undefined;
-                          const detached =
-                            matchedCat &&
-                            matchedCat.internal_sku.trim().toLowerCase() !== nextSku.trim().toLowerCase();
-                          updateLine(idx, {
-                            internal_sku: nextSku,
-                            ...(detached
-                              ? {
-                                  product_id: undefined,
-                                  supplier_sku: rfq ? line.supplier_sku : '',
-                                }
-                              : {}),
-                          });
-                        }}
-                        placeholder="Search or enter Internal SKU (or 'New SKU')"
-                        className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569] ${
-                          isStaff && skuResolution.conflictingCatalogueProduct
-                            ? 'border-red-400 bg-red-50/40 ring-1 ring-red-300/60'
-                            : showProposedFromSupplier
-                            ? 'border-[#1D5CF0] bg-blue-50/40 ring-1 ring-[#1D5CF0]/25'
-                            : 'border-[#CBD5E1]'
-                        }`}
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      <span className="flex items-center justify-between gap-1">
-                        <span>
-                          Supplier SKU{quoteEditable && isNewProduct ? ' *' : ''}
-                        </span>
-                        <span
-                          className={`text-[10px] ${
-                            quoteEditable && needsSupplierSku
-                              ? 'font-semibold text-amber-700'
-                              : 'font-normal text-[#64748B]'
-                          }`}
-                        >
-                          {quoteEditable && isNewProduct ? 'Supplier · Required for new product' : 'Supplier'}
-                        </span>
-                      </span>
-                      <input
-                        required={quoteEditable && isNewProduct}
-                        disabled={!quoteEditable}
-                        value={line.supplier_sku}
-                        onChange={(e) => {
-                          setSkuError('');
-                          updateLine(idx, { supplier_sku: e.target.value });
-                        }}
-                        placeholder={
-                          quoteEditable
-                            ? isNewProduct
-                              ? 'Enter Supplier SKU (required)'
-                              : 'Confirm or update Supplier SKU'
-                            : 'Entered by supplier'
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge
+                    status={
+                      activeLineStatusInfo.tone === 'emerald'
+                        ? `✓ ${activeLineStatusInfo.label}`
+                        : activeLineStatusInfo.label
+                    }
+                    tone={activeLineStatusInfo.tone}
+                  />
+
+                  {isStaff && canApprove && rfq && !activeLineTransferred && (
+                    <>
+                      <SFButton
+                        size="sm"
+                        variant="outlineBlue"
+                        disabled={!isRfqLineQuoted(activeLine)}
+                        title={
+                          !isRfqLineQuoted(activeLine)
+                            ? 'Supplier must submit a unit price before approval'
+                            : 'Approve and hold this line for PO consolidation'
                         }
-                        className={`mt-1 w-full rounded-lg border px-3 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] disabled:text-[#475569] ${
-                          quoteEditable
-                            ? needsSupplierSku
-                              ? 'border-amber-400 bg-amber-50/40 ring-1 ring-amber-300/60 focus:outline-none focus:ring-2 focus:ring-amber-400/50'
-                              : 'border-[#1D5CF0] bg-white ring-1 ring-[#1D5CF0]/20 focus:outline-none focus:ring-2 focus:ring-[#1D5CF0]/40'
-                            : 'border-[#CBD5E1]'
-                        }`}
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Product Name *
-                      <input
-                        required
-                        disabled={!requestEditable}
-                        value={line.description}
-                        onChange={(e) => updateLine(idx, { description: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-3 py-1.5 text-sm disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
+                        onClick={() => handleSingleDecision(activeLine, 'Approved', 'hold')}
+                      >
+                        <Layers className="h-3.5 w-3.5" />
+                        <span>Approve for Consolidation</span>
+                      </SFButton>
+                      <SFButton
+                        size="sm"
+                        variant="primary"
+                        disabled={!isRfqLineQuoted(activeLine)}
+                        title={
+                          !isRfqLineQuoted(activeLine)
+                            ? 'Supplier must submit a unit price before moving to PO'
+                            : 'Approve and immediately move this line to a Purchase Order'
+                        }
+                        onClick={() => handleSingleDecision(activeLine, 'Approved', 'immediate')}
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                        <span>Approve & Move to PO</span>
+                      </SFButton>
+                      <SFButton
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => handleSingleDecision(activeLine, 'Negotiate')}
+                      >
+                        Negotiate
+                      </SFButton>
+                      <SFButton
+                        size="sm"
+                        variant="subtleDanger"
+                        onClick={() => handleSingleDecision(activeLine, 'Rejected')}
+                      >
+                        Reject
+                      </SFButton>
+                    </>
+                  )}
 
-                    {isStaff && !lineTransferred && showProposedFromSupplier && !skuResolution.conflictingCatalogueProduct && (
-                      <div className="md:col-span-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#BFDBFE] bg-blue-50/70 px-3 py-2 text-xs text-[#1E3A8A]">
-                        <div>
-                          <span className="font-semibold">Proposed Internal SKU:</span>{' '}
-                          <span className="font-mono-tabular font-bold">{skuResolution.proposedInternalSku}</span>{' '}
-                          <span className="text-[#334155]">
-                            (from Supplier SKU — will replace &ldquo;{line.internal_sku.trim() || 'New SKU'}&rdquo; on approval and PO transfer, or edit above to use a different SKU).
-                          </span>
-                        </div>
+                  {activeLineCanEditRequest && lines.length > 1 && (
+                    <SFButton
+                      size="sm"
+                      variant="ghost"
+                      title="Remove this product line"
+                      onClick={() => removeLine(safeActiveIndex)}
+                      className="text-[#DC2626] hover:bg-rose-50 hover:text-[#B91C1C]"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </SFButton>
+                  )}
+                </div>
+              </div>
+
+              <div className="p-5 space-y-5">
+                {/* Importer-Only Placeholder SKU Proposal / Conflict Banners */}
+                {isStaff && !activeLineTransferred && activeLineConflict && (
+                  <SFBanner
+                    tone="warning"
+                    title={`SKU Conflict: "${activeLine.supplier_sku}" already belongs to ${activeLineConflict.internal_sku} (${activeLineConflict.name})`}
+                    action={
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SFButton
+                          size="sm"
+                          variant="primary"
+                          onClick={() => applyCatalogueMatch(safeActiveIndex, activeLineConflict)}
+                        >
+                          Link to {activeLineConflict.internal_sku}
+                        </SFButton>
+                        <SFButton
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            const el = internalSkuInputRefs.current[activeLine.id];
+                            if (el) {
+                              el.focus();
+                              el.select();
+                            }
+                          }}
+                        >
+                          Enter Unique SKU
+                        </SFButton>
                       </div>
-                    )}
+                    }
+                  >
+                    Resolve before approving: link this line to the existing catalogue product, or enter a distinct Internal SKU.
+                  </SFBanner>
+                )}
 
-                    {isStaff && !lineTransferred && skuResolution.conflictingCatalogueProduct && (
-                      <div className="md:col-span-3 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2.5 text-xs text-red-900">
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <AlertTriangle className="h-4 w-4 shrink-0 text-red-700 mt-0.5" />
-                          <div>
-                            <span className="font-semibold">Catalogue SKU Conflict:</span>{' '}
-                            Proposed Internal SKU{' '}
-                            <span className="font-mono-tabular font-bold">{skuResolution.proposedInternalSku}</span>{' '}
-                            already belongs to catalogue product{' '}
-                            <span className="font-mono-tabular font-semibold">
-                              {skuResolution.conflictingCatalogueProduct.internal_sku}
-                            </span>{' '}
-                            ({skuResolution.conflictingCatalogueProduct.name}). Link the existing product or choose a unique Internal SKU before approving or transferring to a PO.
-                          </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => applyCatalogueMatch(idx, skuResolution.conflictingCatalogueProduct!)}
-                            className="rounded-lg bg-[#1D5CF0] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-                          >
-                            Link to {skuResolution.conflictingCatalogueProduct.internal_sku}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
+                {isStaff && !activeLineTransferred && activeLineProposedSku && !activeLineConflict && (
+                  <SFBanner
+                    tone="info"
+                    title={`Placeholder Internal SKU will convert to ${activeLineProposedSku} on approval`}
+                    action={
+                      activeLineCanEditRequest ? (
+                        <SFButton
+                          size="sm"
+                          variant="outlineBlue"
+                          onClick={() => {
+                            updateLine(safeActiveIndex, { internal_sku: activeLineProposedSku });
+                            setEditedInternalSkuLineIds((prev) => {
+                              const next = new Set(prev);
+                              next.add(activeLine.id);
+                              return next;
+                            });
+                          }}
+                        >
+                          Apply {activeLineProposedSku} Now
+                        </SFButton>
+                      ) : undefined
+                    }
+                  >
+                    Supplier quoted SKU <span className="font-mono-tabular font-semibold">{activeLineProposedSku}</span> for this new product placeholder. Approve to adopt it automatically, or enter a different Internal SKU.
+                  </SFBanner>
+                )}
+
+                {/* Core Editable Commercial & SKU Row (when editable) */}
+                {activeLineEditable && (
+                  <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                      {/* Internal SKU + Autocomplete */}
+                      <div className="relative">
+                        <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                          Internal SKU {isStaff ? '(Importer)' : ''}
+                        </label>
+                        <input
+                          ref={(el) => {
+                            internalSkuInputRefs.current[activeLine.id] = el;
+                          }}
+                          disabled={!activeLineCanEditRequest}
+                          value={activeLine.internal_sku}
+                          onFocus={() => activeLineCanEditRequest && setActiveSuggestIndex(safeActiveIndex)}
+                          onBlur={() => setTimeout(() => setActiveSuggestIndex(null), 180)}
+                          onChange={(e) => {
+                            const nextVal = e.target.value;
+                            updateLine(safeActiveIndex, {
+                              internal_sku: nextVal,
+                              product_id: undefined,
+                            });
+                            if (!isNewSkuPlaceholder(nextVal) && nextVal.trim()) {
                               setEditedInternalSkuLineIds((prev) => {
                                 const next = new Set(prev);
-                                next.add(line.id);
+                                next.add(activeLine.id);
                                 return next;
                               });
-                              if (isNewSkuPlaceholder(line.internal_sku)) {
-                                updateLine(idx, { internal_sku: skuResolution.proposedInternalSku });
-                              }
-                              setTimeout(() => {
-                                const el = internalSkuInputRefs.current[line.id];
-                                el?.focus();
-                                el?.select();
-                              }, 0);
-                            }}
-                            className="rounded-lg border border-red-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 cursor-pointer"
-                          >
-                            Enter Unique SKU
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {supplierSkuConflict && !skuResolution.conflictingCatalogueProduct && (
-                      <div className="md:col-span-3 flex items-start gap-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
-                        <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
-                        <div>
-                          <span className="font-semibold">Supplier SKU Conflict Warning:</span>{' '}
-                          <span className="font-mono-tabular font-semibold">{supplierSkuConflict.supplierSku}</span> is already
-                          mapped for this supplier to master SKU{' '}
-                          <span className="font-mono-tabular font-semibold">{supplierSkuConflict.conflictingProduct.internal_sku}</span>{' '}
-                          ({supplierSkuConflict.conflictingProduct.name}). Importer review is required before confirming.
-                        </div>
-                      </div>
-                    )}
-
-                    {requestEditable && suggestions.length > 0 && (
-                      <div className="md:col-span-3 rounded-lg border border-[#BFDBFE] bg-blue-50/40 divide-y divide-blue-100">
-                        {suggestions.map((m) => {
-                          const mappedSupSku = resolveSupplierSkuForProduct(m, supplierId);
-                          const mLc = getLatestLandedCostForSku(m.internal_sku);
-                          return (
-                            <button
-                              key={m.id}
-                              type="button"
-                              onClick={() => applyCatalogueMatch(idx, m)}
-                              className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[#EFF6FF] cursor-pointer"
-                            >
-                              <span>
-                                <span className="font-mono-tabular font-semibold text-[#0F172A]">{m.internal_sku}</span>
-                                {mappedSupSku ? (
-                                  <span className="text-[#475569]"> · {mappedSupSku}</span>
-                                ) : m.supplier_sku ? (
-                                  <span className="text-[#64748B]"> · {m.supplier_sku} (other supplier)</span>
-                                ) : null}{' '}
-                                — <span className="text-[#0F172A]">{m.name}</span>
-                                {m.category ? <span className="text-[#64748B]"> [{m.category}]</span> : null}
-                              </span>
-                              <span className="flex items-center gap-2 font-mono-tabular">
-                                <span className="font-semibold text-[#1D5CF0]">
-                                  Last: {m.default_currency} {m.last_unit_price} ({m.units_per_carton}/ctn)
-                                </span>
-                                {isStaff && mLc && (
-                                  <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[11px] font-semibold text-indigo-800">
-                                    Landed NZD ${Number(mLc.final_landed_unit_cost_nzd).toFixed(2)}
-                                  </span>
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="grid grid-cols-2 md:grid-cols-8 gap-3 items-end">
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Quantity *
-                      <input
-                        type="number"
-                        step="any"
-                        min="0.0001"
-                        required
-                        disabled={!requestEditable}
-                        value={line.quantity}
-                        onChange={(e) => updateLine(idx, { quantity: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Unit
-                      <input
-                        required
-                        disabled={!requestEditable}
-                        value={line.unit}
-                        onChange={(e) => updateLine(idx, { unit: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Units/Ctn
-                      <input
-                        type="number"
-                        min="1"
-                        disabled={!requestEditable && !quoteEditable}
-                        value={line.units_per_carton}
-                        onChange={(e) => updateLine(idx, { units_per_carton: Math.max(1, Number(e.target.value) || 1) })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      CBM/Ctn
-                      <input
-                        type="number"
-                        step="0.0001"
-                        min="0"
-                        disabled={!requestEditable && !quoteEditable}
-                        value={line.carton_cbm}
-                        onChange={(e) => updateLine(idx, { carton_cbm: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Gross kg/Ctn
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={!requestEditable && !quoteEditable}
-                        value={line.carton_gross_kg}
-                        onChange={(e) => updateLine(idx, { carton_gross_kg: e.target.value })}
-                        className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    {isStaff && (
-                      <label className="block text-xs font-medium text-[#334155]">
-                        Private Target ({currency})
-                        <input
-                          type="number"
-                          step="0.01"
-                          min="0"
-                          disabled={!requestEditable}
-                          value={line.target || ''}
-                          onChange={(e) => updateLine(idx, { target: e.target.value })}
-                          className="mt-1 w-full rounded-lg border border-[#CBD5E1] px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC]"
+                            }
+                            setActiveSuggestIndex(safeActiveIndex);
+                          }}
+                          placeholder="e.g. GW-ELC-001 or New SKU"
+                          className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
                         />
-                      </label>
-                    )}
-                    <label className="block text-xs font-medium text-[#334155]">
-                      Supplier Quote ({currency})
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0"
-                        disabled={!quoteEditable}
-                        placeholder={quoteEditable ? 'Enter unit price' : '—'}
-                        value={line.price || ''}
-                        onChange={(e) => updateLine(idx, { price: e.target.value })}
-                        className={`mt-1 w-full rounded-lg border px-2.5 py-1.5 text-sm font-mono-tabular disabled:bg-[#F8FAFC] ${
-                          quoteEditable
-                            ? 'border-[#1D5CF0] bg-white ring-1 ring-[#1D5CF0]/20 focus:outline-none focus:ring-2 focus:ring-[#1D5CF0]/40'
-                            : 'border-[#CBD5E1]'
-                        }`}
-                      />
-                    </label>
-                    <div className="text-xs font-mono-tabular text-[#475569] pb-1.5">
-                      <div>{metrics.cartons} ctns · {metrics.cbmText} CBM · {metrics.grossKgText} kg</div>
-                      <div className="font-semibold text-[#0F172A]">
-                        {moneyText(metrics.lineTotalCents, currency)}
+                        {activeLineSuggestions.length > 0 && (
+                          <div className="absolute left-0 right-0 top-[56px] z-30 rounded-xl border border-[#D5DFEC] bg-white shadow-lg max-h-48 overflow-y-auto divide-y divide-[#F1F5F9]">
+                            {activeLineSuggestions.map((prod) => (
+                              <button
+                                key={prod.id}
+                                type="button"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  applyCatalogueMatch(safeActiveIndex, prod);
+                                }}
+                                className="w-full px-3 py-2 text-left hover:bg-[#EFF6FF] cursor-pointer"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-mono-tabular text-xs font-bold text-[#1660F6]">
+                                    {prod.internal_sku}
+                                  </span>
+                                  <span className="text-[10px] text-[#64748B] font-mono-tabular">
+                                    {prod.supplier_sku || prod.category}
+                                  </span>
+                                </div>
+                                <div className="text-xs text-[#0F172A] truncate">{prod.name}</div>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                        {activeLineHasEditedSku && activeLineCanEditRequest && (
+                          <div className="mt-0.5 text-[10px] text-[#15803D]">Custom SKU preserved</div>
+                        )}
+                      </div>
+
+                      {/* Product Description */}
+                      <div className="lg:col-span-2">
+                        <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                          Product Description
+                        </label>
+                        <input
+                          disabled={!activeLineCanEditRequest}
+                          value={activeLine.description}
+                          onChange={(e) =>
+                            updateLine(safeActiveIndex, { description: e.target.value })
+                          }
+                          placeholder="Product name & model"
+                          className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
+                        />
+                      </div>
+
+                      {/* Supplier SKU */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                          Supplier SKU{' '}
+                          {activeLineCanEditQuote && activeLineIsNewProduct ? (
+                            <span className="text-[#DC2626]">*</span>
+                          ) : null}
+                        </label>
+                        <input
+                          disabled={!activeLineCanEditQuote && !activeLineCanEditRequest}
+                          value={activeLine.supplier_sku || ''}
+                          onChange={(e) =>
+                            updateLine(safeActiveIndex, { supplier_sku: e.target.value })
+                          }
+                          placeholder={
+                            activeLineCanEditQuote && activeLineIsNewProduct
+                              ? 'Required factory SKU'
+                              : 'Factory / supplier SKU'
+                          }
+                          className={`w-full rounded-lg border bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B] ${
+                            activeLineCanEditQuote &&
+                            activeLineIsNewProduct &&
+                            !activeLine.supplier_sku?.trim()
+                              ? 'border-[#F59E0B] bg-[#FFFBEB]'
+                              : 'border-[#D5DFEC]'
+                          }`}
+                        />
+                      </div>
+
+                      {/* Quantity + Unit */}
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                            Qty
+                          </label>
+                          <input
+                            disabled={!activeLineCanEditRequest}
+                            value={activeLine.quantity}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { quantity: e.target.value })
+                            }
+                            className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-right text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                            Unit
+                          </label>
+                          <input
+                            disabled={!activeLineCanEditRequest}
+                            value={activeLine.unit}
+                            onChange={(e) => updateLine(safeActiveIndex, { unit: e.target.value })}
+                            placeholder="pcs"
+                            className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Unit Quote (Supplier) + Private Target (Importer ONLY) */}
+                      <div>
+                        <label className="block text-[11px] font-semibold text-[#475569] mb-1">
+                          Unit Quote ({currency})
+                        </label>
+                        <input
+                          disabled={!activeLineCanEditQuote}
+                          value={activeLine.price || ''}
+                          onChange={(e) => updateLine(safeActiveIndex, { price: e.target.value })}
+                          placeholder="0.00"
+                          className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs font-mono-tabular text-right text-[#0F172A] disabled:bg-[#F1F5F9] disabled:text-[#64748B]"
+                        />
                       </div>
                     </div>
-                  </div>
 
-                  {/* Specs, Packaging & Supplier Quote Details */}
-                  <div className="grid grid-cols-2 md:grid-cols-6 gap-2.5 pt-1 border-t border-slate-100">
-                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-2">
-                      Specifications &amp; Packaging Requirements
-                      <input
-                        disabled={!requestEditable}
-                        value={line.specifications || ''}
-                        onChange={(e) => updateLine(idx, { specifications: e.target.value })}
-                        placeholder="Material spec, carton markings, inner polybag..."
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569]">
-                      MOQ
-                      <input
-                        type="number"
-                        min="1"
-                        disabled={!quoteEditable}
-                        value={line.moq ?? ''}
-                        onChange={(e) => updateLine(idx, { moq: e.target.value || undefined })}
-                        placeholder="e.g. 50"
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569]">
-                      Carton Dim. (cm)
-                      <input
-                        disabled={!quoteEditable && !requestEditable}
-                        value={line.carton_dimensions || ''}
-                        onChange={(e) => updateLine(idx, { carton_dimensions: e.target.value })}
-                        placeholder="45x32x28"
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569]">
-                      Lead Time (days)
-                      <input
-                        disabled={!quoteEditable}
-                        value={line.lead_time ?? ''}
-                        onChange={(e) => updateLine(idx, { lead_time: e.target.value || undefined })}
-                        placeholder="e.g. 25 days"
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569]">
-                      Est. Completion
-                      <input
-                        type="date"
-                        disabled={!quoteEditable}
-                        value={line.est_completion_date || ''}
-                        onChange={(e) => updateLine(idx, { est_completion_date: e.target.value })}
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-4">
-                      Supplier Quotation Notes / HS Code
-                      <input
-                        disabled={!quoteEditable}
-                        value={line.quotation_notes || ''}
-                        onChange={(e) => updateLine(idx, { quotation_notes: e.target.value })}
-                        placeholder="Price validity, factory notes, counteroffer response..."
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
-                    <label className="block text-[11px] font-medium text-[#475569] md:col-span-2">
-                      HS Code
-                      <input
-                        disabled={!quoteEditable && !requestEditable}
-                        value={line.hs_code || ''}
-                        onChange={(e) => updateLine(idx, { hs_code: e.target.value })}
-                        placeholder="e.g. 8544.42"
-                        className="mt-1 w-full rounded border border-[#CBD5E1] px-2 py-1 text-xs font-mono-tabular disabled:bg-[#F8FAFC]"
-                      />
-                    </label>
+                    {/* Importer-ONLY Private Target & Historical Cost Strip (NEVER rendered for suppliers) */}
+                    {isStaff && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-2.5 border-t border-[#E2E8F0]">
+                        <div className="flex flex-wrap items-center gap-3 text-xs">
+                          <label className="inline-flex items-center gap-2">
+                            <span className="text-[11px] font-semibold text-[#475569]">
+                              Private Target ({currency}, Importer-only):
+                            </span>
+                            <input
+                              disabled={!activeLineCanEditRequest}
+                              value={activeLine.target || ''}
+                              onChange={(e) =>
+                                updateLine(safeActiveIndex, { target: e.target.value })
+                              }
+                              placeholder="0.00"
+                              className="w-24 rounded-lg border border-[#D5DFEC] bg-white px-2 py-1 text-xs font-mono-tabular text-right text-[#0F172A] disabled:bg-[#F1F5F9]"
+                            />
+                          </label>
+                          {(activeLinePrevPrice || activeLine.previous_unit_price) && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#EFF6FF] px-2 py-0.5 text-[11px] font-medium text-[#1D4ED8] font-mono-tabular">
+                              Prev buy: {activeLinePrevPrice?.currency || currency}{' '}
+                              {activeLinePrevPrice?.unit_price || activeLine.previous_unit_price}
+                              {(activeLinePrevPrice?.source_ref || activeLine.previous_price_ref) && (
+                                <span className="text-[#475569]">
+                                  ({activeLinePrevPrice?.source_ref || activeLine.previous_price_ref})
+                                </span>
+                              )}
+                            </span>
+                          )}
+                          {activeLineLandedCost && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-medium text-[#15803D] font-mono-tabular">
+                              Latest Landed: NZD {activeLineLandedCost.final_landed_unit_cost_nzd}
+                            </span>
+                          )}
+                        </div>
+                        {activeLineIsNewSupplier && (
+                          <span className="text-[11px] font-medium text-[#A16207]">
+                            First quote from this supplier for existing catalogue SKU
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
+                )}
 
-                  {/* Product Image (JPEG / PNG) Upload, Full-Size Preview & Download */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[#E2E8F0] bg-slate-50/70 px-3 py-2">
-                    <div className="flex items-center gap-3 min-w-0">
-                      {line.product_image ? (
-                        line.product_image.url && !photoUnavailableByLineId[line.id] ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setPreviewPhoto({
-                                label: line.description || line.internal_sku || 'Product photo',
-                                photo: line.product_image!,
+                {/* Read-Only Importer-ONLY Commercial Benchmark Strip (when line is locked/read-only) */}
+                {!activeLineEditable && isStaff && (activeLine.target || activeLinePrevPrice || activeLineLandedCost) && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-2.5 text-xs">
+                    {activeLine.target && (
+                      <span className="font-mono-tabular text-[#334155]">
+                        <span className="text-[#64748B] font-sans">Private Target (Importer-only): </span>
+                        <strong>
+                          {currency} {Number(activeLine.target).toFixed(2)}
+                        </strong>
+                      </span>
+                    )}
+                    {(activeLinePrevPrice || activeLine.previous_unit_price) && (
+                      <span className="font-mono-tabular text-[#1D4ED8]">
+                        <span className="text-[#64748B] font-sans">Prev buy: </span>
+                        {activeLinePrevPrice?.currency || currency}{' '}
+                        {activeLinePrevPrice?.unit_price || activeLine.previous_unit_price}
+                      </span>
+                    )}
+                    {activeLineLandedCost && (
+                      <span className="font-mono-tabular text-[#15803D]">
+                        <span className="text-[#64748B] font-sans">Latest Landed: </span>
+                        NZD {activeLineLandedCost.final_landed_unit_cost_nzd}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {/* 2-Column Packaging & Specifications Grid (Matching Mockup!) */}
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 lg:gap-8">
+                  {/* LEFT COLUMN: Packaging + Product Photo & Docs */}
+                  <div className="space-y-4">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#0F172A]">
+                      <Box className="h-4 w-4 text-[#475569]" />
+                      <span>Packaging</span>
+                    </div>
+
+                    <div className="divide-y divide-[#EEF2F6] text-xs">
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Units/Ctn</span>
+                        {activeLineEditable ? (
+                          <input
+                            type="number"
+                            min={1}
+                            value={activeLine.units_per_carton || 1}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, {
+                                units_per_carton: Math.max(1, Number(e.target.value) || 1),
                               })
                             }
-                            className="group relative shrink-0 block rounded-lg border border-[#CBD5E1] bg-white overflow-hidden cursor-pointer hover:border-[#1D5CF0]"
-                            title={`Click to view full-size preview of ${line.product_image.name}`}
-                          >
-                            <AuthorizedImage
-                              url={line.product_image.url}
-                              recordId={rfq?.id || null}
-                              alt={line.description || line.internal_sku || 'Product photo'}
-                              className="h-14 w-14 object-cover"
-                              onAvailabilityChange={(ok) => {
-                                setPhotoUnavailableByLineId((prev) => {
-                                  const nextVal = !ok;
-                                  return prev[line.id] === nextVal ? prev : { ...prev, [line.id]: nextVal };
-                                });
-                              }}
-                              fallback={
-                                <div className="h-14 w-14 flex items-center justify-center bg-amber-50 text-amber-600">
-                                  <ImageOff className="h-5 w-5" />
-                                </div>
-                              }
-                            />
-                            <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-slate-900/0 group-hover:bg-slate-900/35 transition-colors">
-                              <Expand className="h-4 w-4 text-white opacity-0 group-hover:opacity-100 transition-opacity" />
-                            </span>
-                          </button>
+                            className="w-28 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
                         ) : (
-                          <div className="h-14 w-14 shrink-0 rounded-lg border border-amber-200 bg-amber-50 flex items-center justify-center text-amber-600">
-                            <ImageOff className="h-5 w-5" />
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.units_per_carton || 1}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">CBM/Ctn</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.carton_cbm || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { carton_cbm: e.target.value })
+                            }
+                            placeholder="0.0400"
+                            className="w-28 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.carton_cbm || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Gross kg/Ctn</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.carton_gross_kg || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { carton_gross_kg: e.target.value })
+                            }
+                            placeholder="12.00"
+                            className="w-28 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.carton_gross_kg || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Net kg/Ctn</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.carton_net_kg || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { carton_net_kg: e.target.value })
+                            }
+                            placeholder="10.80"
+                            className="w-28 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.carton_net_kg || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Carton Dim. (cm)</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.carton_dimensions || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { carton_dimensions: e.target.value })
+                            }
+                            placeholder="45 × 32 × 28"
+                            className="w-44 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.carton_dimensions || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[140px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Line Totals</span>
+                        <span className="font-mono-tabular text-[#334155]">
+                          {activeLineMetrics.cartons} ctns · {activeLineMetrics.cbmText} CBM ·{' '}
+                          {activeLineMetrics.grossKgText} kg GW
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Product Photo & Supporting Docs */}
+                    <div className="pt-2 border-t border-[#EEF2F6] space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold uppercase tracking-wide text-[#64748B]">
+                          Product Photo & Files
+                        </span>
+                        {activeLineEditable && (
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer">
+                              <ImagePlus className="h-3.5 w-3.5 text-[#1660F6]" />
+                              <span>
+                                {uploadingPhotoIdx === safeActiveIndex
+                                  ? 'Uploading...'
+                                  : activeLine.product_image
+                                  ? 'Replace Photo'
+                                  : 'Upload Photo'}
+                              </span>
+                              <input
+                                type="file"
+                                accept="image/jpeg,image/png"
+                                className="hidden"
+                                disabled={uploadingPhotoIdx === safeActiveIndex}
+                                onChange={(e) => {
+                                  void handleProductImageUpload(
+                                    safeActiveIndex,
+                                    e.target.files?.[0],
+                                  );
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                            <label className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer">
+                              <FileUp className="h-3.5 w-3.5 text-[#475569]" />
+                              <span>
+                                {uploadingDocIdx === safeActiveIndex ? 'Uploading...' : 'Attach File'}
+                              </span>
+                              <input
+                                type="file"
+                                className="hidden"
+                                disabled={uploadingDocIdx === safeActiveIndex}
+                                onChange={(e) => {
+                                  void handleSupportingDocUpload(
+                                    safeActiveIndex,
+                                    e.target.files?.[0],
+                                  );
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
                           </div>
-                        )
-                      ) : (
-                        <div className="h-14 w-14 shrink-0 rounded-lg border border-dashed border-[#CBD5E1] bg-white flex items-center justify-center text-slate-400">
-                          <ImagePlus className="h-5 w-5" />
-                        </div>
-                      )}
-                      <div className="text-xs min-w-0">
-                        <div className="font-medium text-[#0F172A]">
-                          New Product Photo (JPEG / PNG · up to 50 MB)
-                        </div>
-                        {line.product_image ? (
-                          <div className="mt-0.5 space-y-1">
-                            <div className="text-[#475569] font-mono-tabular truncate">
-                              {line.product_image.name} · {formatFileSize(line.product_image.size_bytes)}
+                        )}
+                      </div>
+
+                      {activeLine.product_image ? (
+                        <div className="flex items-center gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-2.5">
+                          {photoUnavailableByLineId[activeLine.id] ? (
+                            <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-amber-200 bg-amber-50 text-amber-700">
+                              <ImageOff className="h-5 w-5" />
                             </div>
-                            {(!line.product_image.url || photoUnavailableByLineId[line.id]) ? (
-                              <div className="inline-flex items-center gap-1.5 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[11px] font-medium text-amber-800">
-                                <AlertTriangle className="h-3 w-3 shrink-0" />
-                                <span>Image unavailable — ask the importer to re-upload</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewPhoto({
+                                  label:
+                                    activeLine.description ||
+                                    activeLine.internal_sku ||
+                                    'Product photo',
+                                  photo: activeLine.product_image!,
+                                })
+                              }
+                              className="group relative h-14 w-14 shrink-0 overflow-hidden rounded-lg border border-[#D5DFEC] bg-white cursor-pointer"
+                            >
+                              <AuthorizedImage
+                                url={activeLine.product_image.url}
+                                alt={activeLine.description || activeLine.internal_sku || 'Product'}
+                                recordId={rfq?.id || null}
+                                className="h-full w-full object-cover"
+                                onError={() =>
+                                  setPhotoUnavailableByLineId((prev) => ({
+                                    ...prev,
+                                    [activeLine.id]: true,
+                                  }))
+                                }
+                                fallback={
+                                  <div className="flex h-full w-full items-center justify-center bg-amber-50 text-amber-700">
+                                    <ImageOff className="h-4 w-4" />
+                                  </div>
+                                }
+                              />
+                              <span className="absolute inset-0 flex items-center justify-center bg-[#0B1A33]/40 opacity-0 group-hover:opacity-100 transition-opacity text-white">
+                                <Expand className="h-4 w-4" />
+                              </span>
+                            </button>
+                          )}
+
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-semibold text-[#0F172A] truncate">
+                              {activeLine.product_image.name}
+                            </div>
+                            {photoUnavailableByLineId[activeLine.id] ? (
+                              <div className="mt-0.5 text-[11px] font-medium text-amber-700">
+                                Image unavailable — ask the importer to re-upload
                               </div>
                             ) : (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setPreviewPhoto({
-                                      label: line.description || line.internal_sku || 'Product photo',
-                                      photo: line.product_image!,
-                                    })
-                                  }
-                                  className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
-                                >
-                                  <Expand className="h-3 w-3 text-[#1D5CF0]" />
-                                  Preview
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={downloadingPhotoLineId === line.id}
-                                  onClick={() => void handleDownloadLinePhoto(line.id, line.product_image!)}
-                                  className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-blue-50 px-2 py-0.5 text-[11px] font-semibold text-[#1D5CF0] hover:bg-blue-100 disabled:opacity-50 cursor-pointer"
-                                >
-                                  <Download className="h-3 w-3" />
-                                  {downloadingPhotoLineId === line.id ? 'Downloading...' : 'Download Image'}
-                                </button>
+                              <div className="mt-0.5 text-[11px] text-[#64748B]">
+                                {formatFileSize(activeLine.product_image.size_bytes)}
                               </div>
                             )}
                           </div>
-                        ) : (
-                          <div className="text-[#64748B] mt-0.5">
-                            {requestEditable
-                              ? 'Upload a .jpg, .jpeg, or .png product reference photo.'
-                              : 'No product photo attached.'}
+
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <SFButton
+                              size="sm"
+                              variant="secondary"
+                              disabled={downloadingPhotoLineId === activeLine.id}
+                              onClick={() =>
+                                void handleDownloadLinePhoto(activeLine.id, activeLine.product_image!)
+                              }
+                            >
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download Image</span>
+                            </SFButton>
+                            {activeLineEditable && (
+                              <button
+                                type="button"
+                                aria-label="Remove product photo"
+                                onClick={() => updateLine(safeActiveIndex, { product_image: null })}
+                                className="rounded-lg p-1.5 text-[#64748B] hover:bg-rose-50 hover:text-[#DC2626] cursor-pointer"
+                              >
+                                <X className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      ) : (
+                        <div className="text-xs text-[#94A3B8]">No product photo attached.</div>
+                      )}
+
+                      {(activeLine.supporting_docs || []).length > 0 && (
+                        <div className="space-y-1.5">
+                          {(activeLine.supporting_docs || []).map((doc) => (
+                            <div
+                              key={doc.id}
+                              className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs"
+                            >
+                              <span className="truncate font-medium text-[#334155]">
+                                {doc.name}{' '}
+                                <span className="text-[#94A3B8]">
+                                  ({formatFileSize(doc.size_bytes)})
+                                </span>
+                              </span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void triggerAuthorizedDownload(doc.url, doc.name, {
+                                      recordId: rfq?.id || null,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1660F6] hover:underline cursor-pointer"
+                                >
+                                  <Download className="h-3 w-3" /> Download
+                                </button>
+                                {activeLineEditable && (
+                                  <button
+                                    type="button"
+                                    aria-label={`Remove ${doc.name}`}
+                                    onClick={() =>
+                                      updateLine(safeActiveIndex, {
+                                        supporting_docs: (activeLine.supporting_docs || []).filter(
+                                          (d) => d.id !== doc.id,
+                                        ),
+                                      })
+                                    }
+                                    className="rounded p-0.5 text-[#94A3B8] hover:text-[#DC2626] cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* RIGHT COLUMN: Specifications & Notes */}
+                  <div className="space-y-4 lg:border-l lg:border-[#EEF2F6] lg:pl-8">
+                    <div className="flex items-center gap-2 text-xs font-bold text-[#0F172A]">
+                      <FileText className="h-4 w-4 text-[#475569]" />
+                      <span>Specifications</span>
                     </div>
 
-                    {(requestEditable || quoteEditable) && (
-                      <div className="flex flex-wrap items-center gap-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
-                          <ImagePlus className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                          <span>
-                            {uploadingPhotoIdx === idx
-                              ? 'Uploading...'
-                              : line.product_image
-                              ? 'Replace Photo'
-                              : 'Upload JPEG / PNG'}
-                          </span>
+                    <div className="divide-y divide-[#EEF2F6] text-xs">
+                      <div className="grid grid-cols-[160px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">MOQ</span>
+                        {activeLineEditable ? (
                           <input
-                            type="file"
-                            disabled={uploadingPhotoIdx === idx}
-                            accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-                            className="hidden"
-                            onChange={(e) => {
-                              void handleProductImageUpload(idx, e.target.files?.[0]);
-                              e.target.value = '';
-                            }}
+                            value={activeLine.moq || ''}
+                            onChange={(e) => updateLine(safeActiveIndex, { moq: e.target.value })}
+                            placeholder="e.g. 50"
+                            className="w-36 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
                           />
-                        </label>
-                        {quoteEditable && (
-                          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F1F5F9]">
-                            <FileUp className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                            <span>{uploadingDocIdx === idx ? 'Uploading...' : 'Attach Spec / Doc'}</span>
-                            <input
-                              type="file"
-                              disabled={uploadingDocIdx === idx}
-                              className="hidden"
-                              onChange={(e) => {
-                                void handleSupportingDocUpload(idx, e.target.files?.[0]);
-                                e.target.value = '';
-                              }}
-                            />
-                          </label>
-                        )}
-                        {requestEditable && line.product_image && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPhotoUnavailableByLineId((prev) => ({ ...prev, [line.id]: false }));
-                              updateLine(idx, { product_image: null });
-                            }}
-                            className="rounded-lg border border-red-200 bg-white px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 cursor-pointer"
-                          >
-                            Remove
-                          </button>
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.moq || '—'}
+                          </span>
                         )}
                       </div>
-                    )}
-                    {line.supporting_docs && line.supporting_docs.length > 0 && (
-                      <div className="w-full flex flex-wrap gap-1.5 pt-1 border-t border-slate-200/70">
-                        {line.supporting_docs.map((d) => (
-                          <button
-                            key={d.id}
-                            type="button"
-                            onClick={() => {
-                              if (!d.url) {
-                                setImageError('Attachment unavailable — ask the uploader to re-upload.');
-                                return;
-                              }
-                              void triggerAuthorizedDownload(d.url, d.name, { recordId: rfq?.id || null }).catch((err) => {
-                                setImageError(err instanceof Error ? err.message : 'Download failed.');
-                              });
-                            }}
-                            className="inline-flex items-center gap-1 rounded border border-[#CBD5E1] bg-white px-2 py-0.5 text-[11px] font-medium text-[#1D5CF0] hover:bg-blue-50 cursor-pointer"
-                          >
-                            <Download className="h-3 w-3" />
-                            {d.name} ({formatFileSize(d.size_bytes)})
-                          </button>
-                        ))}
+
+                      <div className="grid grid-cols-[160px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Lead Time</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.lead_time || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { lead_time: e.target.value })
+                            }
+                            placeholder="e.g. 25 days"
+                            className="w-40 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-medium text-[#0F172A]">
+                            {activeLine.lead_time || '—'}
+                          </span>
+                        )}
                       </div>
-                    )}
+
+                      <div className="grid grid-cols-[160px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Est. Completion</span>
+                        {activeLineCanEditQuote ? (
+                          <input
+                            type="date"
+                            value={activeLine.est_completion_date || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { est_completion_date: e.target.value })
+                            }
+                            className="w-40 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {formatCalendarDate(activeLine.est_completion_date)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[160px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">HS Code</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.hs_code || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { hs_code: e.target.value })
+                            }
+                            placeholder="e.g. 9506.91"
+                            className="w-40 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-mono-tabular text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-mono-tabular font-medium text-[#0F172A]">
+                            {activeLine.hs_code || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[160px_1fr] items-center gap-3 py-2">
+                        <span className="text-[#64748B]">Country of Origin</span>
+                        {activeLineEditable ? (
+                          <input
+                            value={activeLine.country_of_origin || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { country_of_origin: e.target.value })
+                            }
+                            placeholder="China"
+                            className="w-40 rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="font-medium text-[#0F172A]">
+                            {activeLine.country_of_origin || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[160px_1fr] items-start gap-3 py-2.5">
+                        <span className="text-[#64748B] pt-0.5">
+                          Specifications &amp; Packaging Requirements
+                        </span>
+                        {activeLineCanEditRequest ? (
+                          <textarea
+                            rows={2}
+                            value={activeLine.specifications || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { specifications: e.target.value })
+                            }
+                            placeholder="Material spec, carton markings, inner polybag..."
+                            className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="text-[#0F172A] whitespace-pre-wrap">
+                            {activeLine.specifications || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-[160px_1fr] items-start gap-3 py-2.5">
+                        <span className="text-[#64748B] pt-0.5">Quotation Notes</span>
+                        {activeLineCanEditQuote ? (
+                          <textarea
+                            rows={2}
+                            value={activeLine.quotation_notes || ''}
+                            onChange={(e) =>
+                              updateLine(safeActiveIndex, { quotation_notes: e.target.value })
+                            }
+                            placeholder="MOQ breaks, tooling notes, valid-until date..."
+                            className="w-full rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1.5 text-xs text-[#0F172A]"
+                          />
+                        ) : (
+                          <span className="text-[#0F172A] whitespace-pre-wrap">
+                            {activeLine.quotation_notes || '—'}
+                          </span>
+                        )}
+                      </div>
+
+                      {activeLine.negotiation_note && (
+                        <div className="grid grid-cols-[160px_1fr] items-start gap-3 py-2.5">
+                          <span className="text-[#A16207] font-semibold">Negotiation Note</span>
+                          <span className="rounded-lg bg-[#FFFBEB] border border-[#FDE68A] px-2.5 py-1.5 text-[#92400E]">
+                            {activeLine.negotiation_note}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
-              );
-            })}
-          </div>
-
-          {requestEditable && (
-            <button
-              type="button"
-              onClick={addLine}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
-            >
-              <Plus className="h-3.5 w-3.5" /> Add Product Line
-            </button>
+              </div>
+            </SurfaceCard>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs font-mono-tabular">
-            <div className="flex flex-wrap gap-4">
-              <span>Qty: {summary.quantitySummary}</span>
-              {isStaff && <span>Target Total: {moneyText(summary.targetCents, currency)}</span>}
-              <span className="font-semibold text-[#0F172A]">
-                Quoted Total: {summary.pricedCount ? moneyText(summary.quoteCents, currency) : '—'} ({summary.pricedCount}/{lines.length} priced)
-              </span>
-              <span>
-                {summary.totalCartons} ctns · {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM · {formatPlainScaled(summary.totalGrossKgScaled2, 2)} kg
-              </span>
-            </div>
-            {(requestEditable || quoteEditable) ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => submitRfqWithStatus(true)}
-                  className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F1F5F9] cursor-pointer"
-                >
-                  {quoteEditable ? 'Save Quote Draft' : 'Save as Draft'}
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-                >
-                  {quoteEditable ? 'Submit Supplier Quotation' : 'Submit RFQ to Supplier'}
-                </button>
+          {/* Footer Summary & Submit Bar */}
+          <SurfaceCard className="px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-[#475569]">
+                <span>
+                  Lines: <strong className="font-mono-tabular text-[#0F172A]">{lines.length}</strong>
+                </span>
+                <span>
+                  Qty:{' '}
+                  <strong className="font-mono-tabular text-[#0F172A]">
+                    {summary.quantitySummary || '0'}
+                  </strong>
+                </span>
+                <span>
+                  Cartons:{' '}
+                  <strong className="font-mono-tabular text-[#0F172A]">{summary.totalCartons}</strong>
+                </span>
+                <span>
+                  Volume:{' '}
+                  <strong className="font-mono-tabular text-[#0F172A]">
+                    {formatPlainScaled(summary.totalCbmScaled4, 4)} CBM
+                  </strong>
+                </span>
+                {isStaff && summary.targetCents > 0n && (
+                  <span>
+                    Target Total (Private):{' '}
+                    <strong className="font-mono-tabular text-[#334155]">
+                      {moneyText(summary.targetCents, currency)}
+                    </strong>
+                  </span>
+                )}
+                <span>
+                  Quoted Total:{' '}
+                  <strong className="font-mono-tabular text-[#0F172A]">
+                    {quotedTotalDisplay.text}
+                  </strong>
+                </span>
               </div>
-            ) : (
-              <span className="text-xs text-[#64748B]">
-                {rfqLocked
-                  ? `Read-only (${rfq?.status})`
-                  : !isStaff && !canQuote
-                  ? 'Quoting permission required to enter supplier prices'
-                  : 'Read-only view'}
-              </span>
-            )}
-          </div>
-        </form>
-      </div>
 
-      {/* Full-Size Product Photo Preview Lightbox */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <SFButton variant="secondary" onClick={onClose}>
+                  Back to RFQs
+                </SFButton>
+
+                {quoteEditable && (
+                  <>
+                    <SFButton variant="outlineBlue" onClick={() => submitRfqWithStatus(true)}>
+                      Save Quote Draft
+                    </SFButton>
+                    <SFButton variant="primary" onClick={() => submitRfqWithStatus(false)}>
+                      <Send className="h-3.5 w-3.5" />
+                      <span>Submit Quote</span>
+                    </SFButton>
+                  </>
+                )}
+
+                {requestEditable && (
+                  <>
+                    <SFButton variant="outlineBlue" onClick={() => submitRfqWithStatus(true)}>
+                      Save as Draft
+                    </SFButton>
+                    <SFButton variant="primary" onClick={() => submitRfqWithStatus(false)}>
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                      <span>{rfq ? 'Save Changes' : 'Submit RFQ to Supplier'}</span>
+                    </SFButton>
+                  </>
+                )}
+              </div>
+            </div>
+          </SurfaceCard>
+        </div>
+      )}
+
+      {/* TAB 2: RFQ DETAILS (Request Info, Linked POs, Audit History) */}
+      {activeTab === 'details' && (
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+          {/* Request Information */}
+          <SurfaceCard className="lg:col-span-2 p-5 space-y-4">
+            <div className="flex items-center justify-between gap-3 border-b border-[#EEF2F6] pb-3">
+              <div>
+                <h2 className="text-sm font-bold text-[#0F172A]">Request Information</h2>
+                <p className="text-xs text-[#64748B]">
+                  Commercial terms, supplier assignment, and instructions for this RFQ.
+                </p>
+              </div>
+              {requestEditable && rfq && !isEditingMeta && (
+                <SFButton size="sm" variant="secondary" onClick={() => setIsEditingMeta(true)}>
+                  <Pencil className="h-3.5 w-3.5" /> Edit Header
+                </SFButton>
+              )}
+            </div>
+
+            <div className="divide-y divide-[#EEF2F6] text-xs">
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">RFQ Reference</span>
+                <span className="font-mono-tabular font-semibold text-[#0F172A]">{reference}</span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">RFQ Title</span>
+                <span className="font-semibold text-[#0F172A]">{title || '—'}</span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">Supplier</span>
+                <span className="font-medium text-[#0F172A]">{supplierNameDisplay}</span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">Currency</span>
+                <span className="font-mono-tabular font-semibold text-[#0F172A]">{currency}</span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">Respond By</span>
+                <span className="font-mono-tabular font-medium text-[#0F172A]">
+                  {formatCalendarDate(due)}
+                </span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">Quoted Total</span>
+                <span className="font-mono-tabular font-semibold text-[#0F172A]">
+                  {quotedTotalDisplay.text}
+                </span>
+              </div>
+              <div className="grid grid-cols-[150px_1fr] gap-3 py-2.5">
+                <span className="text-[#64748B]">Instructions / Notes</span>
+                <span className="text-[#0F172A] whitespace-pre-wrap">
+                  {details || 'No additional instructions provided.'}
+                </span>
+              </div>
+            </div>
+
+            {requestEditable && isEditingMeta && (
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#EEF2F6]">
+                <SFButton variant="secondary" size="sm" onClick={() => setIsEditingMeta(false)}>
+                  Cancel
+                </SFButton>
+                <SFButton
+                  variant="primary"
+                  size="sm"
+                  onClick={() => submitRfqWithStatus(rfq?.status === 'Draft')}
+                >
+                  Save RFQ Details
+                </SFButton>
+              </div>
+            )}
+          </SurfaceCard>
+
+          {/* Linked Purchase Orders & Summary */}
+          <div className="space-y-5">
+            <SurfaceCard className="p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
+                <ShoppingCart className="h-4 w-4 text-[#1660F6]" />
+                <span>Linked Purchase Orders</span>
+              </div>
+              {linkedPos.length > 0 ? (
+                <div className="space-y-2">
+                  {linkedPos.map((po) => {
+                    const lineCount = lines.filter(
+                      (l) => l.consolidated_po_id === po.id || getLinePoRef(l) === po.reference,
+                    ).length;
+                    return (
+                      <div
+                        key={po.id}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono-tabular text-xs font-bold text-[#0F172A]">
+                            {po.reference}
+                          </div>
+                          <div className="text-[11px] text-[#64748B]">
+                            {lineCount > 0
+                              ? `${lineCount} line${lineCount === 1 ? '' : 's'} transferred`
+                              : 'Linked Purchase Order'}
+                          </div>
+                        </div>
+                        {onOpenPO && (
+                          <SFButton
+                            size="sm"
+                            variant="outlineBlue"
+                            onClick={() => onOpenPO(po.id)}
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" /> Open
+                          </SFButton>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-xs text-[#64748B]">
+                  No lines from this RFQ have been transferred to a Purchase Order yet.
+                </p>
+              )}
+            </SurfaceCard>
+
+            {/* Audit History */}
+            <SurfaceCard className="p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#0F172A]">
+                <History className="h-4 w-4 text-[#475569]" />
+                <span>Audit History</span>
+              </div>
+              {rfqAuditEntries.length > 0 ? (
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {rfqAuditEntries.map((entry) => (
+                    <div
+                      key={entry.id}
+                      className="rounded-xl border border-[#EEF2F6] bg-[#FAFBFD] px-3 py-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0F172A]">{entry.actor_name}</span>
+                        <span className="text-[10px] font-mono-tabular text-[#64748B]">
+                          {formatDateTimeInTimezone(entry.happened_at, viewerTimezone)}
+                        </span>
+                      </div>
+                      <div className="text-[#475569]">{entry.summary}</div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState
+                  icon={<Clock className="h-4 w-4" />}
+                  title="No audit events yet"
+                  description="RFQ submissions, supplier quotes, approvals, and PO transfers are recorded here automatically."
+                />
+              )}
+            </SurfaceCard>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Product Image Lightbox */}
       {previewPhoto && (
         <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/80 p-4"
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-[#0B1A33]/80 p-4"
           onClick={() => setPreviewPhoto(null)}
         >
           <div
-            className="max-h-[92vh] w-full max-w-4xl overflow-hidden rounded-xl border border-slate-700 bg-white shadow-2xl flex flex-col"
+            className="max-w-3xl w-full rounded-2xl bg-white p-4 shadow-2xl space-y-3"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-4 py-3">
-              <div className="min-w-0">
-                <div className="text-sm font-bold text-[#0F172A] truncate">{previewPhoto.label}</div>
-                <div className="text-xs font-mono-tabular text-[#64748B] truncate">
-                  {previewPhoto.photo.name} · {formatFileSize(previewPhoto.photo.size_bytes)}
-                </div>
-              </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
+            <div className="flex items-center justify-between gap-3">
+              <div className="text-sm font-bold text-[#0F172A] truncate">{previewPhoto.label}</div>
+              <div className="flex items-center gap-2">
+                <SFButton
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
                     void triggerAuthorizedDownload(previewPhoto.photo.url, previewPhoto.photo.name, {
                       recordId: rfq?.id || null,
-                    }).catch((err) => {
-                      setImageError(err instanceof Error ? err.message : 'Download failed.');
-                    });
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                    })
+                  }
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  Download Image
-                </button>
+                  <Download className="h-3.5 w-3.5" /> Download Image
+                </SFButton>
                 <button
                   type="button"
                   onClick={() => setPreviewPhoto(null)}
-                  className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
-                  aria-label="Close full-size preview"
+                  className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] cursor-pointer"
+                  aria-label="Close preview"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto bg-slate-100 p-4 flex items-center justify-center">
+            <div className="flex items-center justify-center rounded-xl bg-[#F8FAFC] p-3 max-h-[75vh] overflow-auto">
               <AuthorizedImage
                 url={previewPhoto.photo.url}
+                alt={previewPhoto.label}
                 recordId={rfq?.id || null}
-                alt={previewPhoto.photo.name}
-                className="max-h-[74vh] max-w-full rounded-lg object-contain bg-white shadow-sm"
+                className="max-h-[70vh] w-auto object-contain rounded-lg"
                 fallback={
-                  <div className="rounded-xl border border-amber-200 bg-amber-50 px-6 py-8 text-center text-sm font-medium text-amber-900">
-                    Image unavailable — ask the importer to re-upload
+                  <div className="flex flex-col items-center gap-2 py-10 text-amber-700 text-xs">
+                    <AlertTriangle className="h-5 w-5" />
+                    <span>Image unavailable — ask the importer to re-upload</span>
                   </div>
                 }
               />
