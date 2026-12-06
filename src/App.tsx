@@ -33,6 +33,7 @@ import {
   LayoutDashboard,
   Lock,
   LogOut,
+  Menu,
   MessageSquare,
   Package,
   Plane,
@@ -47,8 +48,21 @@ import {
   Truck,
   Users,
   Wallet,
+  X,
   XCircle,
 } from 'lucide-react';
+import {
+  EmptyState,
+  ModalDialog,
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+  UnderlineTabs,
+} from './components/ui/SupplyFlowUI';
 import { CatalogueView } from './components/CatalogueView';
 import { ClaimsView } from './components/ClaimsView';
 import { ConsolidateFreightModal, type FreightConsolidationPayload } from './components/ConsolidateFreightModal';
@@ -58,7 +72,12 @@ import { DashboardView } from './components/DashboardView';
 import { DeliverablesView } from './components/DeliverablesView';
 import { FreightQuotesView, type FreightQuoteSubmitPayload } from './components/FreightQuotesView';
 import { LandedCostView } from './components/LandedCostView';
-import { PaymentsView } from './components/PaymentsView';
+import {
+  PaymentsView,
+  type ApproveInvoiceSubmissionPayload,
+  type RecordPaymentFormPayload,
+  type SupplierPaymentUploadPayload,
+} from './components/PaymentsView';
 import { PODetailModal } from './components/PODetailModal';
 import { ReadyToShipPanel } from './components/ReadyToShipPanel';
 import { RFQModal } from './components/RFQModal';
@@ -119,8 +138,10 @@ import {
 import {
   allocateReadyItemsTransactionInFirestore,
   approveAccessRequestInFirestore,
+  approveSupplierInvoiceSubmissionInFirestore,
   archiveOrRestoreProductInFirestore,
   archiveProductsBatchInFirestore,
+  attachSupplierReceiptToTransactionInFirestore,
   bootstrapAdminProfile,
   confirmPaymentInstallmentInFirestore,
   confirmSupplierSkuIdentityInFirestore,
@@ -129,7 +150,7 @@ import {
   createCustomDocInFirestore,
   createFreightQuoteInFirestore,
   createMessageInFirestore,
-  createPaymentInstallmentInFirestore,
+  createPaymentSubmissionInFirestore,
   createPriceHistoryBatch,
   createRecordInFirestore,
   createShipmentBookingInFirestore,
@@ -143,9 +164,13 @@ import {
   extractRfqTargetsByLineId,
   finaliseLandedCostBatchInFirestore,
   markAlertsSeenInFirestore,
+  reconcileOverpaidInvoiceInFirestore,
+  recordPaymentTransactionInFirestore,
   recordShipmentReceivingBatchInFirestore,
+  rejectPaymentSubmissionInFirestore,
   repairPoPlaceholderSkuInFirestore,
   reuploadCustomDocInFirestore,
+  reversePaymentTransactionInFirestore,
   saveLandedCostSheetInFirestore,
   saveProductInFirestore,
   saveRfqPrivateTargetsInFirestore,
@@ -228,6 +253,7 @@ import type {
   MessageItem,
   NavPage,
   PaymentInstallment,
+  PaymentSubmission,
   PermissionKey,
   POLine,
   PriceHistoryEntry,
@@ -301,6 +327,7 @@ export default function App() {
   const [allocations, setAllocations] = useState<ShipmentAllocation[]>([]);
   const [customDocs, setCustomDocs] = useState<CustomDocument[]>([]);
   const [paymentInstallments, setPaymentInstallments] = useState<PaymentInstallment[]>([]);
+  const [paymentSubmissions, setPaymentSubmissions] = useState<PaymentSubmission[]>([]);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [messages, setMessages] = useState<MessageItem[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
@@ -325,6 +352,11 @@ export default function App() {
   const [globalSearch, setGlobalSearch] = useState('');
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [supplierSearch, setSupplierSearch] = useState('');
+  const [activitySearch, setActivitySearch] = useState('');
+  const [activityEntityFilter, setActivityEntityFilter] = useState('All');
+  const [alertViewFilter, setAlertViewFilter] = useState<'all' | 'unread'>('all');
   const globalSearchRef = useRef<HTMLInputElement | null>(null);
   const [toast, setToast] = useState('');
   const [dashMsgRecordId, setDashMsgRecordId] = useState('');
@@ -462,6 +494,7 @@ export default function App() {
         setAllocations([]);
         setCustomDocs([]);
         setPaymentInstallments([]);
+        setPaymentSubmissions([]);
         setAlerts([]);
         setMessages([]);
         setActivity([]);
@@ -773,8 +806,26 @@ export default function App() {
           ),
         ),
       );
+      addSub(
+        onSnapshot(
+          scopedQuery('payment_submissions'),
+          (snap) => {
+            clearModuleError('payment_submissions');
+            setPaymentSubmissions(
+              sortDescByIso(snap.docs.map((d) => d.data() as PaymentSubmission), (x) => x.submitted_at),
+            );
+          },
+          reportModuleSnapshotError(
+            'payment_submissions',
+            'Payment Uploads',
+            OperationType.LIST,
+            'payment_submissions',
+          ),
+        ),
+      );
     } else {
       setPaymentInstallments([]);
+      setPaymentSubmissions([]);
     }
 
     addSub(
@@ -1138,6 +1189,10 @@ export default function App() {
     () => (activeProfile ? paymentInstallments.filter((p) => canAccessRecord(activeProfile, p.supplier_id)) : []),
     [paymentInstallments, activeProfile],
   );
+  const visiblePaymentSubmissions = useMemo(
+    () => (activeProfile ? paymentSubmissions.filter((s) => canAccessRecord(activeProfile, s.supplier_id)) : []),
+    [paymentSubmissions, activeProfile],
+  );
   const visibleActivity = useMemo(() => {
     if (!activeProfile) return [];
     if (isStaff) return activity;
@@ -1385,8 +1440,27 @@ export default function App() {
           supplierId: inst.supplier_id,
         });
       }
+      for (const docAtt of inst.supplier_receipt_docs || []) {
+        candidates.push({
+          url: docAtt.url,
+          recordId: inst.payment_record_id,
+          supplierId: inst.supplier_id,
+        });
+      }
+    }
+    for (const sub of paymentSubmissions) {
+      for (const docAtt of sub.documents || []) {
+        candidates.push({
+          url: docAtt.url,
+          recordId: sub.approved_record_id || sub.payment_record_id || sub.id,
+          supplierId: sub.supplier_id,
+        });
+      }
     }
     for (const rec of records) {
+      for (const att of rec.invoice_documents || []) {
+        candidates.push({ url: att.url, recordId: rec.id, supplierId: rec.supplier_id });
+      }
       for (const att of rec.claim_attachments || []) {
         candidates.push({ url: att.url, recordId: rec.id, supplierId: rec.supplier_id });
       }
@@ -1425,7 +1499,7 @@ export default function App() {
         checkedPrivateFileBindingsRef.current,
       );
     }
-  }, [activeProfile, isStaff, paymentInstallments, records, messages, products]);
+  }, [activeProfile, isStaff, paymentInstallments, paymentSubmissions, records, messages, products]);
 
   const supplierName = (id: string) => suppliers.find((s) => s.id === id)?.name || 'Unknown';
   const recordById = (id: string) => visibleRecords.find((r) => r.id === id);
@@ -4747,7 +4821,77 @@ export default function App() {
     }
   };
 
-  const handleRecordPayment = (payload: {
+  const handleRecordPayment = async (payload: RecordPaymentFormPayload): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const now = new Date().toISOString();
+    const res = await recordPaymentTransactionInFirestore({
+      idempotencyKey: payload.idempotency_key,
+      createNewInvoice: payload.create_new_invoice,
+      newInvoiceReference: payload.new_invoice_reference,
+      newInvoiceTitle: payload.new_invoice_title,
+      newInvoiceDueDate: payload.new_invoice_due_date,
+      newInvoiceDate: payload.new_invoice_date,
+      newInvoiceTotalAmount: payload.new_invoice_total_amount,
+      poId: payload.po_id || null,
+      supplierId: payload.supplier_id,
+      paymentRef: payload.payment_ref,
+      paidOn: payload.paid_on,
+      method: payload.method,
+      currency: payload.currency,
+      receivedAmount: payload.amount,
+      allocations: payload.allocations,
+      overpaymentDecision: payload.overpayment_decision,
+      notes: payload.notes,
+      confirmationImages: payload.confirmation_images,
+      supplierReceiptDocs: payload.supplier_receipt_docs,
+      actorId: activeProfile.id,
+      actorName: activeProfile.name,
+      sourceSubmissionId: payload.source_submission_id || null,
+      legacyActiveInstallments: visiblePaymentInstallments,
+    });
+
+    const urlsToBind = [
+      ...(payload.confirmation_images || []).map((f) => f.url),
+      ...(payload.supplier_receipt_docs || []).map((f) => f.url),
+    ].filter(Boolean);
+    if (urlsToBind.length > 0) {
+      await bindPrivateFilesToRecord(urlsToBind, {
+        recordId: res.primaryPaymentRecordId,
+        supplierId: payload.supplier_id,
+      });
+    }
+
+    if (res.duplicate) {
+      notify(`Payment ${payload.payment_ref} was already recorded (duplicate prevented).`);
+      return;
+    }
+
+    const creditNote =
+      res.unallocatedCreditId && Number(res.unallocatedAmount) > 0
+        ? ` Unallocated excess ${payload.currency} ${res.unallocatedAmount} saved as supplier credit.`
+        : '';
+
+    await createAlertInFirestore({
+      id: `al-pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: res.primaryPaymentRecordId,
+      supplier_id: payload.supplier_id,
+      user_id: activeProfile.id,
+      body: `Verified payment ${payload.payment_ref} (${payload.currency} ${payload.amount}, applied ${res.appliedAmount}) on ${res.primaryReference}.${creditNote}`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      res.primaryPaymentRecordId,
+      res.primaryReference,
+      'PAYMENT_RECORDED',
+      `Recorded verified payment ${payload.payment_ref}: ${payload.currency} ${payload.amount} received (${res.appliedAmount} applied, ${res.unallocatedAmount} unallocated) across ${payload.allocations.length || 1} invoice(s).${creditNote}`,
+      payload.supplier_id,
+    );
+    notify(`Recorded verified payment ${payload.payment_ref}.`);
+  };
+
+  const handleApplyCreditPayment = (payload: {
     payment_record_id?: string;
     create_new_record?: boolean;
     new_reference?: string;
@@ -4763,120 +4907,388 @@ export default function App() {
     notes: string;
     confirmation_images: MediaAttachment[];
   }) => {
-    if (!activeProfile) return;
-    const now = new Date().toISOString();
-    let targetRecordId = payload.payment_record_id;
-    let targetRef = records.find((r) => r.id === targetRecordId)?.reference || payload.new_reference || 'Payment';
-
+    const createNew = Boolean(payload.create_new_record || !payload.payment_record_id);
+    const parent = payload.payment_record_id
+      ? records.find((r) => r.id === payload.payment_record_id)
+      : undefined;
+    const po = payload.po_id ? records.find((r) => r.id === payload.po_id) : undefined;
     runAsync(async () => {
-      if (payload.create_new_record || !targetRecordId) {
-        targetRecordId = `rec-pay-${Date.now()}`;
-        targetRef = payload.new_reference || `PAY-2026-${Math.floor(70 + Math.random() * 25)}`;
-        const totalAmt = Number(payload.total_due_amount || payload.amount || 0);
-        const paidAmt = Number(payload.amount || 0);
-        const status = paidAmt >= totalAmt && totalAmt > 0 ? 'Paid' : paidAmt > 0 ? 'Part Paid' : 'Due';
-
-        await createRecordInFirestore({
-          id: targetRecordId,
-          kind: 'Payment',
-          reference: targetRef,
-          title: payload.new_title || 'Supplier Payment',
-          supplier_id: payload.supplier_id,
-          status,
-          currency: payload.currency,
-          progress: totalAmt > 0 ? Math.min(100, Math.round((paidAmt / totalAmt) * 100)) : 100,
-          amount: totalAmt.toFixed(2),
-          due: payload.paid_on,
-          sf21_purchase_order: payload.po_id || null,
-          details: payload.notes,
-          created_at: now,
-          updated_at: now,
-        });
-      } else {
-        const parent = records.find((r) => r.id === targetRecordId);
-        const existingSum = paymentInstallments
-          .filter((i) => i.payment_record_id === targetRecordId)
-          .reduce((s, i) => s + Number(i.amount || 0), 0);
-        const newSum = existingSum + Number(payload.amount || 0);
-        const total = Number(parent?.amount || newSum);
-        const nextStatus = newSum >= total ? 'Paid' : 'Part Paid';
-        const nextProg = total > 0 ? Math.min(100, Math.round((newSum / total) * 100)) : 100;
-        await updateRecordInFirestore(targetRecordId, {
-          status: nextStatus,
-          progress: nextProg,
-          updated_at: now,
-        });
-      }
-
-      const inst: PaymentInstallment = {
-        id: `payi-${Date.now()}`,
-        payment_record_id: targetRecordId,
-        po_id: payload.po_id,
+      await handleRecordPayment({
+        idempotency_key: `credit_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        create_new_invoice: createNew,
+        new_invoice_reference: createNew ? payload.new_reference : undefined,
+        new_invoice_title: createNew ? payload.new_title : undefined,
+        new_invoice_due_date: createNew ? payload.paid_on : undefined,
+        new_invoice_total_amount: createNew ? payload.total_due_amount || payload.amount : undefined,
+        po_id: payload.po_id || parent?.sf21_purchase_order || undefined,
         supplier_id: payload.supplier_id,
         payment_ref: payload.payment_ref,
         paid_on: payload.paid_on,
-        method: payload.method,
+        method: payload.method || 'Credit Note Offset',
         currency: payload.currency,
-        amount: Number(payload.amount || 0).toFixed(2),
+        amount: payload.amount,
+        allocations: [
+          {
+            payment_record_id: createNew ? '__NEW_INVOICE__' : payload.payment_record_id!,
+            invoice_ref: createNew ? payload.new_reference : parent?.reference,
+            po_id: payload.po_id || parent?.sf21_purchase_order || null,
+            po_ref: po?.reference,
+            amount: payload.amount,
+          },
+        ],
         notes: payload.notes,
-        confirmation_images: payload.confirmation_images,
-        recorded_by: activeProfile.name,
-        recorded_at: now,
-        supplier_confirmed: false,
-      };
-      await createPaymentInstallmentInFirestore(inst);
-      await bindPrivateFilesToRecord(
-        payload.confirmation_images.map((img) => img.url),
-        { recordId: targetRecordId, supplierId: payload.supplier_id },
-      );
+        confirmation_images: payload.confirmation_images || [],
+      });
+    });
+  };
+
+  const handleConfirmPaymentReceipt = async (installmentId: string): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const now = new Date().toISOString();
+    const target = paymentInstallments.find((i) => i.id === installmentId);
+    await confirmPaymentInstallmentInFirestore(installmentId, activeProfile.name, now);
+    if (target) {
       await createAlertInFirestore({
-        id: `al-pay-${Date.now()}`,
-        record_id: targetRecordId,
-        supplier_id: payload.supplier_id,
+        id: `al-pay-conf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        record_id: target.payment_record_id,
+        supplier_id: target.supplier_id,
         user_id: activeProfile.id,
-        body: `Payment ${payload.payment_ref} (${payload.currency} ${payload.amount}) recorded on ${targetRef} with confirmation image`,
+        body: `${activeProfile.name} confirmed receipt of payment ${target.payment_ref} (${target.currency} ${target.amount})`,
         seen: false,
         created_at: now,
       });
       logActivity(
         'Payment',
-        targetRecordId,
-        targetRef,
-        'PAYMENT_RECORDED',
-        `Recorded ${payload.currency} ${payload.amount} (${payload.payment_ref}) with ${payload.confirmation_images.length} confirmation attachment(s).`,
-        payload.supplier_id,
+        target.payment_record_id,
+        target.payment_ref,
+        'PAYMENT_RECEIPT_CONFIRMED',
+        `Supplier confirmed receipt of ${target.currency} ${target.amount} (${target.payment_ref}). Status-only confirmation; no duplicate payment posted.`,
+        target.supplier_id,
       );
-      notify(`Recorded payment ${payload.payment_ref}.`);
-    });
+      notify(`Confirmed receipt of ${target.payment_ref}.`);
+    }
   };
 
-  const handleConfirmPaymentReceipt = (installmentId: string) => {
-    if (!activeProfile) return;
+  const handleSubmitSupplierPaymentUpload = async (
+    payload: SupplierPaymentUploadPayload,
+  ): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const supplierId = isStaff ? '' : activeProfile.supplier_id || '';
+    if (!supplierId) {
+      throw new Error('Only supplier accounts with an assigned company can submit supplier payment documents.');
+    }
     const now = new Date().toISOString();
-    const target = paymentInstallments.find((i) => i.id === installmentId);
-    runAsync(async () => {
-      await confirmPaymentInstallmentInFirestore(installmentId, activeProfile.name, now);
-      if (target) {
-        await createAlertInFirestore({
-          id: `al-pay-conf-${Date.now()}`,
-          record_id: target.payment_record_id,
-          supplier_id: target.supplier_id,
-          user_id: activeProfile.id,
-          body: `${activeProfile.name} confirmed receipt of payment ${target.payment_ref} (${target.currency} ${target.amount})`,
-          seen: false,
-          created_at: now,
-        });
-        logActivity(
-          'Payment',
-          target.payment_record_id,
-          target.payment_ref,
-          'PAYMENT_RECEIPT_CONFIRMED',
-          `Supplier confirmed receipt of ${target.currency} ${target.amount} (${target.payment_ref}).`,
-          target.supplier_id,
-        );
-        notify(`Confirmed receipt of ${target.payment_ref}.`);
+
+    // Direct attach of a supplier receipt to an already-recorded verified payment (no duplicate payment posted)
+    if (
+      payload.submission_type === 'payment_receipt' &&
+      payload.attach_directly_to_transaction &&
+      payload.target_installment_id
+    ) {
+      const targetInst = visiblePaymentInstallments.find(
+        (i) => i.id === payload.target_installment_id,
+      );
+      if (!targetInst) {
+        throw new Error('Selected payment transaction was not found.');
       }
+      const res = await attachSupplierReceiptToTransactionInFirestore({
+        installmentId: targetInst.id,
+        documents: payload.documents,
+        actorName: activeProfile.name,
+      });
+      await bindPrivateFilesToRecord(
+        payload.documents.map((d) => d.url),
+        { recordId: targetInst.payment_record_id, supplierId },
+      );
+      await createAlertInFirestore({
+        id: `al-pay-rcpt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        record_id: targetInst.payment_record_id,
+        supplier_id: supplierId,
+        user_id: activeProfile.id,
+        body: `${activeProfile.name} attached ${res.attachedCount || payload.documents.length} receipt file(s) to existing payment ${targetInst.payment_ref}.`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Payment',
+        targetInst.payment_record_id,
+        targetInst.payment_ref,
+        'PAYMENT_RECEIPT_ATTACHED',
+        `Attached ${res.attachedCount || payload.documents.length} supplier receipt file(s) to existing transaction ${targetInst.payment_ref} (no new payment posted).`,
+        supplierId,
+      );
+      notify(`Attached receipt file(s) to ${targetInst.payment_ref}.`);
+      return;
+    }
+
+    const submissionId = `psub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const submission: PaymentSubmission = {
+      id: submissionId,
+      supplier_id: supplierId,
+      submission_type: payload.submission_type,
+      status: 'Pending Review',
+      po_id: payload.po_id || null,
+      po_ref: payload.po_ref,
+      payment_record_id: payload.payment_record_id || null,
+      invoice_ref: payload.invoice_ref,
+      target_installment_id: payload.target_installment_id || null,
+      reference: payload.reference.trim(),
+      title: payload.title?.trim(),
+      currency: payload.currency,
+      amount: payload.amount,
+      invoice_date: payload.invoice_date,
+      due_date: payload.due_date,
+      payment_date: payload.payment_date,
+      payment_method: payload.payment_method,
+      notes: payload.notes,
+      extraction_status: payload.extraction_status,
+      extraction_summary: payload.extraction_summary,
+      extracted_fields: payload.extracted_fields,
+      documents: payload.documents,
+      submitted_by: activeProfile.name,
+      submitted_by_id: activeProfile.id,
+      submitted_at: now,
+      idempotency_key: payload.idempotency_key,
+    };
+
+    const res = await createPaymentSubmissionInFirestore({
+      submission,
+      idempotencyKey: payload.idempotency_key,
     });
+    await bindPrivateFilesToRecord(
+      payload.documents.map((d) => d.url),
+      { recordId: payload.payment_record_id || res.submissionId, supplierId },
+    );
+
+    if (res.duplicate) {
+      notify(`Upload ${payload.reference} was already submitted (duplicate prevented).`);
+      return;
+    }
+
+    await createAlertInFirestore({
+      id: `al-psub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: payload.payment_record_id || payload.po_id || res.submissionId,
+      supplier_id: supplierId,
+      user_id: activeProfile.id,
+      body: `${activeProfile.name} submitted ${payload.submission_type} ${payload.reference} (${payload.currency} ${payload.amount}) for Importer review.`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      payload.payment_record_id || res.submissionId,
+      payload.reference,
+      'PAYMENT_UPLOAD_SUBMITTED',
+      `Supplier submitted ${payload.submission_type} ${payload.reference} (${payload.currency} ${payload.amount}, ${payload.documents.length} file(s)) awaiting Importer approval.`,
+      supplierId,
+    );
+    notify(`Submitted ${payload.submission_type} ${payload.reference} for Importer review.`);
+  };
+
+  const handleApproveInvoiceSubmission = async (
+    payload: ApproveInvoiceSubmissionPayload,
+  ): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const sub = visiblePaymentSubmissions.find((s) => s.id === payload.submission_id);
+    if (!sub) throw new Error('Supplier upload submission not found.');
+    const now = new Date().toISOString();
+
+    const existingInvoiceRefsForSupplier = visibleRecords
+      .filter((r) => r.kind === 'Payment' && r.supplier_id === sub.supplier_id)
+      .map((r) => r.reference);
+
+    const res = await approveSupplierInvoiceSubmissionInFirestore({
+      submissionId: payload.submission_id,
+      reference: payload.reference,
+      title: payload.title,
+      poId: payload.po_id || null,
+      currency: payload.currency,
+      amount: payload.amount,
+      invoiceDate: payload.invoice_date,
+      dueDate: payload.due_date,
+      notes: payload.notes,
+      actorName: activeProfile.name,
+      existingInvoiceRefsForSupplier,
+    });
+
+    if (sub.documents?.length) {
+      await bindPrivateFilesToRecord(
+        sub.documents.map((d) => d.url),
+        { recordId: res.paymentRecordId, supplierId: sub.supplier_id },
+      );
+    }
+
+    if (res.alreadyApproved) {
+      notify(`Invoice ${payload.reference} was already approved.`);
+      return;
+    }
+
+    await createAlertInFirestore({
+      id: `al-inv-app-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: res.paymentRecordId,
+      supplier_id: sub.supplier_id,
+      user_id: activeProfile.id,
+      body: `Importer approved supplier invoice ${payload.reference} (${payload.currency} ${payload.amount}) into Payment Due.`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      res.paymentRecordId,
+      payload.reference,
+      'INVOICE_APPROVED',
+      `Approved supplier invoice ${payload.reference} (${payload.currency} ${payload.amount}) from submission ${sub.id}.`,
+      sub.supplier_id,
+    );
+    notify(`Approved invoice ${payload.reference} into Payment Due.`);
+  };
+
+  const handleAttachReceiptSubmission = async (payload: {
+    submission_id?: string;
+    installment_id: string;
+    documents: MediaAttachment[];
+    review_notes?: string;
+  }): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const targetInst = visiblePaymentInstallments.find((i) => i.id === payload.installment_id);
+    if (!targetInst) throw new Error('Target payment transaction not found.');
+    const now = new Date().toISOString();
+
+    const res = await attachSupplierReceiptToTransactionInFirestore({
+      installmentId: payload.installment_id,
+      documents: payload.documents,
+      actorName: activeProfile.name,
+      submissionId: payload.submission_id || null,
+      reviewNotes: payload.review_notes,
+    });
+
+    if (payload.documents.length > 0) {
+      await bindPrivateFilesToRecord(
+        payload.documents.map((d) => d.url),
+        { recordId: targetInst.payment_record_id, supplierId: targetInst.supplier_id },
+      );
+    }
+
+    await createAlertInFirestore({
+      id: `al-rcpt-att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: targetInst.payment_record_id,
+      supplier_id: targetInst.supplier_id,
+      user_id: activeProfile.id,
+      body: `Attached supplier receipt document(s) to existing payment ${targetInst.payment_ref} (no duplicate payment created).`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      targetInst.payment_record_id,
+      targetInst.payment_ref,
+      'PAYMENT_RECEIPT_ATTACHED',
+      `Attached ${res.attachedCount || payload.documents.length} receipt file(s) to payment ${targetInst.payment_ref}.`,
+      targetInst.supplier_id,
+    );
+    notify(`Attached receipt to ${targetInst.payment_ref}.`);
+  };
+
+  const handleRejectPaymentSubmission = async (
+    submissionId: string,
+    reviewNotes: string,
+  ): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const sub = visiblePaymentSubmissions.find((s) => s.id === submissionId);
+    const now = new Date().toISOString();
+    await rejectPaymentSubmissionInFirestore({
+      submissionId,
+      actorName: activeProfile.name,
+      reviewNotes,
+    });
+    if (sub) {
+      await createAlertInFirestore({
+        id: `al-psub-rej-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        record_id: sub.payment_record_id || sub.po_id || sub.id,
+        supplier_id: sub.supplier_id,
+        user_id: activeProfile.id,
+        body: `Importer rejected ${sub.submission_type} ${sub.reference}: ${reviewNotes}`,
+        seen: false,
+        created_at: now,
+      });
+      logActivity(
+        'Payment',
+        sub.payment_record_id || sub.id,
+        sub.reference,
+        'PAYMENT_UPLOAD_REJECTED',
+        `Rejected supplier ${sub.submission_type} ${sub.reference}: ${reviewNotes}`,
+        sub.supplier_id,
+      );
+    }
+    notify('Submission marked rejected.');
+  };
+
+  const handleReversePayment = async (installmentId: string, reason: string): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const now = new Date().toISOString();
+    const res = await reversePaymentTransactionInFirestore({
+      installmentId,
+      reason,
+      actorName: activeProfile.name,
+      legacyActiveInstallments: visiblePaymentInstallments,
+    });
+    const primaryInvId = res.affectedInvoiceIds[0] || installmentId;
+    await createAlertInFirestore({
+      id: `al-pay-rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: primaryInvId,
+      supplier_id: res.supplierId,
+      user_id: activeProfile.id,
+      body: `Payment ${res.paymentRef} was reversed by ${activeProfile.name}. Reason: ${reason}`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      primaryInvId,
+      res.paymentRef,
+      'PAYMENT_REVERSED',
+      `Reversed verified payment ${res.paymentRef}. Reason: ${reason}. Affected invoices recalculated immediately.`,
+      res.supplierId,
+    );
+    notify(`Reversed payment ${res.paymentRef} and recalculated invoice balance(s).`);
+  };
+
+  const handleReconcileOverpayment = async (payload: {
+    payment_record_id: string;
+    excess_amount: string;
+    create_unallocated_credit: boolean;
+    note: string;
+  }): Promise<void> => {
+    if (!activeProfile) throw new Error('Not signed in.');
+    const rec = visibleRecords.find((r) => r.id === payload.payment_record_id);
+    if (!rec) throw new Error('Invoice record not found.');
+    const now = new Date().toISOString();
+    const res = await reconcileOverpaidInvoiceInFirestore({
+      paymentRecordId: payload.payment_record_id,
+      excessAmount: payload.excess_amount,
+      createUnallocatedCredit: payload.create_unallocated_credit,
+      note: payload.note,
+      actorId: activeProfile.id,
+      actorName: activeProfile.name,
+    });
+    await createAlertInFirestore({
+      id: `al-pay-rec-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      record_id: rec.id,
+      supplier_id: rec.supplier_id,
+      user_id: activeProfile.id,
+      body: `Overpayment on ${rec.reference} (${rec.currency} ${payload.excess_amount}) reconciled by ${activeProfile.name}.${res.creditId ? ' Unallocated credit created.' : ''}`,
+      seen: false,
+      created_at: now,
+    });
+    logActivity(
+      'Payment',
+      rec.id,
+      rec.reference,
+      'PAYMENT_OVERPAYMENT_RECONCILED',
+      `Reconciled overpayment of ${rec.currency} ${payload.excess_amount} on ${rec.reference} (original ledger preserved). Note: ${payload.note}`,
+      rec.supplier_id,
+    );
+    notify(`Reconciled overpayment on ${rec.reference}.`);
   };
 
   const handleSendMessage = (recordId: string, body: string) => {
@@ -4923,10 +5335,13 @@ export default function App() {
   if (!authReady || (authUser && !profileLoaded)) {
     return (
       <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
-        <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-8 text-center space-y-3 shadow-sm">
-          <div className="text-xs font-semibold text-[#1D5CF0]">Global Waves Limited</div>
+        <div className="sf-card w-full max-w-md p-8 text-center space-y-3">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#EFF6FF] text-[#1660F6]">
+            <Building2 className="h-6 w-6" />
+          </div>
+          <div className="text-xs font-semibold text-[#1660F6]">Global Waves Limited</div>
           <h1 className="text-xl font-bold text-[#0F172A]">SupplyFlow – Global Waves Limited</h1>
-          <p className="text-sm text-slate-500">Verifying your Google account and workspace access...</p>
+          <p className="text-sm text-[#64748B]">Verifying your Google account and workspace access...</p>
         </div>
       </div>
     );
@@ -4937,31 +5352,35 @@ export default function App() {
   // =========================================================================
   if (!authUser) {
     return (
-      <div className="sf-shell min-h-screen bg-[#0D1B36] text-[#0F172A] flex items-center justify-center p-6">
+      <div className="sf-shell min-h-screen bg-[#0B1A33] text-[#0F172A] flex items-center justify-center p-6">
         <div className="w-full max-w-4xl grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch">
-          <div className="rounded-xl border border-slate-200 bg-white p-8 flex flex-col justify-between space-y-6 shadow-xl">
+          <div className="rounded-2xl border border-[#E2E8F0] bg-white p-8 flex flex-col justify-between space-y-6 shadow-xl">
             <div className="space-y-5">
-              <div className="border-b border-slate-200 pb-5">
-                <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#1D5CF0]">
-                  <span>Global Waves Limited</span>
+              <div className="border-b border-[#EEF2F6] pb-5">
+                <div className="flex items-center gap-3">
+                  <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+                    <path d="M18 3L31 10.5V25.5L18 33L5 25.5V10.5L18 3Z" fill="#1660F6" fillOpacity="0.2" stroke="#38BDF8" strokeWidth="1.8" />
+                    <path d="M18 3L31 10.5L18 18L5 10.5L18 3Z" fill="#38BDF8" />
+                    <path d="M18 18V33L31 25.5V10.5L18 18Z" fill="#1660F6" />
+                    <path d="M18 18V33L5 25.5V10.5L18 18Z" fill="#60A5FA" fillOpacity="0.65" />
+                  </svg>
+                  <div>
+                    <div className="text-xs font-semibold text-[#1660F6]">Global Waves Limited</div>
+                    <h1 className="text-xl font-bold text-[#0F172A] leading-tight">SupplyFlow</h1>
+                  </div>
                 </div>
-                <h1 className="mt-1.5 text-2xl font-bold text-[#0F172A]">SupplyFlow – Global Waves Limited</h1>
-                <p className="mt-2 text-sm text-slate-500">
-                  Sign in with your Google account to access purchasing, shipments, customs documents, and supplier collaboration.
+                <p className="mt-3 text-sm text-[#64748B]">
+                  Sign in with your Google account to access purchasing, shipments, customs documents, payments, and supplier collaboration.
                 </p>
               </div>
 
-              {authError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-                  {authError}
-                </div>
-              )}
+              {authError && <SFBanner tone="error">{authError}</SFBanner>}
 
               <button
                 type="button"
                 disabled={authBusy}
                 onClick={() => void handleGoogleSignIn()}
-                className="w-full inline-flex items-center justify-center gap-3 rounded-lg bg-[#1D5CF0] px-4 py-3 text-sm font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 transition-colors cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-3 rounded-xl bg-[#1660F6] px-4 py-3 text-sm font-semibold text-white hover:bg-[#1250D4] disabled:opacity-50 transition-colors cursor-pointer shadow-xs"
               >
                 <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
                   <path
@@ -4973,9 +5392,9 @@ export default function App() {
               </button>
             </div>
 
-            <div className="pt-4 border-t border-slate-100 text-xs text-slate-500 space-y-1">
+            <div className="pt-4 border-t border-[#EEF2F6] text-xs text-[#64748B] space-y-1">
               <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 text-[#1D5CF0]" /> Administrator-Approved Access
+                <Lock className="h-3.5 w-3.5 text-[#1660F6]" /> Administrator-Approved Access
               </div>
               <p>
                 New accounts submit an access request first. Importer Administration assigns your role and supplier access.
@@ -4983,30 +5402,30 @@ export default function App() {
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-[#13264A] text-white p-8 space-y-5 shadow-xl">
+          <div className="rounded-2xl border border-white/10 bg-[#122546] text-white p-8 space-y-5 shadow-xl">
             <div className="border-b border-white/10 pb-4">
-              <h2 className="text-lg font-bold text-white">Workspace Roles</h2>
+              <h2 className="text-lg font-bold text-white">Workspace Portals</h2>
               <p className="text-xs text-slate-300 mt-1">
                 Importer (max 5 seats) · Supplier / Exporter (max 5 seats)
               </p>
             </div>
             <div className="divide-y divide-white/10 text-xs">
-              <div className="py-3 first:pt-0 space-y-1">
-                <div className="font-semibold text-blue-300">Importer Administration</div>
-                <p className="text-slate-300">
-                  Full oversight of Catalogue, RFQs, PO consolidation, Sea/Air Freight, Custom Docs, Payments, Claims, and Team approvals (NZ Timing).
+              <div className="py-3.5 first:pt-0 space-y-1">
+                <div className="font-semibold text-blue-300">Importer Portal (Administration)</div>
+                <p className="text-slate-300 leading-relaxed">
+                  Full oversight of Catalogue, RFQs, PO consolidation, Sea/Air Freight, Landed Cost, Customs, Payments, Claims, and Team approvals (NZ Timing).
                 </p>
               </div>
-              <div className="py-3 space-y-1">
-                <div className="font-semibold text-white">Importer Team (Purchasing &amp; Accounts)</div>
-                <p className="text-slate-300">
+              <div className="py-3.5 space-y-1">
+                <div className="font-semibold text-white">Employee Portal (Purchasing &amp; Accounts)</div>
+                <p className="text-slate-300 leading-relaxed">
                   Role-based access across purchasing, logistics, customs review, and payments (NZ Timing).
                 </p>
               </div>
-              <div className="py-3 last:pb-0 space-y-1">
-                <div className="font-semibold text-emerald-300">Supplier Portal (Private per Supplier)</div>
-                <p className="text-slate-300">
-                  Each supplier sees only its own RFQs, Purchase Orders, Shipments, Customs Docs, Payments, and Claims (China Yiwu Timing).
+              <div className="py-3.5 last:pb-0 space-y-1">
+                <div className="font-semibold text-emerald-300">Supplier Portal (Private per Company)</div>
+                <p className="text-slate-300 leading-relaxed">
+                  Each supplier accesses only its own RFQs, Purchase Orders, Shipments, Customs Docs, Payments, and Claims (China Yiwu Timing).
                 </p>
               </div>
             </div>
@@ -5025,69 +5444,52 @@ export default function App() {
 
     return (
       <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
-        <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-8 space-y-5 shadow-sm">
-          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4">
+        <div className="sf-card w-full max-w-2xl p-8 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EEF2F6] pb-4">
             <div>
-              <div className="text-xs font-semibold text-[#1D5CF0]">Global Waves Limited · Access Control</div>
+              <div className="text-xs font-semibold text-[#1660F6]">Global Waves Limited · Access Control</div>
               <h1 className="mt-1 text-2xl font-bold text-[#0F172A]">Administrator Approval Required</h1>
-              <p className="mt-1 text-xs text-slate-500">
+              <p className="mt-1 text-xs text-[#64748B]">
                 Signed in as <strong className="font-mono-tabular text-[#0F172A]">{authUser.email}</strong>
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
+            <SFButton variant="secondary" onClick={() => void handleLogout()}>
               <LogOut className="h-3.5 w-3.5" /> Sign out
-            </button>
+            </SFButton>
           </div>
 
           {isDeclined ? (
-            <div className="rounded-lg border border-red-200 bg-red-50 p-4 space-y-2 text-xs text-red-700">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <XCircle className="h-4 w-4 shrink-0" /> Access Request Declined
-              </div>
+            <SFBanner tone="error" title="Access Request Declined">
               <p>{ownRequest?.review_note || 'Your Google account does not have an approved SupplyFlow profile.'}</p>
-              <p className="text-slate-600">
+              <p className="mt-1 text-[#475569]">
                 Contact Global Waves Limited Importer Administration if you believe this was in error.
               </p>
-            </div>
+            </SFBanner>
           ) : (
             <>
               {isPending ? (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-4 space-y-1 text-xs">
-                  <div className="flex items-center gap-2 font-semibold text-amber-800 text-sm">
-                    <Clock className="h-4 w-4 shrink-0" /> Waiting for Administrator Review
-                  </div>
-                  <p className="text-slate-600">
-                    Your request is saved. Once Importer Administration approves your profile, this screen will unlock automatically.
-                  </p>
-                </div>
+                <SFBanner tone="warning" title="Waiting for Administrator Review">
+                  Your request is saved. Once Importer Administration approves your profile, this screen will unlock automatically.
+                </SFBanner>
               ) : (
-                <div className="rounded-lg border border-blue-200 bg-blue-50 p-4 space-y-1 text-xs text-[#1D5CF0]">
-                  <div className="flex items-center gap-2 font-semibold text-sm">
-                    <ShieldCheck className="h-4 w-4 shrink-0" /> Request Workspace Access
-                  </div>
-                  <p className="text-slate-700">
-                    Submit your details below for Importer Administration approval. Your role and supplier company will be assigned after review.
-                  </p>
-                </div>
+                <SFBanner tone="info" title="Request Workspace Access">
+                  Submit your details below for Importer Administration approval. Your role and supplier company will be assigned after review.
+                </SFBanner>
               )}
 
               <form onSubmit={(e) => void handleSubmitAccessRequest(e)} className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <label className="block text-xs font-semibold text-slate-700">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="block text-xs font-semibold text-[#334155]">
                     Full Name *
                     <input
                       required
                       value={reqName}
                       onChange={(e) => setReqName(e.target.value)}
                       placeholder="Your full name"
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
+                      className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
                     />
                   </label>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-xs font-semibold text-[#334155]">
                     Organization Side *
                     <select
                       value={reqSide}
@@ -5096,7 +5498,7 @@ export default function App() {
                         setReqSide(next);
                         setReqCountry(next === 'supplier' ? 'China (Yiwu)' : 'New Zealand');
                       }}
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
+                      className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
                     >
                       <option value="importer">Importer Side (Global Waves Limited)</option>
                       <option value="supplier">Exporter / Supplier Side</option>
@@ -5104,22 +5506,22 @@ export default function App() {
                   </label>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <label className="block text-xs font-semibold text-slate-700">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <label className="block text-xs font-semibold text-[#334155]">
                     Company / Department
                     <input
                       value={reqCompanyNote}
                       onChange={(e) => setReqCompanyNote(e.target.value)}
                       placeholder={reqSide === 'supplier' ? 'e.g. Pacific Rim Manufacturing Ltd' : 'e.g. Purchasing Desk'}
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
+                      className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
                     />
                   </label>
-                  <label className="block text-xs font-semibold text-slate-700">
+                  <label className="block text-xs font-semibold text-[#334155]">
                     Country &amp; Timezone *
                     <select
                       value={reqCountry}
                       onChange={(e) => setReqCountry(e.target.value)}
-                      className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
+                      className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
                     >
                       {COUNTRY_LOCATIONS.map((loc) => (
                         <option key={loc.country} value={loc.country}>
@@ -5130,20 +5532,16 @@ export default function App() {
                   </label>
                 </div>
 
-                {authError && <p className="text-xs font-medium text-red-700">{authError}</p>}
+                {authError && <p className="text-xs font-medium text-[#B91C1C]">{authError}</p>}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-                  <span className="text-xs text-slate-500">
+                  <span className="text-xs text-[#64748B]">
                     Access stays locked until an administrator approves your profile.
                   </span>
-                  <button
-                    type="submit"
-                    disabled={reqSaving}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                  >
+                  <SFButton type="submit" disabled={reqSaving}>
                     <CheckCircle2 className="h-3.5 w-3.5" />
                     {reqSaving ? 'Submitting...' : isPending ? 'Update Request' : 'Submit Access Request'}
-                  </button>
+                  </SFButton>
                 </div>
               </form>
             </>
@@ -5157,24 +5555,22 @@ export default function App() {
   if (!authUser.emailVerified) {
     return (
       <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
-        <div className="w-full max-w-lg rounded-xl border border-amber-200 bg-white p-7 space-y-4 shadow-sm">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+        <div className="sf-card w-full max-w-lg p-7 space-y-5">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FEFCE8] text-[#CA8A04]">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
             <div className="space-y-1">
               <h1 className="text-lg font-bold text-[#0F172A]">Email Verification Required</h1>
-              <p className="text-xs text-slate-600">
-                Your Google account (<strong className="font-mono-tabular">{authUser.email}</strong>) must have a verified email address before SupplyFlow – Global Waves Limited can open secure database access.
+              <p className="text-xs text-[#475569] leading-relaxed">
+                Your Google account (<strong className="font-mono-tabular text-[#0F172A]">{authUser.email}</strong>) must have a verified email address before SupplyFlow – Global Waves Limited can open secure database access.
               </p>
             </div>
           </div>
           <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
+            <SFButton variant="secondary" onClick={() => void handleLogout()}>
               <LogOut className="h-3.5 w-3.5" /> Sign out
-            </button>
+            </SFButton>
           </div>
         </div>
       </div>
@@ -5185,25 +5581,23 @@ export default function App() {
   if (activeProfile.role === 'supplier' && !activeProfile.supplier_id) {
     return (
       <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
-        <div className="w-full max-w-lg rounded-xl border border-amber-200 bg-white p-7 space-y-4 shadow-sm">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="h-5 w-5 text-amber-600 shrink-0 mt-0.5" />
+        <div className="sf-card w-full max-w-lg p-7 space-y-5">
+          <div className="flex items-start gap-3.5">
+            <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FEFCE8] text-[#CA8A04]">
+              <AlertTriangle className="h-5 w-5" />
+            </div>
             <div className="space-y-1">
-              <div className="text-xs font-semibold text-[#1D5CF0]">Supplier Portal · Account Configuration</div>
+              <div className="text-xs font-semibold text-[#1660F6]">Supplier Portal · Account Configuration</div>
               <h1 className="text-lg font-bold text-[#0F172A]">Supplier Company Link Required</h1>
-              <p className="text-xs text-slate-600">
-                Your account (<strong className="font-mono-tabular">{authUser.email}</strong>) is approved as a Supplier user, but no Supplier Company ID is currently assigned to your profile. Please ask Global Waves Limited Importer Administration to link your profile to your supplier company in <strong>Team &amp; Roles</strong>.
+              <p className="text-xs text-[#475569] leading-relaxed">
+                Your account (<strong className="font-mono-tabular text-[#0F172A]">{authUser.email}</strong>) is approved as a Supplier user, but no Supplier Company ID is currently assigned to your profile. Please ask Global Waves Limited Importer Administration to link your profile to your supplier company in <strong>Team &amp; Roles</strong>.
               </p>
             </div>
           </div>
           <div className="flex justify-end">
-            <button
-              type="button"
-              onClick={() => void handleLogout()}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-            >
+            <SFButton variant="secondary" onClick={() => void handleLogout()}>
               <LogOut className="h-3.5 w-3.5" /> Sign out
-            </button>
+            </SFButton>
           </div>
         </div>
       </div>
@@ -5245,6 +5639,7 @@ export default function App() {
     allocations,
     customDocs: visibleCustomDocs,
     paymentInstallments: visiblePaymentInstallments,
+    paymentSubmissions: visiblePaymentSubmissions,
     freightQuotes: visibleFreightQuotes,
     supplierCredits: visibleSupplierCredits,
     alerts: visibleAlerts,
@@ -5447,36 +5842,51 @@ export default function App() {
   };
 
   const orgDisplayTitle = isStaff ? 'Global Waves Limited' : supplierName(activeProfile.supplier_id || '');
+  const portalBadgeLabel = !isStaff
+    ? 'Supplier Portal'
+    : isImporterAdmin
+    ? 'Importer Portal'
+    : 'Employee Portal';
   const userInitial = (activeProfile.name || 'U').trim().charAt(0).toUpperCase();
+  const visibleNavItems = sidebarItems.filter((item) => item.show);
 
   return (
-    <div className="sf-shell min-h-screen flex flex-col bg-[#0D1B36] text-[#0F172A]">
+    <div className="sf-shell min-h-screen flex flex-col bg-[#0B1A33] text-[#0F172A]">
       {/* Dark Midnight Navy Full-Width Top Bar */}
-      <header className="sticky top-0 z-30 flex items-center justify-between gap-4 bg-[#0D1B36] px-4 md:px-5 h-16 shrink-0">
-        {/* Brand Zone */}
-        <button
-          type="button"
-          onClick={() => setPage('Dashboard')}
-          title="SupplyFlow – Global Waves Limited"
-          className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
-        >
-          <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" fill="none" aria-hidden="true">
-            <path d="M18 3L31 10.5V25.5L18 33L5 25.5V10.5L18 3Z" fill="#1D63EE" fillOpacity="0.25" stroke="#38BDF8" strokeWidth="1.8" />
-            <path d="M18 3L31 10.5L18 18L5 10.5L18 3Z" fill="#38BDF8" />
-            <path d="M18 18V33L31 25.5V10.5L18 18Z" fill="#1D5CF0" />
-            <path d="M18 18V33L5 25.5V10.5L18 18Z" fill="#60A5FA" fillOpacity="0.65" />
-          </svg>
-          <div className="min-w-0 leading-tight">
-            <div className="flex items-center gap-2">
-              <span className="text-[18px] font-bold tracking-tight text-white">SupplyFlow</span>
+      <header className="sticky top-0 z-30 flex items-center justify-between gap-3 md:gap-4 bg-[#0B1A33] px-3.5 md:px-5 h-16 shrink-0">
+        {/* Left: Mobile Drawer Toggle + Brand */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(true)}
+            aria-label="Open navigation menu"
+            className="md:hidden flex h-9 w-9 items-center justify-center rounded-lg text-slate-200 hover:bg-white/10 transition-colors cursor-pointer"
+          >
+            <Menu className="h-5 w-5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setPage('Dashboard')}
+            title="SupplyFlow – Global Waves Limited"
+            className="flex items-center gap-3 text-left shrink-0 cursor-pointer"
+          >
+            <svg className="h-9 w-9 shrink-0" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+              <path d="M18 3L31 10.5V25.5L18 33L5 25.5V10.5L18 3Z" fill="#1660F6" fillOpacity="0.25" stroke="#38BDF8" strokeWidth="1.8" />
+              <path d="M18 3L31 10.5L18 18L5 10.5L18 3Z" fill="#38BDF8" />
+              <path d="M18 18V33L31 25.5V10.5L18 18Z" fill="#1660F6" />
+              <path d="M18 18V33L5 25.5V10.5L18 18Z" fill="#60A5FA" fillOpacity="0.65" />
+            </svg>
+            <div className="min-w-0 leading-tight">
+              <div className="text-[18px] font-bold tracking-tight text-white">SupplyFlow</div>
+              <div className="text-[11px] text-slate-300 truncate max-w-[165px]">{orgDisplayTitle}</div>
             </div>
-            <div className="text-[11px] text-slate-300 truncate max-w-[170px]">{orgDisplayTitle}</div>
-          </div>
-        </button>
+          </button>
+        </div>
 
         {/* Center Global Search Bar */}
         <div className="relative flex-1 max-w-xl hidden sm:block">
-          <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-slate-400" />
+          <Search className="pointer-events-none absolute left-3.5 top-2.5 h-4 w-4 text-[#94A3B8]" />
           <input
             ref={globalSearchRef}
             value={globalSearch}
@@ -5487,16 +5897,16 @@ export default function App() {
               setGlobalSearchOpen(true);
             }}
             placeholder="Search SKU, Product, RFQ, PO, Supplier..."
-            className="w-full rounded-lg bg-white/95 pl-10 pr-16 py-2 text-xs font-medium text-[#0F172A] placeholder:text-slate-400 border border-transparent focus:border-blue-400"
+            className="w-full rounded-xl bg-white pl-10 pr-16 py-2 text-xs font-medium text-[#0F172A] placeholder:text-[#94A3B8] border border-transparent focus:border-[#60A5FA]"
           />
-          <span className="pointer-events-none absolute right-2.5 top-2 rounded bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-slate-500">
+          <span className="pointer-events-none absolute right-2.5 top-1.5 rounded-md bg-[#F1F5F9] border border-[#E2E8F0] px-1.5 py-0.5 text-[10px] font-mono-tabular font-semibold text-[#64748B]">
             Ctrl + K
           </span>
 
           {globalSearchOpen && quickSearchTerm.length > 0 && (
-            <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-slate-200 bg-white shadow-xl overflow-hidden">
+            <div className="absolute left-0 right-0 top-11 z-40 rounded-xl border border-[#E2E8F0] bg-white shadow-xl overflow-hidden">
               {quickSearchResults.length > 0 ? (
-                <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+                <div className="divide-y divide-[#F1F5F9] max-h-72 overflow-y-auto">
                   {quickSearchResults.map((res) => (
                     <button
                       key={res.id}
@@ -5505,15 +5915,15 @@ export default function App() {
                         e.preventDefault();
                         res.action();
                       }}
-                      className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-blue-50/70 cursor-pointer"
+                      className="w-full flex items-center justify-between gap-3 px-4 py-2.5 text-left hover:bg-[#EFF6FF] cursor-pointer"
                     >
-                      <span className="font-mono-tabular text-xs font-bold text-[#1D5CF0]">{res.label}</span>
-                      <span className="text-xs text-slate-600 truncate">{res.sub}</span>
+                      <span className="font-mono-tabular text-xs font-bold text-[#1660F6]">{res.label}</span>
+                      <span className="text-xs text-[#475569] truncate">{res.sub}</span>
                     </button>
                   ))}
                 </div>
               ) : (
-                <div className="px-4 py-4 text-xs text-slate-500 text-center">
+                <div className="px-4 py-4 text-xs text-[#64748B] text-center">
                   No records match &ldquo;{globalSearch}&rdquo;
                 </div>
               )}
@@ -5522,12 +5932,12 @@ export default function App() {
         </div>
 
         {/* Right Controls: Live Timing, Alerts Bell, Messages, Profile & Sign Out */}
-        <div className="flex items-center gap-3 shrink-0">
+        <div className="flex items-center gap-2.5 md:gap-3 shrink-0">
           <div
-            className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-slate-300 pr-2 border-r border-white/15 whitespace-nowrap"
+            className="hidden xl:inline-flex items-center gap-1.5 text-[11px] text-slate-300 pr-2.5 border-r border-white/15 whitespace-nowrap"
             title={`Active display timing: ${liveTiming.timingName}`}
           >
-            <Clock className="h-3.5 w-3.5 text-blue-400" />
+            <Clock className="h-3.5 w-3.5 text-[#60A5FA]" />
             <span>{liveTiming.shortLabel}:</span>
             <span className="font-mono-tabular text-white font-medium">{liveTiming.formattedNow}</span>
           </div>
@@ -5540,7 +5950,7 @@ export default function App() {
           >
             <Bell className="h-4 w-4" />
             {unreadAlerts.length > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono-tabular text-white">
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[10px] font-bold font-mono-tabular text-white">
                 {unreadAlerts.length}
               </span>
             )}
@@ -5554,7 +5964,7 @@ export default function App() {
           >
             <MessageSquare className="h-4 w-4" />
             {visibleMessages.length > 0 && (
-              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold font-mono-tabular text-white">
+              <span className="absolute -right-0.5 -top-0.5 flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#EF4444] px-1 text-[10px] font-bold font-mono-tabular text-white">
                 {visibleMessages.length}
               </span>
             )}
@@ -5563,12 +5973,12 @@ export default function App() {
           <div className="hidden sm:block h-6 w-px bg-white/15" />
 
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#2563EB] text-sm font-bold text-white shrink-0">
+            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#1660F6] text-sm font-bold text-white shrink-0">
               {userInitial}
             </div>
             <div className="hidden md:block leading-tight">
-              <div className="text-xs font-semibold text-white truncate max-w-[120px]">{activeProfile.name}</div>
-              <div className="text-[11px] text-slate-300 truncate max-w-[130px]">
+              <div className="text-xs font-semibold text-white truncate max-w-[125px]">{activeProfile.name}</div>
+              <div className="text-[11px] text-slate-300 truncate max-w-[135px]">
                 {ROLE_NAMES[activeProfile.team_role]}
               </div>
             </div>
@@ -5576,7 +5986,7 @@ export default function App() {
               type="button"
               onClick={() => void handleLogout()}
               title="Sign out"
-              className="inline-flex items-center gap-1 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/15 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 bg-white/5 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/15 hover:text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">Sign out</span>
@@ -5585,82 +5995,180 @@ export default function App() {
         </div>
       </header>
 
-      {/* Body Row: Dark Midnight Navy Sidebar + Rounded Ice-Blue Main Viewport */}
+      {/* Mobile / Tablet Slide-Over Navigation Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 flex md:hidden">
+          <button
+            type="button"
+            aria-label="Close navigation menu"
+            onClick={() => setMobileNavOpen(false)}
+            className="fixed inset-0 bg-[#0B1A33]/65 backdrop-blur-[1px]"
+          />
+          <aside className="relative z-10 flex w-[272px] max-w-[85vw] flex-col bg-[#0B1A33] text-slate-200 px-3.5 py-4 shadow-2xl overflow-y-auto">
+            <div className="flex items-center justify-between gap-2 pb-3 mb-3 border-b border-white/10">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Building2 className="h-4 w-4 text-[#60A5FA] shrink-0" />
+                <span className="text-sm font-bold text-white truncate">{portalBadgeLabel}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Close menu"
+                className="rounded-lg p-1.5 text-slate-300 hover:bg-white/10 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Mobile Global Search inside drawer */}
+            <div className="relative mb-3 sm:hidden">
+              <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+              <input
+                value={globalSearch}
+                onChange={(e) => setGlobalSearch(e.target.value)}
+                placeholder="Search SKU, RFQ, PO, Supplier..."
+                className="w-full rounded-lg bg-white pl-8 pr-3 py-1.5 text-xs text-[#0F172A] placeholder:text-[#94A3B8]"
+              />
+              {quickSearchTerm.length > 0 && (
+                <div className="mt-1.5 rounded-lg border border-white/15 bg-white divide-y divide-[#F1F5F9] max-h-48 overflow-y-auto">
+                  {quickSearchResults.length > 0 ? (
+                    quickSearchResults.map((res) => (
+                      <button
+                        key={res.id}
+                        type="button"
+                        onClick={() => {
+                          res.action();
+                          setMobileNavOpen(false);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-3 py-2 text-left hover:bg-[#EFF6FF]"
+                      >
+                        <span className="font-mono-tabular text-xs font-bold text-[#1660F6]">{res.label}</span>
+                        <span className="text-[11px] text-[#475569] truncate">{res.sub}</span>
+                      </button>
+                    ))
+                  ) : (
+                    <div className="px-3 py-2.5 text-xs text-[#64748B]">No matches found.</div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <nav className="flex flex-col gap-1 flex-1">
+              {visibleNavItems.map((item) => {
+                const isActive = page === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setPage(item.id);
+                      setSearchQuery('');
+                      setMobileNavOpen(false);
+                    }}
+                    className={`flex items-center justify-between gap-2.5 rounded-xl px-3 py-2.5 text-[13px] transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#1660F6] text-white font-semibold'
+                        : 'text-slate-200 font-medium hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-2.5 min-w-0">
+                      <span className={isActive ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.badge !== undefined && (
+                      <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold font-mono-tabular text-white">
+                        {item.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div className="mt-4 pt-3 border-t border-white/10 text-[11px] text-slate-300 space-y-1">
+              <div className="font-medium text-white truncate">{activeProfile.name}</div>
+              <div>{ROLE_NAMES[activeProfile.team_role]}</div>
+              <div className="font-mono-tabular text-slate-400">
+                {liveTiming.shortLabel}: {liveTiming.formattedNow}
+              </div>
+            </div>
+          </aside>
+        </div>
+      )}
+
+      {/* Body Row: Desktop Collapsible Midnight Navy Sidebar + Rounded Light Blue-Grey Canvas */}
       <div className="flex-1 flex flex-col md:flex-row min-h-0">
         <aside
-          className={`${
-            sidebarCollapsed ? 'md:w-[74px]' : 'md:w-56'
-          } w-full shrink-0 bg-[#0D1B36] text-slate-200 flex flex-col justify-between px-3 pb-3 pt-1 transition-all duration-200`}
+          className={`hidden md:flex ${
+            sidebarCollapsed ? 'md:w-[74px]' : 'md:w-[228px]'
+          } shrink-0 bg-[#0B1A33] text-slate-200 flex-col justify-between px-3 pb-4 pt-1 transition-all duration-200`}
         >
-          <div>
+          <div className="space-y-3">
             {/* Portal Context Box */}
             <div
-              className={`mb-3 flex items-center ${
-                sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3'
-              } py-2.5 rounded-lg bg-[#1D5CF0] text-white shadow-sm`}
+              className={`flex items-center ${
+                sidebarCollapsed ? 'justify-center px-2' : 'gap-2.5 px-3.5'
+              } py-2.5 rounded-xl bg-[#1660F6] text-white shadow-xs`}
+              title={portalBadgeLabel}
             >
               <Building2 className="h-4 w-4 shrink-0" />
               {!sidebarCollapsed && (
-                <span className="text-xs font-bold tracking-tight truncate">
-                  {isStaff ? 'Importer Portal' : 'Supplier Portal'}
-                </span>
+                <span className="text-[13px] font-semibold tracking-tight truncate">{portalBadgeLabel}</span>
               )}
             </div>
 
             {/* Sidebar Navigation */}
-            <nav className="flex md:flex-col gap-1 overflow-x-auto md:overflow-visible">
-              {sidebarItems
-                .filter((item) => item.show)
-                .map((item) => {
-                  const isActive = page === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      title={item.tooltip ? `${item.label} (${item.tooltip})` : item.label}
-                      onClick={() => {
-                        setPage(item.id);
-                        setSearchQuery('');
-                      }}
-                      className={`relative flex items-center ${
-                        sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
-                      } gap-2.5 rounded-lg py-2 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        isActive
-                          ? 'bg-[#1D63EE] text-white font-semibold shadow-xs'
-                          : 'text-slate-300 font-medium hover:bg-white/10 hover:text-white'
-                      }`}
-                    >
-                      <span className="inline-flex items-center gap-2.5 min-w-0">
-                        <span className={isActive ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
-                        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                      </span>
-                      {sidebarCollapsed && item.badge !== undefined && (
-                        <span
-                          className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
-                            item.hasNewActivity ? 'bg-amber-400' : 'bg-red-500'
-                          }`}
-                        />
-                      )}
-                      {!sidebarCollapsed && item.badge !== undefined && (
-                        <span className="inline-flex items-center gap-1 shrink-0">
-                          {item.hasNewActivity && (
-                            <span
-                              className="h-2 w-2 rounded-full bg-amber-400 ring-2 ring-[#0D1B36]"
-                              aria-label="New portal activity"
-                            />
-                          )}
-                          <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-red-500 px-1.5 text-[10px] font-bold font-mono-tabular text-white">
-                            {item.badge}
-                          </span>
+            <nav className="flex flex-col gap-0.5">
+              {visibleNavItems.map((item) => {
+                const isActive = page === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    title={item.tooltip ? `${item.label} (${item.tooltip})` : item.label}
+                    onClick={() => {
+                      setPage(item.id);
+                      setSearchQuery('');
+                    }}
+                    className={`relative flex items-center ${
+                      sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3.5'
+                    } gap-2.5 rounded-xl py-2.5 text-[13px] transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      isActive
+                        ? 'bg-[#1660F6] text-white font-semibold shadow-xs'
+                        : 'text-slate-200/90 font-medium hover:bg-white/10 hover:text-white'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-3 min-w-0">
+                      <span className={isActive ? 'text-white' : 'text-slate-400'}>{item.icon}</span>
+                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                    </span>
+                    {sidebarCollapsed && item.badge !== undefined && (
+                      <span
+                        className={`absolute right-1.5 top-1.5 h-2 w-2 rounded-full ${
+                          item.hasNewActivity ? 'bg-amber-400' : 'bg-[#EF4444]'
+                        }`}
+                      />
+                    )}
+                    {!sidebarCollapsed && item.badge !== undefined && (
+                      <span className="inline-flex items-center gap-1 shrink-0">
+                        {item.hasNewActivity && (
+                          <span
+                            className="h-2 w-2 rounded-full bg-amber-400 ring-2 ring-[#0B1A33]"
+                            aria-label="New portal activity"
+                          />
+                        )}
+                        <span className="flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#EF4444] px-1.5 text-[10px] font-bold font-mono-tabular text-white">
+                          {item.badge}
                         </span>
-                      )}
-                    </button>
-                  );
-                })}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </nav>
           </div>
 
-          <div className="hidden md:flex items-center justify-end pt-3 mt-3 border-t border-white/10">
+          <div className="flex items-center justify-end pt-3 mt-4 border-t border-white/10">
             <button
               type="button"
               onClick={() => setSidebarCollapsed((c) => !c)}
@@ -5672,8 +6180,8 @@ export default function App() {
           </div>
         </aside>
 
-        {/* Rounded Cool Ice-Blue Main Content Canvas */}
-        <main className="flex-1 min-w-0 bg-[#EEF3FA] md:rounded-tl-2xl p-5 md:p-6 lg:p-7 overflow-y-auto">
+        {/* Rounded Cool Light Blue-Grey Main Content Canvas */}
+        <main className="flex-1 min-w-0 bg-[#EEF3FA] md:rounded-tl-[20px] px-4 py-5 md:px-7 md:py-6 lg:px-8 lg:py-7 overflow-y-auto">
           <div className="max-w-[1440px] mx-auto space-y-6">
             {(() => {
               const activeModuleErrs = Object.entries(moduleErrors).filter(
@@ -5681,27 +6189,24 @@ export default function App() {
               );
               if (activeModuleErrs.length === 0) return null;
               return (
-                <div className="rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-start gap-2.5 min-w-0">
-                    <AlertTriangle className="h-4 w-4 text-amber-700 shrink-0 mt-0.5" />
-                    <div className="text-xs text-amber-900 space-y-0.5">
-                      <div className="font-semibold">
-                        Some workspace data could not be loaded ({activeModuleErrs.map(([, v]) => v.label).join(', ')})
-                      </div>
-                      <div className="text-amber-800/90">{activeModuleErrs[0][1].message}</div>
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setModuleErrors({});
-                      setSubRetryNonce((n) => n + 1);
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-semibold text-amber-900 hover:bg-amber-100 whitespace-nowrap cursor-pointer"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> Retry
-                  </button>
-                </div>
+                <SFBanner
+                  tone="warning"
+                  title={`Some workspace data could not be loaded (${activeModuleErrs.map(([, v]) => v.label).join(', ')})`}
+                  action={
+                    <SFButton
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setModuleErrors({});
+                        setSubRetryNonce((n) => n + 1);
+                      }}
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" /> Retry
+                    </SFButton>
+                  }
+                >
+                  {activeModuleErrs[0][1].message}
+                </SFBanner>
               );
             })()}
             {page === 'Dashboard' && (
@@ -5777,797 +6282,876 @@ export default function App() {
             />
           )}
 
-          {page === 'RFQs' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">RFQs</h1>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Request quotes, compare past prices, upload product photos, and approve items.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {isStaff && has('approve') && (
-                    <button
-                      onClick={() => setShowConsolidator(true)}
-                      className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold whitespace-nowrap cursor-pointer ${
-                        heldConsolidationCount > 0
-                          ? 'border-[#1D5CF0] bg-blue-50 text-[#1D5CF0] hover:bg-blue-100'
-                          : 'border-slate-300 bg-white text-[#0F172A] hover:bg-slate-50'
-                      }`}
-                    >
-                      <span>Consolidate to PO</span>
-                      {heldConsolidationCount > 0 && (
-                        <span className="rounded bg-[#1D5CF0] px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
-                          {heldConsolidationCount} held
-                        </span>
-                      )}
-                    </button>
-                  )}
-                  {isStaff && has('orders') && (
-                    <button
-                      onClick={() => setActiveRFQ('new')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" /> New RFQ
-                    </button>
-                  )}
-                </div>
-              </div>
+          {page === 'RFQs' && (() => {
+            const allRfqs = visibleRecords.filter((r) => r.kind === 'RFQ');
+            const pendingQuoteCount = allRfqs.filter((r) => r.status === 'Awaiting Quotation').length;
+            const awaitingApprovalLines = allRfqs.reduce(
+              (sum, r) =>
+                sum +
+                (r.rfq_lines || []).filter(
+                  (l) => Boolean(l.price && l.price.trim()) && l.approval_status !== 'Approved' && l.approval_status !== 'Rejected',
+                ).length,
+              0,
+            );
+            const filteredRfqs = filteredTableRecords('RFQ');
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[240px] max-w-md">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search RFQs by ref, title, or supplier..."
-                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
-                  />
-                </div>
-                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
-                  {(['All', 'Open', 'Approved'] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setRfqStatusFilter(tab)}
-                      className={`rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                        rfqStatusFilter === tab
-                          ? 'bg-[#1D5CF0] text-white'
-                          : 'text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {tab === 'All' ? 'All RFQs' : tab === 'Open' ? 'Needs Review' : 'Fully Approved'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-3">Reference</th>
-                      <th className="px-4 py-3">Title</th>
-                      <th className="px-4 py-3">Supplier</th>
-                      <th className="px-4 py-3 text-right">Approved Lines</th>
-                      <th className="px-4 py-3 text-right">Quoted Total</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-5 py-3 text-right"></th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredTableRecords('RFQ').map((rfq) => {
-                      const lines = rfq.rfq_lines || [];
-                      const appCount = lines.filter((l) => l.approval_status === 'Approved').length;
-                      const heldInRfq = lines.filter((l) =>
-                        isRfqLineHeldForConsolidation(l, transferredRfqLineIds),
-                      ).length;
-                      return (
-                        <tr key={rfq.id} className="hover:bg-[#F8FAFC]">
-                          <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
-                            {rfq.reference}
-                          </td>
-                          <td className="px-4 py-3.5 text-[#0F172A]">{rfq.title}</td>
-                          <td className="px-4 py-3.5 text-slate-500">{supplierName(rfq.supplier_id)}</td>
-                          <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600 whitespace-nowrap">
-                            <span>{appCount} / {lines.length}</span>
-                            {heldInRfq > 0 && (
-                              <span className="ml-1.5 text-[11px] font-semibold text-[#1D5CF0]">
-                                ({heldInRfq} held)
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
-                            {rfq.currency} {Number(rfq.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                          </td>
-                          <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(rfq.status)}`}>
-                            {rfq.status}
-                          </td>
-                          <td className="px-5 py-3.5 text-right">
-                            <button
-                              onClick={() => setActiveRFQ(rfq)}
-                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                            >
-                              {isStaff ? 'Open' : 'Quote / View'}
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {filteredTableRecords('RFQ').length === 0 && (
-                      <tr>
-                        <td colSpan={7} className="px-5 py-8 text-center text-sm text-slate-400">
-                          No RFQs match this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
-
-          {page === 'Purchase Orders' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">Purchase Orders</h1>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Manage order lines, dual confirmations, freight allocation, and PDF/CSV exports.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
-                    <button
-                      onClick={() =>
-                        setFreightConsolidatorConfig({
-                          initialPO: null,
-                          initialLineIds: [],
-                          initialTargetMode: 'existing',
-                          lockMode: 'existing',
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-4 py-2 text-xs font-semibold text-[#0F172A] hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                    >
-                      <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />
-                      Add to Booked Shipment
-                    </button>
-                  )}
-                  {isStaff && has('approve') && (
-                    <button
-                      onClick={() => setShowConsolidator(true)}
-                      className="inline-flex items-center gap-2 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
-                    >
-                      <span>Create PO from RFQs</span>
-                      {heldConsolidationCount > 0 && (
-                        <span className="rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
-                          {heldConsolidationCount} held
-                        </span>
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[240px] max-w-md">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search Purchase Orders..."
-                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
-                  />
-                </div>
-                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
-                  {(['All', 'In Production', 'Confirmed', 'Completed'] as const).map((tab) => (
-                    <button
-                      key={tab}
-                      type="button"
-                      onClick={() => setPoStatusFilter(tab)}
-                      className={`rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                        poStatusFilter === tab
-                          ? 'bg-[#1D5CF0] text-white'
-                          : 'text-slate-600 hover:bg-slate-50'
-                      }`}
-                    >
-                      {tab}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-3">Reference</th>
-                      <th className="px-4 py-3">Title</th>
-                      <th className="px-4 py-3">Supplier</th>
-                      <th className="px-4 py-3 text-right">Lines</th>
-                      <th className="px-4 py-3 text-right">Amount</th>
-                      <th className="px-4 py-3">ETA</th>
-                      <th className="px-4 py-3">Custom Docs</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredTableRecords('PO').map((po) => {
-                      const poDocs = getCustomDocsForRecord(po.id, visibleCustomDocs, customDocLinkIndex, 'PO');
-                      const poFixCount = poDocs.filter((d) => d.review_status === 'Corrections Requested').length;
-                      const activeShipmentIdSet = new Set(
-                        visibleRecords.filter((r) => r.kind === 'Shipment').map((r) => r.id),
-                      );
-                      const poAllocs = allocations.filter(
-                        (a) =>
-                          a.po_id === po.id &&
-                          (activeShipmentIdSet.size === 0 || activeShipmentIdSet.has(a.shipment_id)),
-                      );
-                      const allocQtyByLine = new Map<string, number>();
-                      for (const a of poAllocs) {
-                        const q = Number.parseFloat(String(a.allocated_qty || '0').replace(/,/g, '').trim());
-                        allocQtyByLine.set(a.po_line_id, (allocQtyByLine.get(a.po_line_id) || 0) + (Number.isFinite(q) && q > 0 ? q : 0));
-                      }
-                      const poLines = po.po_lines || [];
-                      const unallocatedLineCount = poLines.filter((l) => {
-                        const ord = Number.parseFloat(String(l.quantity || '0').replace(/,/g, '').trim());
-                        const safeOrd = Number.isFinite(ord) && ord > 0 ? ord : 0;
-                        return safeOrd - (allocQtyByLine.get(l.id) || 0) > 0;
-                      }).length;
-                      const fullyAllocated = poLines.length > 0 && unallocatedLineCount === 0;
-                      return (
-                      <tr key={po.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
-                          {po.reference}
-                        </td>
-                        <td className="px-4 py-3.5 text-[#0F172A]">{po.title}</td>
-                        <td className="px-4 py-3.5 text-slate-500">{supplierName(po.supplier_id)}</td>
-                        <td className="px-4 py-3.5 text-right font-mono-tabular text-slate-600">
-                          {poLines.length}
-                        </td>
-                        <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
-                          {po.currency} {Number(po.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                        </td>
-                        <td className="px-4 py-3.5 font-mono-tabular text-slate-500 whitespace-nowrap">
-                          {po.eta || po.due || '—'}
-                        </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => openCustomDocsForRecord(po.id)}
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                              poFixCount > 0
-                                ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                                : poDocs.length > 0
-                                ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D5CF0] hover:bg-blue-100'
-                                : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                            }`}
-                          >
-                            <FolderOpen className="h-3 w-3" />
-                            <span>
-                              {poDocs.length} {poDocs.length === 1 ? 'Doc' : 'Docs'}
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title={isStaff ? 'RFQs' : 'RFQs to Quote'}
+                  subtitle={
+                    isStaff
+                      ? 'Request quotes, review supplier pricing and SKUs, approve lines, and consolidate into Purchase Orders.'
+                      : 'Review incoming quote requests, enter supplier SKUs and unit prices, and track importer approval.'
+                  }
+                  actions={
+                    <>
+                      {isStaff && has('approve') && (
+                        <SFButton variant="outlineBlue" onClick={() => setShowConsolidator(true)}>
+                          <span>Consolidate to PO</span>
+                          {heldConsolidationCount > 0 && (
+                            <span className="rounded-md bg-[#1660F6] px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
+                              {heldConsolidationCount} held
                             </span>
-                            {poFixCount > 0 && <span>· {poFixCount} Fix</span>}
-                          </button>
-                        </td>
-                        <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(po.status)}`}>
-                          {po.status}
-                        </td>
-                        <td className="px-5 py-3.5 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && poLines.length > 0 && (() => {
-                              const readyLineIds = poLines
-                                .filter((l) => getPOLineQuantityBreakdown(l, poAllocs).remainingReadyQty > 0)
-                                .map((l) => l.id);
-                              if (readyLineIds.length === 0 && !fullyAllocated) return null;
-                              return (
-                                <button
-                                  onClick={() =>
-                                    setFreightConsolidatorConfig({
-                                      initialPO: po,
-                                      initialLineIds: readyLineIds,
-                                      initialTargetMode: 'existing',
-                                      lockMode: 'existing',
-                                    })
-                                  }
-                                  title={
-                                    fullyAllocated
-                                      ? 'All items on this PO are already allocated to a shipment'
-                                      : `${readyLineIds.length} Ready to Ship line(s) available to add to a booked shipment`
-                                  }
-                                  className={
-                                    fullyAllocated
-                                      ? 'rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 whitespace-nowrap cursor-pointer'
-                                      : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60 whitespace-nowrap cursor-pointer'
-                                  }
-                                >
-                                  {fullyAllocated ? 'Allocated' : 'Add to Booked Shipment'}
-                                </button>
-                              );
-                            })()}
-                            <button
-                              onClick={() => setActivePOId(po.id)}
-                              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-                            >
-                              Open
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                      );
-                    })}
-                    {filteredTableRecords('PO').length === 0 && (
-                      <tr>
-                        <td colSpan={9} className="px-5 py-8 text-center text-sm text-slate-400">
-                          No Purchase Orders match this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+                          )}
+                        </SFButton>
+                      )}
+                      {isStaff && has('orders') && (
+                        <SFButton onClick={() => setActiveRFQ('new')}>
+                          <Plus className="h-3.5 w-3.5" /> New RFQ
+                        </SFButton>
+                      )}
+                    </>
+                  }
+                />
 
-          {page === 'Shipments' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">Shipments &amp; Freight Quotes</h1>
-                  <p className="mt-1 text-sm text-slate-500">
-                    {isStaff
-                      ? 'Consolidate PO items into supplier-booked containers and review Sea Container & Air Freight booking quotes.'
-                      : 'Submit Sea Container & Air Freight booking quotes, respond to importer negotiations, and create new shipment bookings.'}
-                  </p>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <SummaryCard
+                    label="Active RFQs"
+                    value={allRfqs.length}
+                    sublabel={`${pendingQuoteCount} awaiting quotation`}
+                    icon={<ClipboardList className="h-5 w-5" />}
+                    tone="blue"
+                  />
+                  <SummaryCard
+                    label="Items Awaiting Approval"
+                    value={awaitingApprovalLines}
+                    sublabel={awaitingApprovalLines > 0 ? 'Quoted lines ready for decision' : 'All quoted lines reviewed'}
+                    icon={<Clock className="h-5 w-5" />}
+                    tone={awaitingApprovalLines > 0 ? 'amber' : 'slate'}
+                    onClick={() => setRfqStatusFilter('Open')}
+                  />
+                  <SummaryCard
+                    label="Held for PO Consolidation"
+                    value={heldConsolidationCount}
+                    sublabel={heldConsolidationCount > 0 ? 'Approved items ready to transfer' : 'No lines held'}
+                    icon={<ShoppingCart className="h-5 w-5" />}
+                    tone={heldConsolidationCount > 0 ? 'emerald' : 'slate'}
+                    onClick={isStaff && has('approve') ? () => setShowConsolidator(true) : undefined}
+                  />
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  {canSupplierShip && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setFreightConsolidatorConfig({
-                          initialPO: null,
-                          initialLineIds: [],
-                          initialTargetMode: 'new',
-                          lockMode: 'new',
-                          prefillFromQuote: null,
-                        })
-                      }
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
+
+                <SurfaceCard>
+                  <TableToolbar
+                    searchValue={searchQuery}
+                    onSearchChange={setSearchQuery}
+                    searchPlaceholder="Search RFQs by ref, SKU, title, or supplier..."
+                  >
+                    <select
+                      value={rfqStatusFilter}
+                      onChange={(e) => setRfqStatusFilter(e.target.value as 'All' | 'Open' | 'Approved')}
+                      aria-label="Filter RFQs by status"
+                      className="rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#334155]"
                     >
-                      <Plus className="h-3.5 w-3.5" /> Create Booking
-                    </button>
-                  )}
-                </div>
-              </div>
+                      <option value="All">All Statuses</option>
+                      <option value="Open">Needs Review</option>
+                      <option value="Approved">Fully Approved</option>
+                    </select>
+                  </TableToolbar>
 
-              {/* Connected 7-Stage Shipments Workflow Tabs + Freight Booking Quotes */}
-              {(() => {
-                const allShipmentsList = visibleRecords.filter((r) => r.kind === 'Shipment');
-                const readyCount = getReadyToShipItems(
-                  visibleRecords.filter((r) => r.kind === 'PO'),
-                  allocations,
-                ).length;
-                const tabDefs: Array<{ key: ShipmentsWorkflowTab; label: string; count: number }> = [
-                  { key: 'ready', label: 'Ready to Ship', count: readyCount },
-                  {
-                    key: 'planning',
-                    label: 'Container Planning',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'planning').length,
-                  },
-                  {
-                    key: 'confirmed',
-                    label: 'Confirmed / Dispatch',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'confirmed').length,
-                  },
-                  {
-                    key: 'in_transit',
-                    label: 'In Transit',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'in_transit').length,
-                  },
-                  {
-                    key: 'customs',
-                    label: 'Customs Clearance',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'customs').length,
-                  },
-                  {
-                    key: 'delivered',
-                    label: 'Delivered',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'delivered').length,
-                  },
-                  {
-                    key: 'history',
-                    label: 'History',
-                    count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'history').length,
-                  },
-                  {
-                    key: 'quotes',
-                    label: isStaff ? 'Freight Quotes' : 'Container Quotes',
-                    count: visibleFreightQuotes.length,
-                  },
-                ];
-                return (
-                  <div className="flex flex-wrap rounded-xl border border-slate-200 bg-white p-1 gap-1">
-                    {tabDefs.map((t) => (
-                      <button
-                        key={t.key}
-                        type="button"
-                        onClick={() => setShipmentsTab(t.key)}
-                        className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                          shipmentsTab === t.key
-                            ? 'bg-[#1D5CF0] text-white'
-                            : 'text-slate-600 hover:bg-slate-50'
-                        }`}
-                      >
-                        <span>{t.label}</span>
-                        <span
-                          className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular ${
-                            shipmentsTab === t.key
-                              ? 'bg-white/20 text-white'
-                              : t.key === 'ready' && t.count > 0
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-slate-100 text-slate-600'
-                          }`}
-                        >
-                          {t.count}
-                        </span>
-                      </button>
-                    ))}
+                  <div className="sf-table-scroll">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr>
+                          <th className="px-5 py-3.5">Reference</th>
+                          <th className="px-4 py-3.5">Title</th>
+                          <th className="px-4 py-3.5">Supplier</th>
+                          <th className="px-4 py-3.5 text-right">Approved / Total</th>
+                          <th className="px-4 py-3.5 text-right">Quoted Total</th>
+                          <th className="px-4 py-3.5">Status</th>
+                          <th className="px-5 py-3.5 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredRfqs.map((rfq) => {
+                          const lines = rfq.rfq_lines || [];
+                          const appCount = lines.filter((l) => l.approval_status === 'Approved').length;
+                          const awaitingCount = lines.filter(
+                            (l) => Boolean(l.price && l.price.trim()) && l.approval_status !== 'Approved' && l.approval_status !== 'Rejected',
+                          ).length;
+                          const heldInRfq = lines.filter((l) =>
+                            isRfqLineHeldForConsolidation(l, transferredRfqLineIds),
+                          ).length;
+                          return (
+                            <tr key={rfq.id}>
+                              <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                                {rfq.reference}
+                              </td>
+                              <td className="px-4 py-3.5 font-medium text-[#0F172A]">{rfq.title}</td>
+                              <td className="px-4 py-3.5 text-[#475569]">{supplierName(rfq.supplier_id)}</td>
+                              <td className="px-4 py-3.5 text-right font-mono-tabular text-[#334155] whitespace-nowrap">
+                                <span>{appCount} / {lines.length}</span>
+                                {awaitingCount > 0 && (
+                                  <span className="ml-2 text-[11px] font-semibold text-[#A16207]">
+                                    {awaitingCount} to review
+                                  </span>
+                                )}
+                                {heldInRfq > 0 && (
+                                  <span className="ml-2 text-[11px] font-semibold text-[#1660F6]">
+                                    {heldInRfq} held
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-4 py-3.5 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                                {rfq.currency} {Number(rfq.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-4 py-3.5 whitespace-nowrap">
+                                <StatusBadge status={rfq.status} />
+                              </td>
+                              <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                <SFButton
+                                  size="sm"
+                                  variant={(!isStaff && rfq.status === 'Awaiting Quotation') || (isStaff && awaitingCount > 0) ? 'primary' : 'outlineBlue'}
+                                  onClick={() => setActiveRFQ(rfq)}
+                                >
+                                  {isStaff ? (awaitingCount > 0 ? 'Review Quote' : 'Open') : 'Quote / View'}
+                                </SFButton>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredRfqs.length === 0 && (
+                          <tr>
+                            <td colSpan={7}>
+                              <EmptyState
+                                icon={<ClipboardList className="h-5 w-5" />}
+                                title="No RFQs match this filter"
+                                description="Try clearing your search or create a new RFQ to request pricing from a supplier."
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
                   </div>
-                );
-              })()}
+                </SurfaceCard>
+              </div>
+            );
+          })()}
 
-              {shipmentsTab === 'ready' ? (
-                <ReadyToShipPanel
-                  purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
-                  shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
-                  allocations={allocations}
-                  suppliers={visibleSuppliers}
-                  isStaff={isStaff}
-                  canManageShipments={isStaff ? has('shipping') || has('orders') : canSupplierShip}
-                  onCreateBooking={
-                    canSupplierShip
-                      ? () => {
+          {page === 'Purchase Orders' && (() => {
+            const allPos = visibleRecords.filter((r) => r.kind === 'PO');
+            const confirmedPos = allPos.filter((p) => p.status === 'Confirmed').length;
+            const inProdPos = allPos.filter((p) => p.status === 'In Production').length;
+            const readyLinesTotal = getReadyToShipItems(allPos, allocations).length;
+            const filteredPos = filteredTableRecords('PO');
+
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title="Purchase Orders"
+                  subtitle="Manage order lines, item confirmations, freight allocation, and PDF/CSV exports."
+                  actions={
+                    <>
+                      {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && (
+                        <SFButton
+                          variant="outlineBlue"
+                          onClick={() =>
+                            setFreightConsolidatorConfig({
+                              initialPO: null,
+                              initialLineIds: [],
+                              initialTargetMode: 'existing',
+                              lockMode: 'existing',
+                            })
+                          }
+                        >
+                          <Ship className="h-3.5 w-3.5" /> Add to Booked Shipment
+                        </SFButton>
+                      )}
+                      {isStaff && has('approve') && (
+                        <SFButton onClick={() => setShowConsolidator(true)}>
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Create PO from RFQs</span>
+                          {heldConsolidationCount > 0 && (
+                            <span className="rounded-md bg-white/20 px-1.5 py-0.5 text-[10px] font-bold font-mono-tabular text-white">
+                              {heldConsolidationCount} held
+                            </span>
+                          )}
+                        </SFButton>
+                      )}
+                    </>
+                  }
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <SummaryCard
+                    label="Total Purchase Orders"
+                    value={allPos.length}
+                    sublabel={`${confirmedPos} confirmed · ${inProdPos} in production`}
+                    icon={<ShoppingCart className="h-5 w-5" />}
+                    tone="blue"
+                  />
+                  <SummaryCard
+                    label="Ready to Ship Lines"
+                    value={readyLinesTotal}
+                    sublabel={readyLinesTotal > 0 ? 'Available for container/air booking' : 'No unallocated ready lines'}
+                    icon={<Package className="h-5 w-5" />}
+                    tone={readyLinesTotal > 0 ? 'emerald' : 'slate'}
+                    onClick={() => {
+                      setShipmentsTab('ready');
+                      setPage('Shipments');
+                    }}
+                  />
+                  <SummaryCard
+                    label="Completed Orders"
+                    value={allPos.filter((p) => p.status === 'Completed').length}
+                    sublabel="Fully received or resolved"
+                    icon={<CheckCircle2 className="h-5 w-5" />}
+                    tone="slate"
+                    onClick={() => setPoStatusFilter('Completed')}
+                  />
+                </div>
+
+                <SurfaceCard>
+                  <TableToolbar
+                    searchValue={searchQuery}
+                    onSearchChange={setSearchQuery}
+                    searchPlaceholder="Search PO ref, SKU, product, or supplier..."
+                  >
+                    <select
+                      value={poStatusFilter}
+                      onChange={(e) =>
+                        setPoStatusFilter(e.target.value as 'All' | 'In Production' | 'Confirmed' | 'Completed')
+                      }
+                      aria-label="Filter Purchase Orders by status"
+                      className="rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#334155]"
+                    >
+                      <option value="All">All Statuses</option>
+                      <option value="In Production">In Production</option>
+                      <option value="Confirmed">Confirmed</option>
+                      <option value="Completed">Completed</option>
+                    </select>
+                  </TableToolbar>
+
+                  <div className="sf-table-scroll">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr>
+                          <th className="px-5 py-3.5">Reference</th>
+                          <th className="px-4 py-3.5">Title</th>
+                          <th className="px-4 py-3.5">Supplier</th>
+                          <th className="px-4 py-3.5 text-right">Lines</th>
+                          <th className="px-4 py-3.5 text-right">Order Total</th>
+                          <th className="px-4 py-3.5">ETA</th>
+                          <th className="px-4 py-3.5">Customs Docs</th>
+                          <th className="px-4 py-3.5">Status</th>
+                          <th className="px-5 py-3.5 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredPos.map((po) => {
+                          const poDocs = getCustomDocsForRecord(po.id, visibleCustomDocs, customDocLinkIndex, 'PO');
+                          const poFixCount = poDocs.filter((d) => d.review_status === 'Corrections Requested').length;
+                          const activeShipmentIdSet = new Set(
+                            visibleRecords.filter((r) => r.kind === 'Shipment').map((r) => r.id),
+                          );
+                          const poAllocs = allocations.filter(
+                            (a) =>
+                              a.po_id === po.id &&
+                              (activeShipmentIdSet.size === 0 || activeShipmentIdSet.has(a.shipment_id)),
+                          );
+                          const allocQtyByLine = new Map<string, number>();
+                          for (const a of poAllocs) {
+                            const q = Number.parseFloat(String(a.allocated_qty || '0').replace(/,/g, '').trim());
+                            allocQtyByLine.set(
+                              a.po_line_id,
+                              (allocQtyByLine.get(a.po_line_id) || 0) + (Number.isFinite(q) && q > 0 ? q : 0),
+                            );
+                          }
+                          const poLines = po.po_lines || [];
+                          const unallocatedLineCount = poLines.filter((l) => {
+                            const ord = Number.parseFloat(String(l.quantity || '0').replace(/,/g, '').trim());
+                            const safeOrd = Number.isFinite(ord) && ord > 0 ? ord : 0;
+                            return safeOrd - (allocQtyByLine.get(l.id) || 0) > 0;
+                          }).length;
+                          const fullyAllocated = poLines.length > 0 && unallocatedLineCount === 0;
+                          return (
+                            <tr key={po.id}>
+                              <td className="px-5 py-3.5 font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                                {po.reference}
+                              </td>
+                              <td className="px-4 py-3.5 font-medium text-[#0F172A]">{po.title}</td>
+                              <td className="px-4 py-3.5 text-[#475569]">{supplierName(po.supplier_id)}</td>
+                              <td className="px-4 py-3.5 text-right font-mono-tabular text-[#475569]">
+                                {poLines.length}
+                              </td>
+                              <td className="px-4 py-3.5 text-right font-mono-tabular font-semibold text-[#0F172A] whitespace-nowrap">
+                                {po.currency} {Number(po.amount).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                              </td>
+                              <td className="px-4 py-3.5 font-mono-tabular text-[#64748B] whitespace-nowrap">
+                                {po.eta || po.due || '—'}
+                              </td>
+                              <td className="px-4 py-3.5 whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  onClick={() => openCustomDocsForRecord(po.id)}
+                                  className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                                    poFixCount > 0
+                                      ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+                                      : poDocs.length > 0
+                                      ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1660F6] hover:bg-[#DBEAFE]'
+                                      : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
+                                  }`}
+                                >
+                                  <FolderOpen className="h-3 w-3" />
+                                  <span>
+                                    {poDocs.length} {poDocs.length === 1 ? 'Doc' : 'Docs'}
+                                  </span>
+                                  {poFixCount > 0 && <span>· {poFixCount} Fix</span>}
+                                </button>
+                              </td>
+                              <td className="px-4 py-3.5 whitespace-nowrap">
+                                <StatusBadge status={po.status} />
+                              </td>
+                              <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-2">
+                                  {(isStaff ? has('shipping') || has('orders') : canSupplierShip) && poLines.length > 0 && (() => {
+                                    const readyLineIds = poLines
+                                      .filter((l) => getPOLineQuantityBreakdown(l, poAllocs).remainingReadyQty > 0)
+                                      .map((l) => l.id);
+                                    if (readyLineIds.length === 0 && !fullyAllocated) return null;
+                                    return (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setFreightConsolidatorConfig({
+                                            initialPO: po,
+                                            initialLineIds: readyLineIds,
+                                            initialTargetMode: 'existing',
+                                            lockMode: 'existing',
+                                          })
+                                        }
+                                        title={
+                                          fullyAllocated
+                                            ? 'All items on this PO are already allocated to a shipment'
+                                            : `${readyLineIds.length} Ready to Ship line(s) available to add to a booked shipment`
+                                        }
+                                        className={
+                                          fullyAllocated
+                                            ? 'rounded-lg border border-[#BBF7D0] bg-[#ECFDF5] px-2.5 py-1.5 text-xs font-semibold text-[#15803D] hover:bg-[#DCFCE7] whitespace-nowrap cursor-pointer'
+                                            : 'rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1660F6] hover:bg-[#DBEAFE] whitespace-nowrap cursor-pointer'
+                                        }
+                                      >
+                                        {fullyAllocated ? 'Allocated' : 'Allocate Shipment'}
+                                      </button>
+                                    );
+                                  })()}
+                                  <SFButton size="sm" variant="outlineBlue" onClick={() => setActivePOId(po.id)}>
+                                    Open
+                                  </SFButton>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                        {filteredPos.length === 0 && (
+                          <tr>
+                            <td colSpan={9}>
+                              <EmptyState
+                                icon={<ShoppingCart className="h-5 w-5" />}
+                                title="No Purchase Orders match this filter"
+                                description="Adjust your search query or status filter to view orders."
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </SurfaceCard>
+              </div>
+            );
+          })()}
+
+          {page === 'Shipments' && (() => {
+            const allShipmentsList = visibleRecords.filter((r) => r.kind === 'Shipment');
+            const readyCount = getReadyToShipItems(
+              visibleRecords.filter((r) => r.kind === 'PO'),
+              allocations,
+            ).length;
+            const inTransitCount = allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'in_transit').length;
+            const customsCount = allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'customs').length;
+            const deliveredCount = allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'delivered').length;
+
+            const tabDefs: Array<{ key: ShipmentsWorkflowTab; label: string; count: number }> = [
+              { key: 'ready', label: 'Ready to Ship', count: readyCount },
+              {
+                key: 'planning',
+                label: 'Container Planning',
+                count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'planning').length,
+              },
+              {
+                key: 'confirmed',
+                label: 'Confirmed / Dispatch',
+                count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'confirmed').length,
+              },
+              { key: 'in_transit', label: 'In Transit', count: inTransitCount },
+              { key: 'customs', label: 'Customs Clearance', count: customsCount },
+              { key: 'delivered', label: 'Delivered', count: deliveredCount },
+              {
+                key: 'history',
+                label: 'History',
+                count: allShipmentsList.filter((s) => getShipmentWorkflowTab(s) === 'history').length,
+              },
+              {
+                key: 'quotes',
+                label: isStaff ? 'Freight Quotes' : 'Container Quotes',
+                count: visibleFreightQuotes.length,
+              },
+            ];
+
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title="Shipments & Freight"
+                  subtitle={
+                    isStaff
+                      ? 'Consolidate ready PO items into containers or air freight, track ETAs, and verify customs documents.'
+                      : 'Submit Sea Container & Air Freight booking quotes, allocate ready items, and track shipments.'
+                  }
+                  actions={
+                    canSupplierShip ? (
+                      <SFButton
+                        onClick={() =>
                           setFreightConsolidatorConfig({
                             initialPO: null,
                             initialLineIds: [],
-                            initialShipment: null,
                             initialTargetMode: 'new',
                             lockMode: 'new',
                             prefillFromQuote: null,
-                          });
-                        }
-                      : undefined
-                  }
-                  onAddItemsToBookedShipment={(shipment, items) => {
-                    const qtyMap: Record<string, string> = {};
-                    items.forEach((it) => {
-                      qtyMap[it.lineId] = it.qty;
-                    });
-                    setFreightConsolidatorConfig({
-                      initialPO: items[0]?.po || null,
-                      initialLineIds: items.map((i) => i.lineId),
-                      initialQtyByLineId: qtyMap,
-                      initialShipment: shipment,
-                      initialTargetMode: 'existing',
-                      lockMode: 'existing',
-                      prefillFromQuote: null,
-                    });
-                  }}
-                  onOpenPO={(po) => setActivePOId(po.id)}
-                />
-              ) : shipmentsTab === 'quotes' ? (
-                <FreightQuotesView
-                  quotes={visibleFreightQuotes}
-                  purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
-                  shipments={visibleRecords.filter((r) => r.kind === 'Shipment')}
-                  suppliers={visibleSuppliers}
-                  isStaff={isStaff}
-                  canSubmitQuote={canSupplierShip}
-                  canReviewQuote={isStaff && (has('shipping') || has('orders') || has('approve') || isImporterAdmin)}
-                  viewerTimezone={viewerLocation.timezone}
-                  onCreateQuote={handleCreateFreightQuote}
-                  onReviseQuote={handleReviseFreightQuote}
-                  onReviewQuote={handleReviewFreightQuote}
-                  onBookShipmentFromQuote={
-                    !isStaff
-                      ? (q) =>
-                          setFreightConsolidatorConfig({
-                            initialPO: null,
-                            initialLineIds: [],
-                            initialTargetMode: 'new',
-                            lockMode: 'new',
-                            prefillFromQuote: q,
                           })
-                      : undefined
+                        }
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Create Booking
+                      </SFButton>
+                    ) : undefined
                   }
-                  onOpenShipment={(shpId) => {
-                    const target = visibleRecords.find((r) => r.id === shpId);
-                    setShipmentsTab(target ? getShipmentWorkflowTab(target) : 'planning');
-                    setActiveShipmentId(shpId);
-                  }}
                 />
-              ) : (
-                <>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative flex-1 min-w-[260px] max-w-md">
-                  <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-                  <input
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search shipment ref, container, vessel, or AWB..."
-                    className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                  <SummaryCard
+                    label="Ready to Ship"
+                    value={`${readyCount} ${readyCount === 1 ? 'line' : 'lines'}`}
+                    icon={<Package className="h-5 w-5" />}
+                    tone={readyCount > 0 ? 'emerald' : 'slate'}
+                    onClick={() => setShipmentsTab('ready')}
+                  />
+                  <SummaryCard
+                    label="In Transit"
+                    value={inTransitCount}
+                    icon={<Ship className="h-5 w-5" />}
+                    tone="blue"
+                    onClick={() => setShipmentsTab('in_transit')}
+                  />
+                  <SummaryCard
+                    label="Customs Clearance"
+                    value={customsCount}
+                    icon={<FileCheck2 className="h-5 w-5" />}
+                    tone={customsCount > 0 ? 'amber' : 'slate'}
+                    onClick={() => setShipmentsTab('customs')}
+                  />
+                  <SummaryCard
+                    label="Delivered"
+                    value={deliveredCount}
+                    icon={<CheckCircle2 className="h-5 w-5" />}
+                    tone="emerald"
+                    onClick={() => setShipmentsTab('delivered')}
                   />
                 </div>
-                <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
-                  {(['All', 'Container', 'Air Freight'] as const).map((modeOption) => (
-                    <button
-                      key={modeOption}
-                      type="button"
-                      onClick={() => setShipmentModeFilter(modeOption)}
-                      className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors whitespace-nowrap cursor-pointer ${
-                        shipmentModeFilter === modeOption
-                          ? 'bg-[#1D5CF0] text-white'
-                          : 'text-slate-600 hover:bg-slate-50'
-                      }`}
+
+                <UnderlineTabs tabs={tabDefs} activeKey={shipmentsTab} onChange={setShipmentsTab} />
+
+                {shipmentsTab === 'ready' ? (
+                  <ReadyToShipPanel
+                    purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+                    shipments={allShipmentsList}
+                    allocations={allocations}
+                    suppliers={visibleSuppliers}
+                    isStaff={isStaff}
+                    canManageShipments={isStaff ? has('shipping') || has('orders') : canSupplierShip}
+                    onCreateBooking={
+                      canSupplierShip
+                        ? () => {
+                            setFreightConsolidatorConfig({
+                              initialPO: null,
+                              initialLineIds: [],
+                              initialShipment: null,
+                              initialTargetMode: 'new',
+                              lockMode: 'new',
+                              prefillFromQuote: null,
+                            });
+                          }
+                        : undefined
+                    }
+                    onAddItemsToBookedShipment={(shipment, items) => {
+                      const qtyMap: Record<string, string> = {};
+                      items.forEach((it) => {
+                        qtyMap[it.lineId] = it.qty;
+                      });
+                      setFreightConsolidatorConfig({
+                        initialPO: items[0]?.po || null,
+                        initialLineIds: items.map((i) => i.lineId),
+                        initialQtyByLineId: qtyMap,
+                        initialShipment: shipment,
+                        initialTargetMode: 'existing',
+                        lockMode: 'existing',
+                        prefillFromQuote: null,
+                      });
+                    }}
+                    onOpenPO={(po) => setActivePOId(po.id)}
+                  />
+                ) : shipmentsTab === 'quotes' ? (
+                  <FreightQuotesView
+                    quotes={visibleFreightQuotes}
+                    purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
+                    shipments={allShipmentsList}
+                    suppliers={visibleSuppliers}
+                    isStaff={isStaff}
+                    canSubmitQuote={canSupplierShip}
+                    canReviewQuote={isStaff && (has('shipping') || has('orders') || has('approve') || isImporterAdmin)}
+                    viewerTimezone={viewerLocation.timezone}
+                    onCreateQuote={handleCreateFreightQuote}
+                    onReviseQuote={handleReviseFreightQuote}
+                    onReviewQuote={handleReviewFreightQuote}
+                    onBookShipmentFromQuote={
+                      !isStaff
+                        ? (q) =>
+                            setFreightConsolidatorConfig({
+                              initialPO: null,
+                              initialLineIds: [],
+                              initialTargetMode: 'new',
+                              lockMode: 'new',
+                              prefillFromQuote: q,
+                            })
+                        : undefined
+                    }
+                    onOpenShipment={(shpId) => {
+                      const target = visibleRecords.find((r) => r.id === shpId);
+                      setShipmentsTab(target ? getShipmentWorkflowTab(target) : 'planning');
+                      setActiveShipmentId(shpId);
+                    }}
+                  />
+                ) : (
+                  <SurfaceCard>
+                    <TableToolbar
+                      searchValue={searchQuery}
+                      onSearchChange={setSearchQuery}
+                      searchPlaceholder="Search shipment ref, container, vessel, or AWB..."
                     >
-                      {modeOption === 'Container' && <Ship className="h-3.5 w-3.5" />}
-                      {modeOption === 'Air Freight' && <Plane className="h-3.5 w-3.5" />}
-                      <span>{modeOption === 'All' ? 'All Shipments' : modeOption === 'Container' ? 'Sea Containers' : 'Air Freight'}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+                      <select
+                        value={shipmentModeFilter}
+                        onChange={(e) => setShipmentModeFilter(e.target.value as 'All' | FreightMode)}
+                        aria-label="Filter by freight mode"
+                        className="rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#334155]"
+                      >
+                        <option value="All">All Freight Modes</option>
+                        <option value="Container">Sea Containers</option>
+                        <option value="Air Freight">Air Freight</option>
+                      </select>
+                    </TableToolbar>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-3">Reference</th>
-                      <th className="px-4 py-3">Shipment &amp; Supplier</th>
-                      <th className="px-4 py-3">Container / AWB</th>
-                      <th className="px-4 py-3">Route</th>
-                      <th className="px-4 py-3">Cargo Totals</th>
-                      <th className="px-4 py-3">ETA</th>
-                      <th className="px-4 py-3">Custom Docs</th>
-                      <th className="px-4 py-3">Status</th>
-                      <th className="px-5 py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {filteredTableRecords('Shipment').map((shp) => {
-                      const isAir = shp.freight_mode === 'Air Freight';
-                      const cnts = shp.containers || [];
-                      const shpAllocs = allocations.filter((a) => a.shipment_id === shp.id);
-                      const shpDocs = getCustomDocsForRecord(shp.id, visibleCustomDocs, customDocLinkIndex, 'Shipment');
-                      const shpFixCount = shpDocs.filter((d) => d.review_status === 'Corrections Requested').length;
-                      const unitsSum = shpAllocs.reduce((s, a) => s + Number(a.allocated_qty || 0), 0);
-                      const cartonsSum = shpAllocs.reduce((s, a) => s + (a.cartons || 0), 0);
-                      const cbmSum = shpAllocs.reduce((s, a) => s + Number(a.cbm || 0), 0);
-                      const gwSum = shpAllocs.reduce((s, a) => s + Number(a.gross_kg || 0), 0);
-                      const airTrackUrl = getAirFreightTrackingUrl({
-                        carrierName: shp.carrier_name,
-                        trackingNumber: shp.tracking_number,
-                        flightNumber: shp.flight_number,
-                      });
-                      const vesselTrackUrl = getMarineTrafficVesselUrl({
-                        vessel: shp.vessel,
-                        mmsi: shp.vessel_mmsi,
-                        imo: shp.vessel_imo,
-                      });
+                    <div className="sf-table-scroll">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr>
+                            <th className="px-5 py-3.5">Reference</th>
+                            <th className="px-4 py-3.5">Shipment &amp; Supplier</th>
+                            <th className="px-4 py-3.5">Container / AWB</th>
+                            <th className="px-4 py-3.5">Route</th>
+                            <th className="px-4 py-3.5 text-right">Cargo Totals</th>
+                            <th className="px-4 py-3.5">ETA</th>
+                            <th className="px-4 py-3.5">Customs Docs</th>
+                            <th className="px-4 py-3.5">Status</th>
+                            <th className="px-5 py-3.5 text-right">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {filteredTableRecords('Shipment').map((shp) => {
+                            const isAir = shp.freight_mode === 'Air Freight';
+                            const cnts = shp.containers || [];
+                            const shpAllocs = allocations.filter((a) => a.shipment_id === shp.id);
+                            const shpDocs = getCustomDocsForRecord(shp.id, visibleCustomDocs, customDocLinkIndex, 'Shipment');
+                            const shpFixCount = shpDocs.filter((d) => d.review_status === 'Corrections Requested').length;
+                            const unitsSum = shpAllocs.reduce((s, a) => s + Number(a.allocated_qty || 0), 0);
+                            const cartonsSum = shpAllocs.reduce((s, a) => s + (a.cartons || 0), 0);
+                            const cbmSum = shpAllocs.reduce((s, a) => s + Number(a.cbm || 0), 0);
+                            const gwSum = shpAllocs.reduce((s, a) => s + Number(a.gross_kg || 0), 0);
+                            const airTrackUrl = getAirFreightTrackingUrl({
+                              carrierName: shp.carrier_name,
+                              trackingNumber: shp.tracking_number,
+                              flightNumber: shp.flight_number,
+                            });
+                            const vesselTrackUrl = getMarineTrafficVesselUrl({
+                              vessel: shp.vessel,
+                              mmsi: shp.vessel_mmsi,
+                              imo: shp.vessel_imo,
+                            });
 
-                      return (
-                        <tr key={shp.id} className="hover:bg-[#F8FAFC]">
-                          <td className="px-5 py-3.5 whitespace-nowrap">
-                            <div className="font-mono-tabular font-semibold text-[#0F172A]">{shp.reference}</div>
-                            <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-slate-500">
-                              {isAir ? <Plane className="h-3 w-3 text-[#1D5CF0]" /> : <Ship className="h-3 w-3 text-[#1D5CF0]" />}
-                              <span>{isAir ? 'Air Freight' : 'Sea Container'}</span>
-                            </div>
-                          </td>
-                          <td className="px-4 py-3.5">
-                            <div className="font-medium text-[#0F172A]">{shp.title}</div>
-                            <div className="text-xs text-slate-500">{supplierName(shp.supplier_id)}</div>
-                          </td>
-                          <td className="px-4 py-3.5 font-mono-tabular text-xs">
-                            {isAir ? (
-                              <div className="space-y-0.5">
-                                <div className="font-semibold text-[#0F172A]">{shp.carrier_name || 'Carrier TBD'}</div>
-                                <div className="text-slate-600">AWB: {shp.tracking_number || 'Pending'}</div>
-                                {shp.flight_number && <div className="text-slate-400">Flight: {shp.flight_number}</div>}
-                              </div>
-                            ) : cnts.length > 0 ? (
-                              <div className="space-y-1">
-                                {cnts.map((c) => {
-                                  const cntTrack = getMarineTrafficContainerUrl(c.container_no);
-                                  return (
-                                    <div key={c.id} className="flex items-center gap-1.5 whitespace-nowrap">
-                                      <span className="font-semibold text-[#0F172A]">{c.container_no}</span>
-                                      <span className="text-slate-400">· {c.size}</span>
-                                      {cntTrack && (
-                                        <a
-                                          href={cntTrack}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#1D5CF0] hover:underline"
-                                          title={`Track ${c.container_no} on MarineTraffic`}
-                                        >
-                                          Track <ExternalLink className="h-2.5 w-2.5" />
-                                        </a>
-                                      )}
+                            return (
+                              <tr key={shp.id}>
+                                <td className="px-5 py-3.5 whitespace-nowrap">
+                                  <div className="font-mono-tabular font-semibold text-[#0F172A]">{shp.reference}</div>
+                                  <div className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[#64748B]">
+                                    {isAir ? (
+                                      <Plane className="h-3 w-3 text-[#1660F6]" />
+                                    ) : (
+                                      <Ship className="h-3 w-3 text-[#1660F6]" />
+                                    )}
+                                    <span>{isAir ? 'Air Freight' : 'Sea Container'}</span>
+                                  </div>
+                                </td>
+                                <td className="px-4 py-3.5">
+                                  <div className="font-medium text-[#0F172A]">{shp.title}</div>
+                                  <div className="text-xs text-[#64748B]">{supplierName(shp.supplier_id)}</div>
+                                </td>
+                                <td className="px-4 py-3.5 font-mono-tabular text-xs">
+                                  {isAir ? (
+                                    <div className="space-y-0.5">
+                                      <div className="font-semibold text-[#0F172A]">{shp.carrier_name || 'Carrier TBD'}</div>
+                                      <div className="text-[#475569]">AWB: {shp.tracking_number || 'Pending'}</div>
+                                      {shp.flight_number && <div className="text-[#94A3B8]">Flight: {shp.flight_number}</div>}
                                     </div>
-                                  );
-                                })}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400">No containers</span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3.5 text-[#0F172A] whitespace-nowrap">
-                            <div>{isAir ? shp.carrier_name || 'Air Cargo' : shp.vessel || 'Vessel TBD'}</div>
-                            {(shp.pol || shp.pod) && (
-                              <div className="text-xs text-slate-500">
-                                {shp.pol || 'Origin'} → {shp.pod || 'Destination'}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-3.5 font-mono-tabular text-xs whitespace-nowrap">
-                            {shpAllocs.length > 0 ? (
-                              <div>
-                                <div className="font-semibold text-[#0F172A]">
-                                  {unitsSum.toLocaleString()} units · {cartonsSum} ctns
-                                </div>
-                                <div className="text-slate-500">
-                                  {gwSum.toFixed(2)} kg · {cbmSum.toFixed(4)} CBM
-                                </div>
-                              </div>
-                            ) : (
-                              <span className="font-sans text-xs font-medium text-[#1D5CF0]">
-                                Booked · Ready to consolidate
-                              </span>
-                            )}
-                          </td>
-                          <td className="px-4 py-3.5 font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
-                            {shp.eta || '—'}
-                          </td>
-                          <td className="px-4 py-3.5 whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => openCustomDocsForRecord(shp.id)}
-                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                                shpFixCount > 0
-                                  ? 'border-red-200 bg-red-50 text-red-700 hover:bg-red-100'
-                                  : shpDocs.length > 0
-                                  ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1D5CF0] hover:bg-blue-100'
-                                  : 'border-slate-200 bg-white text-slate-500 hover:bg-slate-50'
-                              }`}
-                            >
-                              <FolderOpen className="h-3 w-3" />
-                              <span>
-                                {shpDocs.length} {shpDocs.length === 1 ? 'Doc' : 'Docs'}
-                              </span>
-                              {shpFixCount > 0 && <span>· {shpFixCount} Fix</span>}
-                            </button>
-                          </td>
-                          <td className={`px-4 py-3.5 text-xs whitespace-nowrap ${statusTextClass(shp.status)}`}>
-                            {shp.status}
-                          </td>
-                          <td className="px-5 py-3.5 text-right whitespace-nowrap">
-                            <div className="inline-flex items-center gap-2">
-                              {!isAir && vesselTrackUrl && (
-                                <a
-                                  href={vesselTrackUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60"
-                                >
-                                  Track Vessel <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                              {isAir && airTrackUrl && (
-                                <a
-                                  href={airTrackUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-[#BFDBFE]/60"
-                                >
-                                  Track AWB <ExternalLink className="h-3 w-3" />
-                                </a>
-                              )}
-                              {(isStaff ? has('shipping') || has('orders') : canSupplierShip) &&
-                                isShipmentEligibleForAllocation(shp) && (
+                                  ) : cnts.length > 0 ? (
+                                    <div className="space-y-1">
+                                      {cnts.map((c) => {
+                                        const cntTrack = getMarineTrafficContainerUrl(c.container_no);
+                                        return (
+                                          <div key={c.id} className="flex items-center gap-1.5 whitespace-nowrap">
+                                            <span className="font-semibold text-[#0F172A]">{c.container_no}</span>
+                                            <span className="text-[#94A3B8]">· {c.size}</span>
+                                            {cntTrack && (
+                                              <a
+                                                href={cntTrack}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="inline-flex items-center gap-0.5 text-[11px] font-sans font-semibold text-[#1660F6] hover:underline"
+                                                title={`Track ${c.container_no} on MarineTraffic`}
+                                              >
+                                                Track <ExternalLink className="h-2.5 w-2.5" />
+                                              </a>
+                                            )}
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  ) : (
+                                    <span className="text-[#94A3B8]">No containers</span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 text-[#0F172A] whitespace-nowrap">
+                                  <div>{isAir ? shp.carrier_name || 'Air Cargo' : shp.vessel || 'Vessel TBD'}</div>
+                                  {(shp.pol || shp.pod) && (
+                                    <div className="text-xs text-[#64748B]">
+                                      {shp.pol || 'Origin'} → {shp.pod || 'Destination'}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 text-right font-mono-tabular text-xs whitespace-nowrap">
+                                  {shpAllocs.length > 0 ? (
+                                    <div>
+                                      <div className="font-semibold text-[#0F172A]">
+                                        {unitsSum.toLocaleString()} units · {cartonsSum} ctns
+                                      </div>
+                                      <div className="text-[#64748B]">
+                                        {gwSum.toFixed(2)} kg · {cbmSum.toFixed(4)} CBM
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="font-sans text-xs font-medium text-[#1660F6]">
+                                      Booked · Ready to allocate
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="px-4 py-3.5 font-mono-tabular font-medium text-[#0F172A] whitespace-nowrap">
+                                  {shp.eta || '—'}
+                                </td>
+                                <td className="px-4 py-3.5 whitespace-nowrap">
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setFreightConsolidatorConfig({
-                                        initialPO: null,
-                                        initialLineIds: [],
-                                        initialShipment: shp,
-                                        initialTargetMode: 'existing',
-                                        lockMode: 'existing',
-                                        prefillFromQuote: null,
-                                      })
-                                    }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
+                                    onClick={() => openCustomDocsForRecord(shp.id)}
+                                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
+                                      shpFixCount > 0
+                                        ? 'border-[#FECACA] bg-[#FEF2F2] text-[#B91C1C] hover:bg-[#FEE2E2]'
+                                        : shpDocs.length > 0
+                                        ? 'border-[#BFDBFE] bg-[#EFF6FF] text-[#1660F6] hover:bg-[#DBEAFE]'
+                                        : 'border-[#E2E8F0] bg-white text-[#64748B] hover:bg-[#F8FAFC]'
+                                    }`}
                                   >
-                                    <Package className="h-3 w-3" /> Add Ready Items
+                                    <FolderOpen className="h-3 w-3" />
+                                    <span>
+                                      {shpDocs.length} {shpDocs.length === 1 ? 'Doc' : 'Docs'}
+                                    </span>
+                                    {shpFixCount > 0 && <span>· {shpFixCount} Fix</span>}
                                   </button>
-                                )}
-                              <button
-                                onClick={() => setActiveShipmentId(shp.id)}
-                                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                              >
-                                Open
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                    {filteredTableRecords('Shipment').length === 0 && (
-                      <tr>
-                        <td colSpan={9} className="px-5 py-8 text-center text-sm text-slate-400">
-                          No shipments match this filter.
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
-                </>
-              )}
-            </div>
-          )}
-
-          {page === 'Suppliers' && isStaff && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">Suppliers</h1>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Manage your approved factories and supplier contacts.
-                  </p>
-                </div>
-                {has('suppliers') && (
-                  <button
-                    onClick={() => {
-                      setSupForm({ name: '', country: '', email: '' });
-                      setShowSupplierForm('new');
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add Supplier
-                  </button>
+                                </td>
+                                <td className="px-4 py-3.5 whitespace-nowrap">
+                                  <StatusBadge status={shp.status} />
+                                </td>
+                                <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center gap-2">
+                                    {!isAir && vesselTrackUrl && (
+                                      <a
+                                        href={vesselTrackUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1660F6] hover:bg-[#DBEAFE]"
+                                      >
+                                        Track Vessel <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    )}
+                                    {isAir && airTrackUrl && (
+                                      <a
+                                        href={airTrackUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1660F6] hover:bg-[#DBEAFE]"
+                                      >
+                                        Track AWB <ExternalLink className="h-3 w-3" />
+                                      </a>
+                                    )}
+                                    {(isStaff ? has('shipping') || has('orders') : canSupplierShip) &&
+                                      isShipmentEligibleForAllocation(shp) && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setFreightConsolidatorConfig({
+                                              initialPO: null,
+                                              initialLineIds: [],
+                                              initialShipment: shp,
+                                              initialTargetMode: 'existing',
+                                              lockMode: 'existing',
+                                              prefillFromQuote: null,
+                                            })
+                                          }
+                                          className="inline-flex items-center gap-1 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-2.5 py-1.5 text-xs font-semibold text-[#1660F6] hover:bg-[#DBEAFE] cursor-pointer"
+                                        >
+                                          <Package className="h-3 w-3" /> Add Ready Items
+                                        </button>
+                                      )}
+                                    <SFButton size="sm" variant="outlineBlue" onClick={() => setActiveShipmentId(shp.id)}>
+                                      Open
+                                    </SFButton>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                          {filteredTableRecords('Shipment').length === 0 && (
+                            <tr>
+                              <td colSpan={9}>
+                                <EmptyState
+                                  icon={<Ship className="h-5 w-5" />}
+                                  title="No shipments in this stage"
+                                  description="Switch tabs or adjust your freight mode filter to inspect other shipments."
+                                />
+                              </td>
+                            </tr>
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </SurfaceCard>
                 )}
               </div>
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-3">Supplier Name</th>
-                      <th className="px-4 py-3">Location</th>
-                      <th className="px-4 py-3">Email</th>
-                      <th className="px-5 py-3">Last Updated</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {visibleSuppliers.map((s) => (
-                      <tr key={s.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-5 py-3.5 font-semibold text-[#0F172A]">{s.name}</td>
-                        <td className="px-4 py-3.5 text-slate-600">{s.country}</td>
-                        <td className="px-4 py-3.5 font-mono-tabular text-slate-500">{s.email}</td>
-                        <td className="px-5 py-3.5 font-mono-tabular text-xs text-slate-400">
-                          {s.updated_at ? formatViewerTime(s.updated_at) : '—'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+            );
+          })()}
+
+          {page === 'Suppliers' && isStaff && (() => {
+            const q = supplierSearch.trim().toLowerCase();
+            const filteredSups = visibleSuppliers.filter(
+              (s) =>
+                !q ||
+                s.name.toLowerCase().includes(q) ||
+                (s.country || '').toLowerCase().includes(q) ||
+                (s.email || '').toLowerCase().includes(q),
+            );
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title="Suppliers"
+                  subtitle="Manage approved factories, supplier contact emails, and linked portal companies."
+                  actions={
+                    has('suppliers') ? (
+                      <SFButton
+                        onClick={() => {
+                          setSupForm({ name: '', country: '', email: '' });
+                          setShowSupplierForm('new');
+                        }}
+                      >
+                        <Plus className="h-3.5 w-3.5" /> Add Supplier
+                      </SFButton>
+                    ) : undefined
+                  }
+                />
+
+                <SurfaceCard>
+                  <TableToolbar
+                    searchValue={supplierSearch}
+                    onSearchChange={setSupplierSearch}
+                    searchPlaceholder="Search supplier name, location, or email..."
+                  >
+                    <span className="text-xs font-medium text-[#64748B] font-mono-tabular">
+                      {filteredSups.length} of {visibleSuppliers.length} suppliers
+                    </span>
+                  </TableToolbar>
+                  <div className="sf-table-scroll">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr>
+                          <th className="px-5 py-3.5">Supplier Name</th>
+                          <th className="px-4 py-3.5">Location</th>
+                          <th className="px-4 py-3.5">Contact Email</th>
+                          <th className="px-5 py-3.5 text-right">Last Updated</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredSups.map((s) => (
+                          <tr key={s.id}>
+                            <td className="px-5 py-3.5 font-semibold text-[#0F172A]">{s.name}</td>
+                            <td className="px-4 py-3.5 text-[#475569]">{s.country || '—'}</td>
+                            <td className="px-4 py-3.5 font-mono-tabular text-[#475569]">{s.email || '—'}</td>
+                            <td className="px-5 py-3.5 text-right font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
+                              {s.updated_at ? formatViewerTime(s.updated_at) : '—'}
+                            </td>
+                          </tr>
+                        ))}
+                        {filteredSups.length === 0 && (
+                          <tr>
+                            <td colSpan={4}>
+                              <EmptyState
+                                icon={<Truck className="h-5 w-5" />}
+                                title="No suppliers match your search"
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </SurfaceCard>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {page === 'Custom Docs' && (
             <CustomDocsView
@@ -6594,14 +7178,27 @@ export default function App() {
               payments={visibleRecords.filter((r) => r.kind === 'Payment')}
               purchaseOrders={visibleRecords.filter((r) => r.kind === 'PO')}
               claims={visibleRecords.filter((r) => r.kind === 'Claim')}
+              supplierCredits={visibleSupplierCredits}
               suppliers={visibleSuppliers}
               installments={visiblePaymentInstallments}
+              submissions={visiblePaymentSubmissions}
+              paymentActivities={visibleActivity.filter((a) => a.entity_type === 'Payment')}
               isStaff={isStaff}
               canWritePayment={has('payment_write')}
               canConfirmPayment={has('payment_confirm')}
+              canUploadSupplierDocs={
+                !isStaff && (has('payment_confirm') || has('files') || has('customs'))
+              }
+              lockedSupplierId={isStaff ? null : activeProfile.supplier_id}
               viewerTimezone={viewerLocation.timezone}
               onRecordPayment={handleRecordPayment}
               onConfirmPaymentReceipt={handleConfirmPaymentReceipt}
+              onSubmitSupplierUpload={handleSubmitSupplierPaymentUpload}
+              onApproveInvoiceSubmission={handleApproveInvoiceSubmission}
+              onAttachReceiptSubmission={handleAttachReceiptSubmission}
+              onRejectSubmission={handleRejectPaymentSubmission}
+              onReversePayment={handleReversePayment}
+              onReconcileOverpayment={handleReconcileOverpayment}
               onOpenSupplierCredits={canAccessSupplierCredits ? () => setPage('Supplier Credits') : undefined}
             />
           )}
@@ -6647,7 +7244,7 @@ export default function App() {
               isStaff={isStaff}
               canWritePayment={has('payment_write')}
               viewerTimezone={viewerLocation.timezone}
-              onApplyCreditPayment={handleRecordPayment}
+              onApplyCreditPayment={handleApplyCreditPayment}
               onNavigateToClaims={() => setPage('Claims')}
               onNavigateToPayments={
                 isStaff
@@ -6659,58 +7256,112 @@ export default function App() {
             />
           )}
 
-          {page === 'Activity History' && (
-            <div className="space-y-5">
-              <div>
-                <h1 className="text-2xl font-bold text-[#0F172A]">Activity Log</h1>
-                <p className="mt-1 text-sm text-slate-500">
-                  Every update records the user, timestamp, and local country time. Showing times in{' '}
-                  <strong className="text-[#0F172A]">{viewerLocation.timingName}</strong>.
-                </p>
+          {page === 'Activity History' && (() => {
+            const entityTypes = Array.from(new Set(visibleActivity.map((a) => a.entity_type).filter(Boolean))).sort();
+            const q = activitySearch.trim().toLowerCase();
+            const filteredActivity = visibleActivity.filter((a) => {
+              if (activityEntityFilter !== 'All' && a.entity_type !== activityEntityFilter) return false;
+              if (!q) return true;
+              return (
+                (a.actor_name || '').toLowerCase().includes(q) ||
+                (a.entity_ref || '').toLowerCase().includes(q) ||
+                (a.action || '').toLowerCase().includes(q) ||
+                (a.summary || '').toLowerCase().includes(q)
+              );
+            });
+
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title="Activity Log"
+                  subtitle={
+                    <>
+                      Every update records the user, timestamp, and local country time. Showing times in{' '}
+                      <strong className="text-[#0F172A]">{viewerLocation.timingName}</strong>.
+                    </>
+                  }
+                />
+
+                <SurfaceCard>
+                  <TableToolbar
+                    searchValue={activitySearch}
+                    onSearchChange={setActivitySearch}
+                    searchPlaceholder="Search by user, record ref, action, or summary..."
+                  >
+                    <select
+                      value={activityEntityFilter}
+                      onChange={(e) => setActivityEntityFilter(e.target.value)}
+                      aria-label="Filter activity by module"
+                      className="rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs font-medium text-[#334155]"
+                    >
+                      <option value="All">All Modules</option>
+                      {entityTypes.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </TableToolbar>
+
+                  <div className="sf-table-scroll">
+                    <table className="w-full text-left border-collapse text-[13px]">
+                      <thead>
+                        <tr>
+                          <th className="px-5 py-3.5">Local Time ({liveTiming.shortLabel})</th>
+                          <th className="px-4 py-3.5">User</th>
+                          <th className="px-4 py-3.5">Country &amp; Local Time</th>
+                          <th className="px-4 py-3.5">Record</th>
+                          <th className="px-4 py-3.5">Action</th>
+                          <th className="px-5 py-3.5">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredActivity.map((a) => (
+                          <tr key={a.id}>
+                            <td className="px-5 py-3.5 font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
+                              {formatViewerTime(a.happened_at)}
+                            </td>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <div className="font-semibold text-[#0F172A]">{a.actor_name}</div>
+                              <div className="text-[11px] text-[#94A3B8]">{a.actor_role}</div>
+                            </td>
+                            <td className="px-4 py-3.5 text-xs whitespace-nowrap">
+                              <div className="font-medium text-[#0F172A]">{a.actor_country || '—'}</div>
+                              <div className="font-mono-tabular text-[11px] text-[#64748B]">
+                                {a.actor_local_datetime ||
+                                  (a.actor_timezone
+                                    ? formatDateTimeInTimezone(a.happened_at, a.actor_timezone)
+                                    : formatViewerTime(a.happened_at))}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold text-[#334155] whitespace-nowrap">
+                              {a.entity_ref || a.entity_type}
+                            </td>
+                            <td className="px-4 py-3.5 whitespace-nowrap">
+                              <span className="inline-flex items-center rounded-md bg-[#EFF6FF] px-2 py-1 font-mono-tabular text-[11px] font-semibold text-[#1660F6]">
+                                {a.action}
+                              </span>
+                            </td>
+                            <td className="px-5 py-3.5 text-[#475569]">{a.summary}</td>
+                          </tr>
+                        ))}
+                        {filteredActivity.length === 0 && (
+                          <tr>
+                            <td colSpan={6}>
+                              <EmptyState
+                                icon={<Activity className="h-5 w-5" />}
+                                title="No activity entries match your filter"
+                              />
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </SurfaceCard>
               </div>
-              <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-                <table className="w-full text-left border-collapse text-[13px]">
-                  <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="px-5 py-3">Local Time ({liveTiming.shortLabel})</th>
-                      <th className="px-4 py-3">User</th>
-                      <th className="px-4 py-3">Country &amp; Local Time</th>
-                      <th className="px-4 py-3">Record</th>
-                      <th className="px-4 py-3">Action</th>
-                      <th className="px-5 py-3">Details</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {visibleActivity.map((a) => (
-                      <tr key={a.id} className="hover:bg-[#F8FAFC]">
-                        <td className="px-5 py-3.5 font-mono-tabular text-xs text-slate-500 whitespace-nowrap">
-                          {formatViewerTime(a.happened_at)}
-                        </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap">
-                          <div className="font-semibold text-[#0F172A]">{a.actor_name}</div>
-                          <div className="text-[11px] text-slate-400">{a.actor_role}</div>
-                        </td>
-                        <td className="px-4 py-3.5 text-xs whitespace-nowrap">
-                          <div className="font-medium text-[#0F172A]">{a.actor_country || '—'}</div>
-                          <div className="font-mono-tabular text-[11px] text-slate-500">
-                            {a.actor_local_datetime ||
-                              (a.actor_timezone ? formatDateTimeInTimezone(a.happened_at, a.actor_timezone) : formatViewerTime(a.happened_at))}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3.5 font-mono-tabular text-xs text-slate-700 whitespace-nowrap">
-                          {a.entity_ref || a.entity_type}
-                        </td>
-                        <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold text-[#1D5CF0] whitespace-nowrap">
-                          {a.action}
-                        </td>
-                        <td className="px-5 py-3.5 text-slate-600">{a.summary}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {page === 'Team' && isImporterAdmin && (
             <TeamManagementView
@@ -6726,137 +7377,174 @@ export default function App() {
             />
           )}
 
-          {page === 'Alerts' && (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-2xl font-bold text-[#0F172A]">Messages &amp; Alerts</h1>
-                  <p className="mt-1 text-sm text-slate-500">
-                    Review order notifications and post direct messages to suppliers or staff.
-                  </p>
-                </div>
-                <button
-                  onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
-                  className="rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Mark all read
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
-                  <div className="border-b border-slate-100 px-5 py-3.5">
-                    <h2 className="text-sm font-bold text-[#0F172A]">
-                      Notifications <span className="font-mono-tabular text-slate-400">({visibleAlerts.length})</span>
-                    </h2>
-                  </div>
-                  <div className="divide-y divide-slate-100 max-h-[420px] overflow-y-auto">
-                    {visibleAlerts.map((a) => (
-                      <div key={a.id} className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs">
-                        <div>
-                          {!a.seen && <span className="font-semibold text-[#1D5CF0] mr-2">Unread ·</span>}
-                          <span className="text-[#0F172A]">{a.body}</span>
-                          <div className="mt-1 text-[11px] text-slate-400 font-mono-tabular">
-                            {formatViewerTime(a.created_at)}
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => openRecordFromNotification(a.record_id, a)}
-                          className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 shrink-0 cursor-pointer"
-                        >
-                          Open
-                        </button>
-                      </div>
-                    ))}
-                    {visibleAlerts.length === 0 && (
-                      <p className="px-5 py-8 text-center text-sm text-slate-400">No notifications yet.</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-5 flex flex-col">
-                  <h2 className="text-sm font-bold text-[#0F172A] pb-3 border-b border-slate-100">
-                    Record Messages <span className="font-mono-tabular text-slate-400">({visibleMessages.length})</span>
-                  </h2>
-                  <div className="divide-y divide-slate-100 max-h-[320px] overflow-y-auto flex-1">
-                    {visibleMessages
-                      .slice()
-                      .reverse()
-                      .map((m) => {
-                        const rec = recordById(m.record_id);
-                        return (
-                          <div key={m.id} className="flex items-start justify-between gap-3 py-3 text-xs">
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-1.5 text-[#0F172A]">
-                                <span className="font-semibold">{m.author_name}</span>
-                                <span aria-hidden="true" className="text-slate-300">·</span>
-                                <span className="font-mono-tabular font-semibold text-[#1D5CF0]">
-                                  {rec?.reference || m.record_id}
-                                </span>
-                              </div>
-                              <p className="mt-0.5 text-slate-600">{m.body}</p>
-                              <div className="mt-1 font-mono-tabular text-[11px] text-slate-400">
-                                {formatViewerTime(m.created_at)}
-                              </div>
-                            </div>
-                            {rec && (
-                              <button
-                                type="button"
-                                onClick={() => openRecordFromNotification(rec.id)}
-                                className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
-                              >
-                                Open
-                              </button>
-                            )}
-                          </div>
-                        );
-                      })}
-                    {visibleMessages.length === 0 && (
-                      <p className="py-8 text-center text-xs text-slate-400">No messages yet.</p>
-                    )}
-                  </div>
-                  {has('chat') && visibleRecords.length > 0 && (
-                    <form
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        if (!dashMsgBody.trim()) return;
-                        const targetId = visibleRecordIds.has(dashMsgRecordId)
-                          ? dashMsgRecordId
-                          : visibleRecords[0].id;
-                        handleSendMessage(targetId, dashMsgBody.trim());
-                        setDashMsgBody('');
-                      }}
-                      className="flex flex-wrap gap-2 pt-3 mt-2 border-t border-slate-100"
+          {page === 'Alerts' && (() => {
+            const displayedAlerts =
+              alertViewFilter === 'unread' ? visibleAlerts.filter((a) => !a.seen) : visibleAlerts;
+            return (
+              <div className="space-y-6">
+                <PageHeader
+                  title="Messages & Alerts"
+                  subtitle="Review workflow notifications and post direct record messages to suppliers or staff."
+                  actions={
+                    <SFButton
+                      variant="outlineBlue"
+                      disabled={unreadAlerts.length === 0}
+                      onClick={() => runAsync(() => markAlertsSeenInFirestore(unreadAlerts.map((a) => a.id)))}
                     >
+                      Mark all read
+                    </SFButton>
+                  }
+                />
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <SummaryCard
+                    label="Unread Notifications"
+                    value={unreadAlerts.length}
+                    sublabel={`${visibleAlerts.length} total notifications`}
+                    icon={<Bell className="h-5 w-5" />}
+                    tone={unreadAlerts.length > 0 ? 'amber' : 'slate'}
+                    onClick={() => setAlertViewFilter(alertViewFilter === 'unread' ? 'all' : 'unread')}
+                  />
+                  <SummaryCard
+                    label="Record Messages"
+                    value={visibleMessages.length}
+                    sublabel="Linked to RFQs, POs, Shipments, and Claims"
+                    icon={<MessageSquare className="h-5 w-5" />}
+                    tone="blue"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                  <SurfaceCard className="overflow-hidden">
+                    <div className="flex items-center justify-between gap-3 border-b border-[#EEF2F6] px-5 py-4">
+                      <h2 className="text-sm font-bold text-[#0F172A]">
+                        Notifications{' '}
+                        <span className="font-mono-tabular text-[#64748B]">({displayedAlerts.length})</span>
+                      </h2>
                       <select
-                        value={visibleRecordIds.has(dashMsgRecordId) ? dashMsgRecordId : visibleRecords[0]?.id || ''}
-                        onChange={(e) => setDashMsgRecordId(e.target.value)}
-                        className="rounded-lg border border-slate-200 bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-mono-tabular text-slate-700"
+                        value={alertViewFilter}
+                        onChange={(e) => setAlertViewFilter(e.target.value as 'all' | 'unread')}
+                        aria-label="Filter notifications"
+                        className="rounded-lg border border-[#D5DFEC] bg-white px-2.5 py-1 text-xs font-medium text-[#334155]"
                       >
-                        {visibleRecords.map((r) => (
-                          <option key={r.id} value={r.id}>
-                            {r.reference} ({r.kind})
-                          </option>
-                        ))}
+                        <option value="all">All Notifications</option>
+                        <option value="unread">Unread Only</option>
                       </select>
-                      <input
-                        value={dashMsgBody}
-                        onChange={(e) => setDashMsgBody(e.target.value)}
-                        placeholder="Write a message..."
-                        className="flex-1 min-w-[160px] rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs text-[#0F172A]"
-                      />
-                      <button
-                        type="submit"
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
+                    </div>
+                    <div className="divide-y divide-[#EEF2F6] max-h-[440px] overflow-y-auto">
+                      {displayedAlerts.map((a) => (
+                        <div key={a.id} className="flex items-center justify-between gap-4 px-5 py-3.5 text-xs hover:bg-[#F8FAFC]">
+                          <div className="min-w-0">
+                            {!a.seen && (
+                              <span className="inline-flex items-center rounded-md bg-[#DBEAFE] px-1.5 py-0.5 text-[10px] font-semibold text-[#1D4ED8] mr-2">
+                                Unread
+                              </span>
+                            )}
+                            <span className="text-[#0F172A]">{a.body}</span>
+                            <div className="mt-1 text-[11px] text-[#94A3B8] font-mono-tabular">
+                              {formatViewerTime(a.created_at)}
+                            </div>
+                          </div>
+                          <SFButton
+                            size="sm"
+                            variant="outlineBlue"
+                            onClick={() => openRecordFromNotification(a.record_id, a)}
+                          >
+                            Open
+                          </SFButton>
+                        </div>
+                      ))}
+                      {displayedAlerts.length === 0 && (
+                        <EmptyState
+                          icon={<Bell className="h-5 w-5" />}
+                          title={alertViewFilter === 'unread' ? 'All caught up' : 'No notifications yet'}
+                        />
+                      )}
+                    </div>
+                  </SurfaceCard>
+
+                  <SurfaceCard className="p-5 flex flex-col">
+                    <h2 className="text-sm font-bold text-[#0F172A] pb-3.5 border-b border-[#EEF2F6]">
+                      Record Messages{' '}
+                      <span className="font-mono-tabular text-[#64748B]">({visibleMessages.length})</span>
+                    </h2>
+                    <div className="divide-y divide-[#EEF2F6] max-h-[340px] overflow-y-auto flex-1">
+                      {visibleMessages
+                        .slice()
+                        .reverse()
+                        .map((m) => {
+                          const rec = recordById(m.record_id);
+                          return (
+                            <div key={m.id} className="flex items-start justify-between gap-3 py-3.5 text-xs">
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-[#0F172A]">
+                                  <span className="font-semibold">{m.author_name}</span>
+                                  <span aria-hidden="true" className="text-[#CBD5E1]">·</span>
+                                  <span className="font-mono-tabular font-semibold text-[#1660F6]">
+                                    {rec?.reference || m.record_id}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[#475569]">{m.body}</p>
+                                <div className="mt-1 font-mono-tabular text-[11px] text-[#94A3B8]">
+                                  {formatViewerTime(m.created_at)}
+                                </div>
+                              </div>
+                              {rec && (
+                                <SFButton
+                                  size="sm"
+                                  variant="outlineBlue"
+                                  onClick={() => openRecordFromNotification(rec.id)}
+                                >
+                                  Open
+                                </SFButton>
+                              )}
+                            </div>
+                          );
+                        })}
+                      {visibleMessages.length === 0 && (
+                        <EmptyState icon={<MessageSquare className="h-5 w-5" />} title="No messages yet" />
+                      )}
+                    </div>
+                    {has('chat') && visibleRecords.length > 0 && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          if (!dashMsgBody.trim()) return;
+                          const targetId = visibleRecordIds.has(dashMsgRecordId)
+                            ? dashMsgRecordId
+                            : visibleRecords[0].id;
+                          handleSendMessage(targetId, dashMsgBody.trim());
+                          setDashMsgBody('');
+                        }}
+                        className="flex flex-wrap gap-2 pt-3.5 mt-2 border-t border-[#EEF2F6]"
                       >
-                        <Send className="h-3 w-3" /> Send
-                      </button>
-                    </form>
-                  )}
+                        <select
+                          value={visibleRecordIds.has(dashMsgRecordId) ? dashMsgRecordId : visibleRecords[0]?.id || ''}
+                          onChange={(e) => setDashMsgRecordId(e.target.value)}
+                          className="rounded-xl border border-[#D5DFEC] bg-[#F8FAFC] px-3 py-2 text-xs font-mono-tabular text-[#334155]"
+                        >
+                          {visibleRecords.map((r) => (
+                            <option key={r.id} value={r.id}>
+                              {r.reference} ({r.kind})
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          value={dashMsgBody}
+                          onChange={(e) => setDashMsgBody(e.target.value)}
+                          placeholder="Write a message..."
+                          className="flex-1 min-w-[160px] rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-xs text-[#0F172A]"
+                        />
+                        <SFButton type="submit" size="sm">
+                          <Send className="h-3 w-3" /> Send
+                        </SFButton>
+                      </form>
+                    )}
+                  </SurfaceCard>
                 </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {page === 'Landed Cost' && isStaff && (
             <LandedCostView
@@ -7089,73 +7777,65 @@ export default function App() {
         />
       )}
 
-      {showSupplierForm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 backdrop-blur-[2px] p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 bg-white p-6 space-y-4 shadow-xl">
-            <h2 className="text-lg font-bold text-[#0F172A]">Add Supplier</h2>
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const id = `sup-${Date.now()}`;
-                const newSup: Supplier = { ...supForm, id, updated_at: new Date().toISOString() };
-                runAsync(async () => {
-                  await createSupplierInFirestore(newSup);
-                  logActivity('Team', id, supForm.name, 'SUPPLIER_ADDED', `Added supplier ${supForm.name}.`, id);
-                  setShowSupplierForm(null);
-                  notify(`Added supplier ${supForm.name}.`);
-                });
-              }}
-              className="space-y-3.5"
-            >
-              <label className="block text-xs font-semibold text-slate-700">
-                Supplier Name *
-                <input
-                  required
-                  value={supForm.name}
-                  onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-slate-700">
-                Country / City
-                <input
-                  value={supForm.country}
-                  onChange={(e) => setSupForm({ ...supForm, country: e.target.value })}
-                  placeholder="e.g. China (Yiwu)"
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
-                />
-              </label>
-              <label className="block text-xs font-semibold text-slate-700">
-                Contact Email
-                <input
-                  type="email"
-                  value={supForm.email}
-                  onChange={(e) => setSupForm({ ...supForm, email: e.target.value })}
-                  className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-[#0F172A]"
-                />
-              </label>
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowSupplierForm(null)}
-                  className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-                >
-                  Save Supplier
-                </button>
-              </div>
-            </form>
+      <ModalDialog
+        open={Boolean(showSupplierForm)}
+        title="Add Supplier"
+        subtitle="Create a new supplier company record for RFQs, Purchase Orders, and portal accounts."
+        onClose={() => setShowSupplierForm(null)}
+        maxWidthClass="max-w-md"
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const id = `sup-${Date.now()}`;
+            const newSup: Supplier = { ...supForm, id, updated_at: new Date().toISOString() };
+            runAsync(async () => {
+              await createSupplierInFirestore(newSup);
+              logActivity('Team', id, supForm.name, 'SUPPLIER_ADDED', `Added supplier ${supForm.name}.`, id);
+              setShowSupplierForm(null);
+              notify(`Added supplier ${supForm.name}.`);
+            });
+          }}
+          className="space-y-4"
+        >
+          <label className="block text-xs font-semibold text-[#334155]">
+            Supplier Name *
+            <input
+              required
+              value={supForm.name}
+              onChange={(e) => setSupForm({ ...supForm, name: e.target.value })}
+              className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-[#334155]">
+            Country / City
+            <input
+              value={supForm.country}
+              onChange={(e) => setSupForm({ ...supForm, country: e.target.value })}
+              placeholder="e.g. China (Yiwu)"
+              className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-[#334155]">
+            Contact Email
+            <input
+              type="email"
+              value={supForm.email}
+              onChange={(e) => setSupForm({ ...supForm, email: e.target.value })}
+              className="mt-1.5 w-full rounded-xl border border-[#D5DFEC] bg-white px-3.5 py-2 text-sm text-[#0F172A]"
+            />
+          </label>
+          <div className="flex justify-end gap-2.5 pt-2">
+            <SFButton variant="secondary" onClick={() => setShowSupplierForm(null)}>
+              Cancel
+            </SFButton>
+            <SFButton type="submit">Save Supplier</SFButton>
           </div>
-        </div>
-      )}
+        </form>
+      </ModalDialog>
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-lg border border-slate-800 bg-[#0F172A] px-4 py-2.5 text-xs font-medium text-white shadow-lg">
+        <div className="fixed bottom-5 right-5 z-50 rounded-xl border border-white/10 bg-[#0B1A33] px-4 py-2.5 text-xs font-medium text-white shadow-xl">
           {toast}
         </div>
       )}

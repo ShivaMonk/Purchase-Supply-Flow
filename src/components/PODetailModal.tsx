@@ -47,6 +47,7 @@ import type {
   Supplier,
 } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
+import { SFButton, StatusBadge } from './ui/SupplyFlowUI';
 
 interface PODetailModalProps {
   po: SFRecord;
@@ -486,54 +487,43 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[94vh] w-full max-w-[1380px] overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+      <div className="max-h-[94vh] w-full max-w-[1380px] overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EEF2F6] pb-4">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
               <span className="font-mono-tabular font-semibold text-[#0F172A]">{po.reference}</span>
               <span aria-hidden="true">·</span>
               <span>{supplier?.name || 'Supplier'}</span>
               <span aria-hidden="true">·</span>
-              <span
-                className={
-                  ['Confirmed', 'Completed', 'Received'].includes(po.status)
-                    ? 'font-semibold text-emerald-700'
-                    : po.status === 'In Production'
-                    ? 'font-semibold text-amber-700'
-                    : po.status === 'In Transit'
-                    ? 'font-semibold text-[#1D5CF0]'
-                    : 'font-semibold text-[#334155]'
-                }
-              >
-                Status: {po.status}
-              </span>
+              <StatusBadge status={po.status} />
               <span aria-hidden="true">·</span>
               <span>{lines.length} product lines</span>
             </div>
-            <h2 className="mt-1 text-xl font-bold text-[#0F172A]">{po.title}</h2>
+            <h2 className="mt-1.5 text-xl font-bold text-[#0F172A]">{po.title}</h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <SFButton
+              size="sm"
+              variant="secondary"
               onClick={() => exportPOLinesCSV(po, exportScope, scopeLabel)}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" /> CSV ({selectedLines.length ? `Selected ${selectedLines.length}` : 'All'})
-            </button>
-            <button
-              type="button"
+            </SFButton>
+            <SFButton
+              size="sm"
+              variant="primary"
               onClick={() => {
                 exportCommercialInvoicePDF(po, exportScope, supplier, invoiceMeta);
                 onLogDocument('Commercial Invoice', invoiceMeta.invoice_no, po);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap"
             >
               <FileText className="h-3.5 w-3.5" /> Commercial Invoice PDF
-            </button>
-            <button
-              type="button"
+            </SFButton>
+            <SFButton
+              size="sm"
+              variant="secondary"
               onClick={() => {
                 const packed = exportScope.map((l) => {
                   const m = calculateLineMetrics(l);
@@ -553,13 +543,13 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                 exportPackingListPDF(po.reference, packed, supplier, invoiceMeta);
                 onLogDocument('Packing List', `PL-${po.reference}`, po);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap"
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
-            </button>
+            </SFButton>
             {canConsolidateFreight && onOpenConsolidateFreight && (
-              <button
-                type="button"
+              <SFButton
+                size="sm"
+                variant="outlineBlue"
                 disabled={pipelineTotals.totalRemainingReady <= 0}
                 title={
                   pipelineTotals.totalRemainingReady <= 0
@@ -577,24 +567,23 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
                           .map((l) => l.id);
                   onOpenConsolidateFreight(po, preselect);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 whitespace-nowrap cursor-pointer"
               >
                 <Ship className="h-3.5 w-3.5" />
                 <Plane className="h-3.5 w-3.5" />
                 Add to Booked Shipment ({pipelineTotals.readyLineCount})
-              </button>
+              </SFButton>
             )}
             {onViewAllCustomDocs && (
-              <button
-                type="button"
-                onClick={() => onViewAllCustomDocs(po.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 whitespace-nowrap cursor-pointer"
-              >
+              <SFButton size="sm" variant="outlineBlue" onClick={() => onViewAllCustomDocs(po.id)}>
                 <FolderOpen className="h-3.5 w-3.5" />
                 Custom Docs ({linkedCustomDocs.length})
-              </button>
+              </SFButton>
             )}
-            <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+            >
               <X className="h-4 w-4" />
             </button>
           </div>
@@ -980,9 +969,9 @@ export const PODetailModal: React.FC<PODetailModalProps> = ({
         </div>
 
         {/* High-Density 100+ Line Table */}
-        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+        <div className="sf-table-scroll rounded-xl border border-[#E2E8F0]">
           <table className="w-full text-left border-collapse text-xs">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-2.5 py-2.5 w-8">
                   <input

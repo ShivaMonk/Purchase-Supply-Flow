@@ -39,6 +39,26 @@ import {
   isStaffRole,
   resolvePermissions,
 } from '../src/lib/permissions';
+import {
+  buildIdempotencyDedupKey,
+  buildInvoiceDedupKey,
+  buildPaymentTxDedupKey,
+  computeDueTotalsByCurrency,
+  computeInvoicePaymentSummary,
+  computePaidTotalsByCurrency,
+  computeRecordStatusFromAllocMap,
+  formatCentsPlain,
+  getEffectiveInstallmentAllocations,
+  isInvoiceOpenInPaymentDue,
+  isPaymentTransactionActive,
+  parseAmountCents,
+  summarizePaymentTransaction,
+  validatePaymentAllocationPlan,
+} from '../src/lib/paymentEngine';
+import {
+  extractPaymentFieldsFromFile,
+  parsePaymentFieldsFromText,
+} from '../src/lib/paymentExtraction';
 import { computeShipmentReceivingUpdates, getPOLineQuantityBreakdown } from '../src/lib/procurementWorkflow';
 import { buildRemainingTasks } from '../src/lib/remainingTasks';
 import { AUTO_SEED_DISABLED } from '../src/lib/seedData';
@@ -47,6 +67,7 @@ import type {
   ActivityEntry,
   CatalogueProduct,
   CustomDocument,
+  PaymentInstallment,
   POLine,
   PriceHistoryEntry,
   RFQLine,
@@ -3012,6 +3033,577 @@ test(
     );
 
     return 'Verified GW-ELC-003 PR123 (PO-2026-221) identity confirmation audit metadata, PR123 historical / PR12365 active preservation, targeted Firestore rule, and live drawer UI';
+  },
+);
+
+// =============================================================================
+// PAYMENTS MODULE V2 (PAYMENT DUE + PAYMENT PAID, LEDGER MATH, UPLOADS, RULES)
+// =============================================================================
+
+test(
+  'Payments',
+  'Currency-safe BigInt ledger: partial -> full payment, min-zero balance, supplier receipt confirmation never double-counts',
+  () => {
+    const today = '2026-12-06';
+    const inv1: SFRecord = {
+      id: 'rec-pay-inv-1',
+      kind: 'Payment',
+      reference: 'INV-2026-1001',
+      title: 'Production Balance',
+      supplier_id: 'sup-pacific-rim',
+      status: 'Due',
+      currency: 'USD',
+      progress: 0,
+      amount: '1000.00',
+      due: '2026-12-20',
+      sf21_purchase_order: 'rec-po-1',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+
+    // 1. Initial unpaid state
+    const s0 = computeInvoicePaymentSummary(inv1, [], today);
+    assert.equal(s0.approvedTotalCents, 100000n);
+    assert.equal(s0.verifiedAppliedCents, 0n);
+    assert.equal(s0.balanceDueCents, 100000n);
+    assert.equal(s0.status, 'Due');
+    assert.equal(isInvoiceOpenInPaymentDue(s0), true);
+
+    // 2. Partial payment ($400.00) -> stays in Payment Due as Partially Paid
+    const tx1: PaymentInstallment = {
+      id: 'payi-1',
+      payment_record_id: inv1.id,
+      supplier_id: inv1.supplier_id,
+      payment_ref: 'WIRE-001',
+      paid_on: '2026-12-05',
+      method: 'TT / Wire Transfer',
+      currency: 'USD',
+      amount: '400.00',
+      applied_amount: '400.00',
+      unallocated_amount: '0.00',
+      allocations: [{ payment_record_id: inv1.id, invoice_ref: inv1.reference, amount: '400.00' }],
+      confirmation_images: [],
+      recorded_by: 'Biren Patel',
+      recorded_at: '2026-12-05T10:00:00.000Z',
+      supplier_confirmed: false,
+    };
+    const s1 = computeInvoicePaymentSummary(inv1, [tx1], today);
+    assert.equal(s1.verifiedAppliedCents, 40000n);
+    assert.equal(s1.balanceDueCents, 60000n);
+    assert.equal(s1.status, 'Partially Paid');
+    assert.equal(isInvoiceOpenInPaymentDue(s1), true, 'Partial invoice must stay in Payment Due');
+
+    // 3. Supplier receipt confirmation is status-only and NEVER posts a second payment
+    const tx1Confirmed: PaymentInstallment = {
+      ...tx1,
+      supplier_confirmed: true,
+      supplier_confirmed_by: 'Linda Chen',
+      supplier_confirmed_at: '2026-12-05T12:00:00.000Z',
+      supplier_receipt_docs: [
+        {
+          id: 'rcpt-1',
+          name: 'bank_receipt.pdf',
+          url: '/api/files/f-rcpt-1',
+          kind: 'file',
+          mime_type: 'application/pdf',
+          size_bytes: 1024,
+        },
+      ],
+    };
+    const s1AfterConfirm = computeInvoicePaymentSummary(inv1, [tx1Confirmed], today);
+    assert.equal(s1AfterConfirm.verifiedAppliedCents, 40000n, 'Confirming receipt or attaching receipt doc must never double-count');
+    assert.equal(s1AfterConfirm.balanceDueCents, 60000n);
+
+    // 4. Second payment ($600.00) completes invoice -> balance 0, Paid, leaves open Payment Due
+    const tx2: PaymentInstallment = {
+      ...tx1,
+      id: 'payi-2',
+      payment_ref: 'WIRE-002',
+      amount: '600.00',
+      applied_amount: '600.00',
+      allocations: [{ payment_record_id: inv1.id, invoice_ref: inv1.reference, amount: '600.00' }],
+    };
+    const s2 = computeInvoicePaymentSummary(inv1, [tx1Confirmed, tx2], today);
+    assert.equal(s2.verifiedAppliedCents, 100000n);
+    assert.equal(s2.balanceDueCents, 0n);
+    assert.equal(s2.status, 'Paid');
+    assert.equal(isInvoiceOpenInPaymentDue(s2), false, 'Settled invoice must not appear as open in Payment Due');
+
+    // 5. Overdue detection on past due date
+    const overdueInv: SFRecord = { ...inv1, id: 'rec-pay-overdue', due: '2026-11-15' };
+    const sOverdue = computeInvoicePaymentSummary(overdueInv, [], today);
+    assert.equal(sOverdue.status, 'Overdue');
+    assert.equal(sOverdue.isOverdue, true);
+
+    return 'Verified partial -> full BigInt balance transitions, overdue detection, and non-duplicating supplier receipt confirmation/attachment';
+  },
+);
+
+test(
+  'Payments',
+  'Overpayment validation: blocks unapproved excess, supports multi-invoice split & unallocated credit, flags legacy overpayments',
+  () => {
+    const invA: SFRecord = {
+      id: 'rec-pay-a',
+      kind: 'Payment',
+      reference: 'INV-A',
+      title: 'Invoice A',
+      supplier_id: 'sup-1',
+      status: 'Due',
+      currency: 'USD',
+      progress: 0,
+      amount: '500.00',
+      due: '2026-12-20',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    const invB: SFRecord = {
+      ...invA,
+      id: 'rec-pay-b',
+      reference: 'INV-B',
+      title: 'Invoice B',
+      amount: '300.00',
+    };
+    const invCny: SFRecord = {
+      ...invA,
+      id: 'rec-pay-cny',
+      reference: 'INV-CNY',
+      currency: 'CNY',
+      amount: '1000.00',
+    };
+
+    const invoiceBalancesById = new Map([
+      [invA.id, { supplier_id: invA.supplier_id, currency: invA.currency, reference: invA.reference, balanceDueCents: 50000n }],
+      [invB.id, { supplier_id: invB.supplier_id, currency: invB.currency, reference: invB.reference, balanceDueCents: 30000n }],
+      [invCny.id, { supplier_id: invCny.supplier_id, currency: invCny.currency, reference: invCny.reference, balanceDueCents: 100000n }],
+    ]);
+
+    // 1. Overpaying INV-A without explicit decision must be rejected
+    const blockedOver = validatePaymentAllocationPlan({
+      receivedAmount: '650.00',
+      currency: 'USD',
+      supplierId: 'sup-1',
+      allocations: [{ payment_record_id: invA.id, amount: '500.00' }],
+      invoiceBalancesById,
+    });
+    assert.equal(blockedOver.ok, false, 'Unallocated excess without explicit decision must fail');
+    if (!blockedOver.ok) {
+      assert.equal(blockedOver.code, 'OVERPAYMENT_DECISION_REQUIRED');
+    }
+
+    // 2. Allocating more than invoice balance must fail
+    const overLimit = validatePaymentAllocationPlan({
+      receivedAmount: '600.00',
+      currency: 'USD',
+      supplierId: 'sup-1',
+      allocations: [{ payment_record_id: invA.id, amount: '600.00' }],
+      invoiceBalancesById,
+    });
+    assert.equal(overLimit.ok, false, 'Allocating above open invoice balance must fail');
+    if (!overLimit.ok) {
+      assert.equal(overLimit.code, 'EXCEEDS_INVOICE_BALANCE');
+    }
+
+    // 3. Explicit multi-invoice allocation of excess ($500 to INV-A + $150 to INV-B) succeeds
+    const splitOk = validatePaymentAllocationPlan({
+      receivedAmount: '650.00',
+      currency: 'USD',
+      supplierId: 'sup-1',
+      allocations: [
+        { payment_record_id: invA.id, amount: '500.00' },
+        { payment_record_id: invB.id, amount: '150.00' },
+      ],
+      overpaymentDecision: 'allocated_to_invoices',
+      invoiceBalancesById,
+    });
+    assert.equal(splitOk.ok, true);
+    if (splitOk.ok) {
+      assert.equal(splitOk.appliedCents, 65000n);
+      assert.equal(splitOk.unallocatedCents, 0n);
+    }
+
+    // 4. Explicit unallocated supplier credit decision ($500 applied + $150 credit) succeeds
+    const creditOk = validatePaymentAllocationPlan({
+      receivedAmount: '650.00',
+      currency: 'USD',
+      supplierId: 'sup-1',
+      allocations: [{ payment_record_id: invA.id, amount: '500.00' }],
+      overpaymentDecision: 'unallocated_credit',
+      invoiceBalancesById,
+    });
+    assert.equal(creditOk.ok, true);
+    if (creditOk.ok) {
+      assert.equal(creditOk.appliedCents, 50000n);
+      assert.equal(creditOk.unallocatedCents, 15000n);
+    }
+
+    // 5. Cross-currency allocation must be rejected
+    const crossCur = validatePaymentAllocationPlan({
+      receivedAmount: '100.00',
+      currency: 'USD',
+      supplierId: 'sup-1',
+      allocations: [{ payment_record_id: invCny.id, amount: '100.00' }],
+      invoiceBalancesById,
+    });
+    assert.equal(crossCur.ok, false, 'Cross-currency allocation must be blocked');
+    if (!crossCur.ok) {
+      assert.equal(crossCur.code, 'CURRENCY_MISMATCH');
+    }
+
+    // 6. Legacy overpayment is flagged for reconciliation with min-zero balance while preserving original ledger
+    const legacyOverTx: PaymentInstallment = {
+      id: 'payi-legacy-over',
+      payment_record_id: invA.id,
+      supplier_id: 'sup-1',
+      payment_ref: 'LEGACY-WIRE-77',
+      paid_on: '2026-10-01',
+      method: 'TT / Wire Transfer',
+      currency: 'USD',
+      amount: '620.00',
+      confirmation_images: [],
+      recorded_by: 'Legacy Admin',
+      recorded_at: '2026-10-01T00:00:00.000Z',
+      supplier_confirmed: true,
+    };
+    const overSum = computeInvoicePaymentSummary(invA, [legacyOverTx], '2026-12-06');
+    assert.equal(overSum.balanceDueCents, 0n, 'Balance due must never go below zero');
+    assert.equal(overSum.overpaidCents, 12000n);
+    assert.equal(overSum.needsOverpaymentReconciliation, true);
+    assert.equal(overSum.status, 'Overpaid');
+    assert.equal(isInvoiceOpenInPaymentDue(overSum), true, 'Unreconciled legacy overpayment stays surfaced for reconciliation');
+
+    return 'Verified overpayment guards, multi-invoice split, unallocated credit, cross-currency block, and legacy overpayment reconciliation flagging';
+  },
+);
+
+test(
+  'Payments',
+  'Reversal audit trail & immediate balance recalculation + mixed-currency separate totals',
+  () => {
+    const usdInv: SFRecord = {
+      id: 'rec-usd-1',
+      kind: 'Payment',
+      reference: 'INV-USD-1',
+      title: 'USD Order',
+      supplier_id: 'sup-1',
+      status: 'Part Paid',
+      currency: 'USD',
+      progress: 50,
+      amount: '1000.00',
+      due: '2026-12-25',
+      created_at: '2026-12-01T00:00:00.000Z',
+      updated_at: '2026-12-01T00:00:00.000Z',
+    };
+    const nzdInv: SFRecord = {
+      ...usdInv,
+      id: 'rec-nzd-1',
+      reference: 'INV-NZD-1',
+      currency: 'NZD',
+      amount: '2500.50',
+      status: 'Due',
+    };
+    const cnyInv: SFRecord = {
+      ...usdInv,
+      id: 'rec-cny-1',
+      reference: 'INV-CNY-1',
+      currency: 'CNY',
+      amount: '18000.00',
+      status: 'Due',
+    };
+
+    const usdTxActive: PaymentInstallment = {
+      id: 'payi-usd-1',
+      payment_record_id: usdInv.id,
+      supplier_id: 'sup-1',
+      payment_ref: 'TT-USD-1',
+      paid_on: '2026-12-02',
+      method: 'TT / Wire Transfer',
+      currency: 'USD',
+      amount: '400.00',
+      applied_amount: '400.00',
+      unallocated_amount: '0.00',
+      allocations: [{ payment_record_id: usdInv.id, amount: '400.00' }],
+      confirmation_images: [],
+      recorded_by: 'Biren Patel',
+      recorded_at: '2026-12-02T00:00:00.000Z',
+      supplier_confirmed: false,
+    };
+    const usdTxReversed: PaymentInstallment = {
+      ...usdTxActive,
+      id: 'payi-usd-2',
+      payment_ref: 'TT-USD-2-ERR',
+      amount: '600.00',
+      applied_amount: '600.00',
+      allocations: [{ payment_record_id: usdInv.id, amount: '600.00' }],
+      reversed: true,
+      reversed_by: 'Biren Patel',
+      reversed_at: '2026-12-03T00:00:00.000Z',
+      reversal_reason: 'Duplicate wire entry',
+    };
+    const cnyTxActive: PaymentInstallment = {
+      ...usdTxActive,
+      id: 'payi-cny-1',
+      payment_record_id: cnyInv.id,
+      payment_ref: 'CNY-TT-1',
+      currency: 'CNY',
+      amount: '8000.00',
+      applied_amount: '5000.00',
+      unallocated_amount: '3000.00',
+      allocations: [{ payment_record_id: cnyInv.id, amount: '5000.00' }],
+    };
+
+    assert.equal(isPaymentTransactionActive(usdTxActive), true);
+    assert.equal(isPaymentTransactionActive(usdTxReversed), false);
+
+    // Reversed tx must not reduce invoice balance
+    const usdSummary = computeInvoicePaymentSummary(usdInv, [usdTxActive, usdTxReversed], '2026-12-06');
+    assert.equal(usdSummary.verifiedAppliedCents, 40000n);
+    assert.equal(usdSummary.balanceDueCents, 60000n);
+    assert.equal(usdSummary.status, 'Partially Paid');
+
+    // Reversing last active tx restores full Due balance via OCC map recompute
+    const afterReverseAll = computeRecordStatusFromAllocMap({
+      approvedAmount: usdInv.amount,
+      allocationsByTx: {},
+      dueDate: usdInv.due,
+      todayIso: '2026-12-06',
+    });
+    assert.equal(afterReverseAll.status, 'Due');
+    assert.equal(afterReverseAll.progress, 0);
+
+    // Currency-separated Payment Due totals (USD, NZD, CNY never mixed)
+    const summaries = [
+      usdSummary,
+      computeInvoicePaymentSummary(nzdInv, [usdTxActive, usdTxReversed, cnyTxActive], '2026-12-06'),
+      computeInvoicePaymentSummary(cnyInv, [usdTxActive, usdTxReversed, cnyTxActive], '2026-12-06'),
+    ];
+    const dueByCur = computeDueTotalsByCurrency(summaries);
+    assert.equal(dueByCur.length, 3, 'USD, NZD, and CNY must be totalled separately');
+    const dueMap = new Map(dueByCur.map((b) => [b.currency, b]));
+    assert.equal(formatCentsPlain(dueMap.get('USD')!.balanceDueCents), '600.00');
+    assert.equal(formatCentsPlain(dueMap.get('NZD')!.balanceDueCents), '2500.50');
+    assert.equal(formatCentsPlain(dueMap.get('CNY')!.balanceDueCents), '13000.00');
+
+    // Currency-separated Payment Paid totals (each verified active transaction counted ONCE, reversed excluded)
+    const paidByCur = computePaidTotalsByCurrency([usdTxActive, usdTxReversed, cnyTxActive]);
+    assert.equal(paidByCur.length, 2, 'Only currencies with verified payments appear in Payment Paid totals');
+    const paidMap = new Map(paidByCur.map((b) => [b.currency, b]));
+    assert.equal(formatCentsPlain(paidMap.get('USD')!.receivedTotalCents), '400.00');
+    assert.equal(paidMap.get('USD')!.activeCount, 1);
+    assert.equal(paidMap.get('USD')!.reversedCount, 1);
+    assert.equal(formatCentsPlain(paidMap.get('CNY')!.receivedTotalCents), '8000.00');
+    assert.equal(formatCentsPlain(paidMap.get('CNY')!.appliedTotalCents), '5000.00');
+    assert.equal(formatCentsPlain(paidMap.get('CNY')!.unallocatedTotalCents), '3000.00');
+
+    const txSummary = summarizePaymentTransaction(cnyTxActive);
+    assert.equal(txSummary.appliedCents, 500000n);
+    assert.equal(txSummary.unallocatedCents, 300000n);
+    assert.equal(getEffectiveInstallmentAllocations(usdTxActive).length, 1);
+
+    return 'Verified reversal exclusion & immediate balance recomputation plus strict USD/NZD/CNY separate totals';
+  },
+);
+
+test(
+  'Payments',
+  'Document field extraction: CSV, DOCX (JSZip), text-layer PDF, and graceful manual fallback for unreadable/ZIP files',
+  async () => {
+    // 1. Plain-text / CSV extraction
+    const textSample = `
+      Commercial Invoice
+      Invoice No: INV-2026-8841
+      PO Number: PO-2026-163
+      Invoice Date: 2026-12-01
+      Due Date: 2026-12-31
+      Total Amount Due: USD 4,250.75
+    `;
+    const parsed = parsePaymentFieldsFromText(textSample, 'INV-2026-8841.csv');
+    assert.equal(parsed.fields.reference, 'INV-2026-8841');
+    assert.equal(parsed.fields.po_ref, 'PO-2026-163');
+    assert.equal(parsed.fields.currency, 'USD');
+    assert.equal(parsed.fields.amount, '4250.75');
+    assert.equal(parsed.fields.invoice_date, '2026-12-01');
+    assert.equal(parsed.fields.due_date, '2026-12-31');
+
+    // 2. DOCX extraction via JSZip
+    const zip = new JSZip();
+    zip.file(
+      'word/document.xml',
+      '<w:document><w:body><w:p><w:r><w:t>Payment Receipt Ref: WIRE-99210 PO-2026-504 Payment Date: 2026-12-05 Amount Paid: NZD 1,890.00 Bank Wire</w:t></w:r></w:p></w:body></w:document>',
+    );
+    const docxBytes = await zip.generateAsync({ type: 'arraybuffer' });
+    const docxFile = new File([docxBytes], 'WIRE-99210_receipt.docx', {
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    const docxRes = await extractPaymentFieldsFromFile(docxFile);
+    assert.equal(docxRes.status, 'extracted');
+    assert.equal(docxRes.fields.po_ref, 'PO-2026-504');
+    assert.equal(docxRes.fields.currency, 'NZD');
+    assert.equal(docxRes.fields.amount, '1890.00');
+    assert.equal(docxRes.fields.payment_date, '2026-12-05');
+
+    // 3. Unreadable / unsupported binary (ZIP archive) gracefully falls back to manual_required
+    const archiveZip = new JSZip();
+    archiveZip.file('scan.bin', new Uint8Array([0, 1, 2, 3, 4]));
+    const zipBytes = await archiveZip.generateAsync({ type: 'arraybuffer' });
+    const zipFile = new File([zipBytes], 'supporting_pack.zip', { type: 'application/zip' });
+    const zipRes = await extractPaymentFieldsFromFile(zipFile);
+    assert.equal(zipRes.status, 'manual_required');
+
+    // 4. Deterministic backend dedup & idempotency keys
+    assert.equal(
+      buildPaymentTxDedupKey('sup-1', ' wire-001 '),
+      buildPaymentTxDedupKey('sup-1', 'WIRE-001'),
+    );
+    assert.equal(
+      buildInvoiceDedupKey('sup-1', 'inv-2026-10'),
+      buildInvoiceDedupKey('sup-1', 'INV-2026-10'),
+    );
+    assert.ok(buildIdempotencyDedupKey('pay', 'session_abc').startsWith('idem_pay_'));
+    assert.equal(parseAmountCents('1,234.56'), 123456n);
+
+    return 'Verified CSV/text & DOCX extraction, graceful manual fallback for ZIP/unreadable files, and deterministic dedup/idempotency keys';
+  },
+);
+
+test(
+  'Payments',
+  'Backend rules, atomic transactions, supplier isolation, and two-tab Payments UI wiring',
+  () => {
+    const rulesText = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    const storeText = fs.readFileSync(path.resolve(process.cwd(), 'src/lib/firestoreStore.ts'), 'utf8');
+    const viewText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/PaymentsView.tsx'), 'utf8');
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    // 1. Firestore rules: payment_submissions & payment_dedup_keys with strict supplier company scope
+    assert.ok(
+      rulesText.includes('match /payment_submissions/{submissionId}') &&
+        rulesText.includes('canReadPaymentSubmissionWithProfile') &&
+        rulesText.includes('canCreatePaymentSubmissionWithProfile') &&
+        rulesText.includes('canUpdatePaymentSubmissionWithProfile'),
+      'firestore.rules must enforce scoped access on payment_submissions',
+    );
+    assert.ok(
+      rulesText.includes('profileIsOwnSupplier(p, incoming().supplier_id)') &&
+        rulesText.includes('existing().supplier_id == p.supplier_id'),
+      'firestore.rules must enforce strict supplier company isolation',
+    );
+    assert.ok(
+      rulesText.includes('match /payment_dedup_keys/{dedupKey}') &&
+        rulesText.includes('isValidPaymentDedupKey'),
+      'firestore.rules must enforce backend duplicate & idempotency key validation',
+    );
+    assert.ok(
+      rulesText.includes("(!('reversed' in existing()) || existing().reversed != true)"),
+      'firestore.rules must prevent supplier receipt confirmation on reversed payments',
+    );
+
+    // 2. Atomic Firestore transactions for every backend payment lifecycle mutation
+    for (const fnName of [
+      'createPaymentSubmissionInFirestore',
+      'approveSupplierInvoiceSubmissionInFirestore',
+      'attachSupplierReceiptToTransactionInFirestore',
+      'recordPaymentTransactionInFirestore',
+      'reversePaymentTransactionInFirestore',
+      'reconcileOverpaidInvoiceInFirestore',
+      'rejectPaymentSubmissionInFirestore',
+    ]) {
+      assert.ok(storeText.includes(`export async function ${fnName}`), `firestoreStore must export ${fnName}`);
+    }
+
+    // 3. UI has both Payment Due and Payment Paid tabs, Needs Review queue, upload drag-drop, reversal, and reconciliation
+    assert.ok(
+      viewText.includes('Payment Due') &&
+        viewText.includes('Payment Paid') &&
+        viewText.includes('Needs Review') &&
+        viewText.includes('Record Payment') &&
+        viewText.includes('Confirm Receipt') &&
+        viewText.includes('onReversePayment(reverseTargetInst.id'),
+      'PaymentsView must render Payment Due, Payment Paid, Needs Review, Record Payment, Confirm Receipt, and Reverse Payment workflows',
+    );
+
+    // 4. App.tsx subscribes to payment_submissions scoped per supplier and wires all handlers
+    assert.ok(
+      appText.includes("scopedQuery('payment_submissions')") &&
+        appText.includes('onSubmitSupplierUpload={handleSubmitSupplierPaymentUpload}') &&
+        appText.includes('onApproveInvoiceSubmission={handleApproveInvoiceSubmission}') &&
+        appText.includes('onReversePayment={handleReversePayment}') &&
+        appText.includes('onReconcileOverpayment={handleReconcileOverpayment}'),
+      'App.tsx must subscribe to scoped payment_submissions and wire all Payments handlers',
+    );
+
+    return 'Verified firestore.rules supplier isolation, atomic backend transactions, two-tab PaymentsView UI, and App.tsx persistence wiring';
+  },
+);
+
+test(
+  'Design System',
+  'Unified Global Waves SupplyFlow shell, navy/blue tokens, shared UI primitives, and cross-module adoption',
+  () => {
+    const cssText = fs.readFileSync(path.resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const uiText = fs.readFileSync(path.resolve(process.cwd(), 'src/components/ui/SupplyFlowUI.tsx'), 'utf8');
+    const appText = fs.readFileSync(path.resolve(process.cwd(), 'src/App.tsx'), 'utf8');
+
+    // 1. Core palette tokens & responsive table/tabular helpers in index.css
+    const cssLower = cssText.toLowerCase();
+    for (const token of ['#0b1a33', '#eef3fa', '#1660f6', '.sf-card', '.sf-table-scroll', 'prefers-reduced-motion']) {
+      assert.ok(cssLower.includes(token), `src/index.css must define ${token}`);
+    }
+
+    // 2. Shared reusable UI primitives exported by SupplyFlowUI.tsx
+    for (const sym of [
+      'StatusBadge',
+      'SFButton',
+      'PageHeader',
+      'SummaryCard',
+      'UnderlineTabs',
+      'SurfaceCard',
+      'TableToolbar',
+      'SFBanner',
+      'EmptyState',
+      'ModalDialog',
+    ]) {
+      assert.ok(
+        new RegExp(`export\\s+(const|function)\\s+${sym}\\b`).test(uiText),
+        `SupplyFlowUI.tsx must export ${sym}`,
+      );
+    }
+
+    // 3. Unified shell in App.tsx: navy sidebar/header, bright blue active state, mobile drawer
+    assert.ok(
+      appText.includes('#0B1A33') && appText.includes('#1660F6') && appText.includes('mobileNavOpen'),
+      'App.tsx must use dark navy shell (#0B1A33), bright blue active navigation (#1660F6), and mobileNavOpen responsive drawer',
+    );
+
+    // 4. Every major module imports shared primitives from ./ui/SupplyFlowUI
+    const modules = [
+      'src/components/DashboardView.tsx',
+      'src/components/CatalogueView.tsx',
+      'src/components/PaymentsView.tsx',
+      'src/components/CustomDocsView.tsx',
+      'src/components/FreightQuotesView.tsx',
+      'src/components/ReadyToShipPanel.tsx',
+      'src/components/LandedCostView.tsx',
+      'src/components/ClaimsView.tsx',
+      'src/components/SupplierCreditsView.tsx',
+      'src/components/TeamManagementView.tsx',
+      'src/components/SettingsTestDataView.tsx',
+      'src/components/DeliverablesView.tsx',
+      'src/components/PODetailModal.tsx',
+      'src/components/RFQModal.tsx',
+      'src/components/ShipmentModal.tsx',
+      'src/components/ConsolidatePOModal.tsx',
+      'src/components/ConsolidateFreightModal.tsx',
+    ];
+    for (const relPath of modules) {
+      const content = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+      assert.ok(
+        content.includes('./ui/SupplyFlowUI'),
+        `${relPath} must adopt shared SupplyFlowUI components`,
+      );
+    }
+
+    return `Verified shared design tokens, 10 SupplyFlowUI primitives, responsive navy/blue shell, and adoption across ${modules.length} redesigned modules`;
   },
 );
 

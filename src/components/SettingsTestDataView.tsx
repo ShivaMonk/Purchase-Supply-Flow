@@ -39,6 +39,14 @@ import type {
   SupplierCreditRecord,
   UserProfile,
 } from '../lib/types';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+} from './ui/SupplyFlowUI';
 
 interface SettingsTestDataViewProps {
   currentUserName: string;
@@ -142,13 +150,15 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
   // Strict UI-level fail-safe (backend Firestore rules also enforce isImporterAdmin())
   if (!isAdmin) {
     return (
-      <div className="rounded-xl border border-red-200 bg-red-50 p-6 text-center space-y-2">
-        <Lock className="mx-auto h-7 w-7 text-red-600" />
-        <div className="text-sm font-bold text-red-900">Administrator Access Required</div>
-        <p className="text-xs text-red-700">
+      <SurfaceCard className="p-8 text-center space-y-3">
+        <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-[#FEF2F2] text-[#DC2626]">
+          <Lock className="h-6 w-6" />
+        </div>
+        <div className="text-base font-bold text-[#0F172A]">Administrator Access Required</div>
+        <p className="mx-auto max-w-md text-xs text-[#64748B]">
           Settings and Test Data Management are restricted strictly to approved Global Waves Limited Importer Administrators.
         </p>
-      </div>
+      </SurfaceCard>
     );
   }
 
@@ -280,99 +290,66 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">
-            Settings &amp; Test Data Management
-          </h1>
-          <p className="text-sm text-[#64748B]">
-            Administrator-only workspace audit, full database backup, safe demonstration data cleanup, and 10-product testing dataset controls.
-          </p>
-        </div>
-        <div className="inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800">
-          <ShieldCheck className="h-4 w-4" />
-          Auto-Seeding Permanently Disabled ({AUTO_SEED_DISABLED ? 'Verified' : 'Active'})
-        </div>
-      </div>
+      <PageHeader
+        title="Settings & Data"
+        subtitle="Administrator-only workspace audit, full database backup, safe demonstration data cleanup, and 10-product testing dataset controls."
+        actions={
+          <StatusBadge
+            status={`Auto-Seeding Disabled (${AUTO_SEED_DISABLED ? 'Verified' : 'Active'})`}
+            tone="emerald"
+          />
+        }
+      />
 
       {statusMessage && (
-        <div
-          className={`flex items-center justify-between rounded-xl border px-4 py-3 text-xs font-medium ${
-            statusMessage.kind === 'success'
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-red-200 bg-red-50 text-red-700'
-          }`}
+        <SFBanner
+          tone={statusMessage.kind === 'success' ? 'success' : 'error'}
+          onDismiss={() => setStatusMessage(null)}
         >
-          <span>{statusMessage.text}</span>
-          <button
-            type="button"
-            onClick={() => setStatusMessage(null)}
-            className="underline cursor-pointer"
-          >
-            Dismiss
-          </button>
-        </div>
+          {statusMessage.text}
+        </SFBanner>
       )}
 
       {/* Preserved Assets Summary */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs text-[#64748B]">
-            <span>Preserved User Accounts</span>
-            <Users className="h-4 w-4 text-[#1D5CF0]" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-            {audit.preservedUsersCount}
-          </div>
-          <div className="mt-1 text-[11px] text-emerald-700 font-medium">
-            Protected · Never deleted
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs text-[#64748B]">
-            <span>Supplier Companies</span>
-            <Database className="h-4 w-4 text-[#1D5CF0]" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-            {audit.preservedSuppliersCount}
-          </div>
-          <div className="mt-1 text-[11px] text-emerald-700 font-medium">
-            Protected · Links preserved
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs text-[#64748B]">
-            <span>Security Audit Logs</span>
-            <ShieldCheck className="h-4 w-4 text-emerald-600" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-            {audit.preservedSecurityAuditCount}
-          </div>
-          <div className="mt-1 text-[11px] text-emerald-700 font-medium">
-            Immutable · Team &amp; Admin logs
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs text-[#64748B]">
-            <span>Active / Archived Products</span>
-            <Package className="h-4 w-4 text-indigo-600" />
-          </div>
-          <div className="mt-2 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-            {audit.activeProducts.length}{' '}
-            <span className="text-sm font-normal text-[#64748B]">/ {audit.archivedProducts.length} arch</span>
-          </div>
-          <div className="mt-1 text-[11px] text-[#64748B]">
-            Target initial testing set: 10 active
-          </div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Preserved User Accounts"
+          value={audit.preservedUsersCount}
+          sublabel="Protected · Never deleted"
+          icon={<Users className="h-5 w-5" />}
+          tone="blue"
+        />
+        <SummaryCard
+          label="Supplier Companies"
+          value={audit.preservedSuppliersCount}
+          sublabel="Protected · Links preserved"
+          icon={<Database className="h-5 w-5" />}
+          tone="blue"
+        />
+        <SummaryCard
+          label="Security Audit Logs"
+          value={audit.preservedSecurityAuditCount}
+          sublabel="Immutable · Team & Admin logs"
+          icon={<ShieldCheck className="h-5 w-5" />}
+          tone="emerald"
+        />
+        <SummaryCard
+          label="Active / Archived Products"
+          value={
+            <>
+              {audit.activeProducts.length}{' '}
+              <span className="text-sm font-normal text-[#64748B]">/ {audit.archivedProducts.length} arch</span>
+            </>
+          }
+          sublabel="Target initial testing set: 10 active"
+          icon={<Package className="h-5 w-5" />}
+          tone="slate"
+        />
       </div>
 
       {/* SECTION 1: Dummy & Test Data Audit, Backup & Cleanup */}
-      <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+      <SurfaceCard className="p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEF2F6] pb-4">
           <div>
             <h2 className="text-base font-bold text-[#0F172A]">
               1. Demonstration &amp; Test Transaction Cleanup
@@ -382,22 +359,17 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleDownloadJsonBackup}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-            >
+            <SFButton variant="primary" onClick={handleDownloadJsonBackup}>
               <Download className="h-3.5 w-3.5" />
               {backupDownloaded ? 'Backup Downloaded (Re-download)' : 'Step 1: Download Full JSON Backup'}
-            </button>
-            <button
-              type="button"
+            </SFButton>
+            <SFButton
+              variant="secondary"
               disabled={selectedCandidates.length === 0}
               onClick={handleDownloadPreviewCsv}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] disabled:opacity-45 cursor-pointer"
             >
               <Eye className="h-3.5 w-3.5" /> Export Preview CSV ({selectedCandidates.length})
-            </button>
+            </SFButton>
           </div>
         </div>
 
@@ -510,15 +482,15 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
             )}
 
             {/* Explicit Administrator Confirmation Box */}
-            <div className="rounded-xl border border-red-200 bg-red-50/70 p-4 space-y-3">
-              <div className="flex items-start gap-2 text-xs text-red-900">
-                <AlertTriangle className="h-4 w-4 shrink-0 text-red-600 mt-0.5" />
+            <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-4 space-y-3">
+              <div className="flex items-start gap-2 text-xs text-rose-900">
+                <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5" />
                 <div>
                   <span className="font-bold">Step 2: Administrator Confirmation Required.</span>{' '}
                   Permanent deletion will remove <b>{selectedCandidates.length}</b> previewed document(s) from Firestore.
                   User accounts, supplier companies, master products, and Team/Settings security audit logs will NOT be touched.
                   {!backupDownloaded && (
-                    <span className="block mt-1 font-semibold text-red-800">
+                    <span className="block mt-1 font-semibold text-rose-800">
                       Recommended: Click &ldquo;Step 1: Download Full JSON Backup&rdquo; above before deleting.
                     </span>
                   )}
@@ -529,32 +501,31 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
                   value={confirmPhrase}
                   onChange={(e) => setConfirmPhrase(e.target.value)}
                   placeholder="Type CONFIRM DELETE to unlock"
-                  className="w-64 rounded-lg border border-red-300 bg-white px-3 py-2 text-xs font-mono-tabular text-[#0F172A] focus:border-red-500 focus:outline-none"
+                  className="w-64 rounded-lg border border-rose-300 bg-white px-3 py-2 text-xs font-mono-tabular text-[#0F172A] focus:border-rose-500 focus:outline-none"
                 />
-                <button
-                  type="button"
+                <SFButton
+                  variant="danger"
                   disabled={
                     runningCleanup ||
                     confirmPhrase.trim().toUpperCase() !== 'CONFIRM DELETE' ||
                     selectedCandidates.length === 0
                   }
                   onClick={handleConfirmPermanentDelete}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-red-600 px-4 py-2 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-45 cursor-pointer"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   {runningCleanup
                     ? 'Removing Records...'
                     : `Permanently Delete ${selectedCandidates.length} Record(s)`}
-                </button>
+                </SFButton>
               </div>
             </div>
           </div>
         )}
-      </div>
+      </SurfaceCard>
 
       {/* SECTION 2: 10-Product Initial Testing Dataset Manager (Archive Excess, Never Delete) */}
-      <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+      <SurfaceCard className="p-5 space-y-4">
+        <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEF2F6] pb-4">
           <div>
             <h2 className="text-base font-bold text-[#0F172A]">
               2. Initial Testing Product Catalogue (Retain 10 Active Products)
@@ -565,26 +536,24 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {audit.archivedProducts.length > 0 && (
-              <button
-                type="button"
+              <SFButton
+                variant="outlineBlue"
                 disabled={runningArchive}
                 onClick={handleRestoreAllArchived}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-45 cursor-pointer"
               >
                 <RotateCcw className="h-3.5 w-3.5" /> Restore All Archived ({audit.archivedProducts.length})
-              </button>
+              </SFButton>
             )}
-            <button
-              type="button"
+            <SFButton
+              variant="primary"
               disabled={runningArchive || productsProposedToArchive.length === 0}
               onClick={handleArchiveExcessProducts}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-45 cursor-pointer"
             >
               <Archive className="h-3.5 w-3.5" />
               {runningArchive
                 ? 'Archiving...'
                 : `Archive ${productsProposedToArchive.length} Unchecked Product(s) (Keep ${activeRetainSet.size})`}
-            </button>
+            </SFButton>
           </div>
         </div>
 
@@ -592,53 +561,48 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
           Currently <span className="font-mono-tabular font-bold text-[#0F172A]">{audit.activeProducts.length}</span> active product(s) and{' '}
           <span className="font-mono-tabular font-bold text-[#0F172A]">{audit.archivedProducts.length}</span> archived product(s).
           {audit.activeProducts.length <= 10 && (
-            <span className="ml-2 font-semibold text-emerald-700">
+            <span className="ml-2 font-semibold text-[#15803D]">
               Within the 10-product initial testing guideline.
             </span>
           )}
         </div>
 
         {audit.activeProducts.length > 0 && (
-          <div className="max-h-72 overflow-y-auto rounded-lg border border-[#E2E8F0]">
+          <div className="max-h-72 overflow-y-auto sf-table-scroll rounded-xl border border-[#E2E8F0]">
             <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#475569]">
+              <thead className="sticky top-0 bg-[#F6F8FC] border-b border-[#E2E8F0] text-xs font-semibold text-[#64748B]">
                 <tr>
-                  <th className="px-3 py-2 w-12">Keep</th>
-                  <th className="px-3 py-2">Internal SKU</th>
-                  <th className="px-3 py-2">Supplier SKU</th>
-                  <th className="px-3 py-2">Product Name</th>
-                  <th className="px-3 py-2 text-right">Last Price</th>
-                  <th className="px-3 py-2">Action on Save</th>
+                  <th className="px-3 py-2.5 w-12">Keep</th>
+                  <th className="px-3 py-2.5">Internal SKU</th>
+                  <th className="px-3 py-2.5">Supplier SKU</th>
+                  <th className="px-3 py-2.5">Product Name</th>
+                  <th className="px-3 py-2.5 text-right">Last Price</th>
+                  <th className="px-3 py-2.5">Action on Save</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#F1F5F9]">
+              <tbody className="divide-y divide-[#EEF2F6]">
                 {audit.activeProducts.map((p) => {
                   const kept = activeRetainSet.has(p.id);
                   return (
-                    <tr key={p.id} className={kept ? 'bg-white' : 'bg-amber-50/40'}>
-                      <td className="px-3 py-2">
+                    <tr key={p.id} className={kept ? 'bg-white hover:bg-[#F8FAFF]' : 'bg-amber-50/40'}>
+                      <td className="px-3 py-2.5">
                         <input
                           type="checkbox"
                           checked={kept}
                           onChange={() => toggleRetainProduct(p.id)}
                         />
                       </td>
-                      <td className="px-3 py-2 font-mono-tabular font-semibold text-[#0F172A]">{p.internal_sku}</td>
-                      <td className="px-3 py-2 font-mono-tabular text-[#475569]">{p.supplier_sku || '—'}</td>
-                      <td className="px-3 py-2 text-[#0F172A]">{p.name}</td>
-                      <td className="px-3 py-2 text-right font-mono-tabular text-[#334155]">
+                      <td className="px-3 py-2.5 font-mono-tabular font-semibold text-[#0F172A]">{p.internal_sku}</td>
+                      <td className="px-3 py-2.5 font-mono-tabular text-[#475569]">{p.supplier_sku || '—'}</td>
+                      <td className="px-3 py-2.5 text-[#0F172A]">{p.name}</td>
+                      <td className="px-3 py-2.5 text-right font-mono-tabular text-[#334155]">
                         {p.default_currency} {p.last_unit_price}
                       </td>
-                      <td className="px-3 py-2">
-                        <span
-                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                            kept
-                              ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                              : 'border-amber-200 bg-amber-50 text-amber-800'
-                          }`}
-                        >
-                          {kept ? 'Keep Active' : 'Archive'}
-                        </span>
+                      <td className="px-3 py-2.5">
+                        <StatusBadge
+                          status={kept ? 'Keep Active' : 'Archive'}
+                          tone={kept ? 'emerald' : 'amber'}
+                        />
                       </td>
                     </tr>
                   );
@@ -647,7 +611,7 @@ export const SettingsTestDataView: React.FC<SettingsTestDataViewProps> = ({
             </table>
           </div>
         )}
-      </div>
+      </SurfaceCard>
     </div>
   );
 };

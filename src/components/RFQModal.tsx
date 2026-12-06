@@ -26,6 +26,7 @@ import type {
   Supplier,
 } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
+import { SFBanner, SFButton, StatusBadge } from './ui/SupplyFlowUI';
 
 interface RFQModalProps {
   rfq: SFRecord | null;
@@ -590,20 +591,27 @@ export const RFQModal: React.FC<RFQModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
+        <div className="flex items-start justify-between gap-4 border-b border-[#EEF2F6] pb-3.5">
           <div>
-            <h2 className="text-xl font-bold text-[#0F172A]">
-              {rfq ? `RFQ · ${rfq.reference}` : '+ New RFQ'}
-            </h2>
-            <p className="text-xs text-[#64748B]">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-xl font-bold text-[#0F172A]">
+                {rfq ? `RFQ · ${rfq.reference}` : '+ New RFQ'}
+              </h2>
+              {rfq?.status && <StatusBadge status={rfq.status} />}
+            </div>
+            <p className="mt-0.5 text-xs text-[#64748B]">
               {isStaff
                 ? 'Importer manages Internal SKUs; Supplier enters Supplier SKUs (required for new products) and unit quotes.'
                 : 'Enter your Supplier SKU (required for new products) and quoted unit price for each line.'}
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
@@ -690,23 +698,16 @@ export const RFQModal: React.FC<RFQModalProps> = ({
             </label>
           </div>
 
-          {imageError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-              {imageError}
-            </div>
-          )}
-          {skuError && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-              {skuError}
-            </div>
-          )}
+          {imageError && <SFBanner tone="error">{imageError}</SFBanner>}
+          {skuError && <SFBanner tone="error">{skuError}</SFBanner>}
 
           {isStaff && canApprove && rfq && (
-            <div className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+            <div className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-[#F6F8FC] px-4 py-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[#334155]">
-                  <button
-                    type="button"
+                  <SFButton
+                    size="sm"
+                    variant="secondary"
                     disabled={selectableLines.length === 0}
                     onClick={() => {
                       const allChecked =
@@ -716,27 +717,26 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                         allChecked ? new Set() : new Set(selectableLines.map((l) => l.id)),
                       );
                     }}
-                    className="rounded border border-[#CBD5E1] bg-white px-2.5 py-1 font-medium hover:bg-[#F1F5F9] disabled:opacity-45 cursor-pointer"
                   >
                     {selectableLines.length > 0 && selectableLines.every((l) => selectedLineIds.has(l.id))
                       ? 'Deselect All'
                       : 'Select Available Lines'}
-                  </button>
+                  </SFButton>
                   <span className="font-mono-tabular">
                     {activeSelectedIds.length} selected · {heldCount} held · {movedCount} in PO
                   </span>
                 </div>
                 {heldCount > 0 && onOpenConsolidator && (
-                  <button
-                    type="button"
+                  <SFButton
+                    size="sm"
+                    variant="outlineBlue"
                     onClick={() => {
                       onClose();
                       onOpenConsolidator();
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-blue-50 px-3 py-1 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 cursor-pointer"
                   >
                     <Layers className="h-3.5 w-3.5" /> Consolidate Held Lines to PO
-                  </button>
+                  </SFButton>
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -744,21 +744,21 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                   value={negotiateNoteInput}
                   onChange={(e) => setNegotiateNoteInput(e.target.value)}
                   placeholder="Optional negotiation / counter-offer note..."
-                  className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs min-w-[210px] flex-1 max-w-xs"
+                  className="rounded-lg border border-[#D5DFEC] bg-white px-3 py-1.5 text-xs min-w-[210px] flex-1 max-w-xs"
                 />
-                <button
-                  type="button"
+                <SFButton
+                  size="sm"
+                  variant="primary"
                   disabled={activeSelectedIds.length === 0}
                   onClick={() => handleBulkDecision('Approved', 'hold')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-[#1D5CF0] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
                 >
                   <Clock className="h-3.5 w-3.5" /> Approve for Consolidation ({activeSelectedIds.length})
-                </button>
+                </SFButton>
                 <button
                   type="button"
                   disabled={activeSelectedIds.length === 0}
                   onClick={() => handleBulkDecision('Approved', 'immediate')}
-                  className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-45 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-45 cursor-pointer"
                 >
                   <Check className="h-3.5 w-3.5" /> Approve &amp; Move to PO ({activeSelectedIds.length})
                 </button>
@@ -770,17 +770,17 @@ export const RFQModal: React.FC<RFQModalProps> = ({
                 >
                   Bulk Negotiate ({activeSelectedIds.length})
                 </button>
-                <button
-                  type="button"
+                <SFButton
+                  size="sm"
+                  variant="subtleDanger"
                   disabled={activeSelectedIds.length === 0}
                   onClick={() => handleBulkDecision('Rejected')}
-                  className="rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-45 cursor-pointer"
                 >
                   Bulk Reject
-                </button>
+                </SFButton>
               </div>
               <p className="text-[11px] text-[#64748B]">
-                Choose <span className="font-semibold text-[#1D5CF0]">Approve for Consolidation</span> to hold approved lines across multiple RFQs for the same supplier &amp; currency, or <span className="font-semibold text-emerald-700">Approve &amp; Move to PO</span> to transfer immediately. Lines already in a PO are locked to prevent duplicate transfer.
+                Choose <span className="font-semibold text-[#1660F6]">Approve for Consolidation</span> to hold approved lines across multiple RFQs for the same supplier &amp; currency, or <span className="font-semibold text-[#15803D]">Approve &amp; Move to PO</span> to transfer immediately. Lines already in a PO are locked to prevent duplicate transfer.
               </p>
             </div>
           )}

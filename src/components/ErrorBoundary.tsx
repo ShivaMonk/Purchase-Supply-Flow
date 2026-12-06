@@ -42,24 +42,31 @@ export class ErrorBoundary extends React.Component<
     if (this.state.hasError) {
       return (
         <div className="sf-shell min-h-screen bg-[#EEF3FA] text-[#0F172A] flex items-center justify-center p-6">
-          <div className="w-full max-w-lg rounded-[4px] border border-[#CBD5E1] border-t-4 border-t-red-600 bg-white p-7 space-y-4">
-            <div className="flex items-center gap-2.5 text-[#B91C1C]">
-              <AlertTriangle className="h-5 w-5 shrink-0" />
-              <h1 className="text-lg font-bold">Unable to Complete Request</h1>
+          <div className="sf-card w-full max-w-lg p-7 space-y-5">
+            <div className="flex items-start gap-3.5">
+              <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FEF2F2] text-[#DC2626]">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-[#64748B]">SupplyFlow · Global Waves Limited</div>
+                <h1 className="mt-0.5 text-lg font-bold text-[#0F172A]">Unable to Complete Request</h1>
+              </div>
             </div>
-            <p className="text-sm text-[#334155]">
-              A Firebase data or permission error prevented the workspace from continuing. Please verify your approved account permissions or reload the portal.
+            <p className="text-sm text-[#475569] leading-relaxed">
+              A data or permission error prevented the workspace from continuing. Verify your approved account permissions or reload the portal.
             </p>
-            <div className="rounded-[3px] border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs font-mono-tabular text-[#475569] break-words">
+            <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-2.5 text-xs font-mono-tabular text-[#475569] break-words">
               {this.state.message}
             </div>
-            <button
-              type="button"
-              onClick={() => window.location.reload()}
-              className="inline-flex items-center gap-1.5 rounded-[3px] bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0]"
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Reload Portal
-            </button>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1660F6] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1250D4] transition-colors cursor-pointer"
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Reload Portal
+              </button>
+            </div>
           </div>
         </div>
       );

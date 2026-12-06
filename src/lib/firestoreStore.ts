@@ -29,6 +29,16 @@ import {
   parsePositiveQty,
   type ReceivingLineInput,
 } from './procurementWorkflow';
+import {
+  buildIdempotencyDedupKey,
+  buildInvoiceDedupKey,
+  buildPaymentTxDedupKey,
+  computeRecordStatusFromAllocMap,
+  formatCentsPlain,
+  getEffectiveInstallmentAllocations,
+  parseAmountCents,
+  validatePaymentAllocationPlan,
+} from './paymentEngine';
 import type {
   AccessRequest,
   ActivityEntry,
@@ -36,12 +46,16 @@ import type {
   BaseRole,
   CatalogueProduct,
   ClaimReplacementRecord,
+  CurrencyCode,
   CustomDocument,
   FreightQuote,
   LandedCostSheet,
   MediaAttachment,
   MessageItem,
+  PaymentAllocationItem,
   PaymentInstallment,
+  PaymentOverpaymentResolution,
+  PaymentSubmission,
   PermissionKey,
   PriceHistoryEntry,
   SFRecord,
@@ -189,6 +203,41 @@ export function sanitizeRecordForFirestore(rec: SFRecord): Record<string, unknow
   }
   if (rec.claim_importer_confirmed_at !== undefined) {
     cleaned.claim_importer_confirmed_at = String(rec.claim_importer_confirmed_at || '').slice(0, 64);
+  }
+  if (rec.invoice_date !== undefined) {
+    cleaned.invoice_date = rec.invoice_date ? String(rec.invoice_date).slice(0, 40) : rec.invoice_date;
+  }
+  if (rec.invoice_documents !== undefined) {
+    cleaned.invoice_documents = rec.invoice_documents.slice(0, 15).map(sanitizeAttachmentForFirestore);
+  }
+  if (rec.approved_by !== undefined) cleaned.approved_by = String(rec.approved_by || '').slice(0, 120);
+  if (rec.approved_at !== undefined) cleaned.approved_at = String(rec.approved_at || '').slice(0, 64);
+  if (rec.source_submission_id !== undefined) {
+    cleaned.source_submission_id = String(rec.source_submission_id || '').slice(0, 128);
+  }
+  if (rec.verified_allocations_by_tx !== undefined) {
+    const cleanAllocMap: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rec.verified_allocations_by_tx).slice(0, 100)) {
+      if (k && parseAmountCents(v) > 0n) {
+        cleanAllocMap[String(k).slice(0, 128)] = formatCentsPlain(parseAmountCents(v));
+      }
+    }
+    cleaned.verified_allocations_by_tx = cleanAllocMap;
+  }
+  if (rec.overpayment_reconciled !== undefined) {
+    cleaned.overpayment_reconciled = Boolean(rec.overpayment_reconciled);
+  }
+  if (rec.overpayment_reconciled_by !== undefined) {
+    cleaned.overpayment_reconciled_by = String(rec.overpayment_reconciled_by || '').slice(0, 120);
+  }
+  if (rec.overpayment_reconciled_at !== undefined) {
+    cleaned.overpayment_reconciled_at = String(rec.overpayment_reconciled_at || '').slice(0, 64);
+  }
+  if (rec.overpayment_reconciliation_note !== undefined) {
+    cleaned.overpayment_reconciliation_note = String(rec.overpayment_reconciliation_note || '').slice(0, 1000);
+  }
+  if (rec.overpayment_credit_id !== undefined) {
+    cleaned.overpayment_credit_id = String(rec.overpayment_credit_id || '').slice(0, 128);
   }
   if (rec.rfq_lines !== undefined) {
     cleaned.rfq_lines = rec.rfq_lines.slice(0, 250).map((line) => {
@@ -1899,13 +1948,41 @@ export async function createPaymentInstallmentInFirestore(inst: PaymentInstallme
         method: inst.method.slice(0, 80),
         currency: inst.currency,
         amount: String(inst.amount).slice(0, 32),
+        allocations: Array.isArray(inst.allocations)
+          ? inst.allocations.slice(0, 20).map((a) =>
+              stripUndefined({
+                payment_record_id: a.payment_record_id.slice(0, 128),
+                invoice_ref: a.invoice_ref?.slice(0, 120),
+                po_id: a.po_id ? a.po_id.slice(0, 128) : undefined,
+                po_ref: a.po_ref?.slice(0, 120),
+                amount: formatCentsPlain(parseAmountCents(a.amount)),
+              }),
+            )
+          : undefined,
+        applied_amount: inst.applied_amount ? formatCentsPlain(parseAmountCents(inst.applied_amount)) : undefined,
+        unallocated_amount: inst.unallocated_amount
+          ? formatCentsPlain(parseAmountCents(inst.unallocated_amount))
+          : undefined,
+        overpayment_resolution: inst.overpayment_resolution,
+        unallocated_credit_id: inst.unallocated_credit_id?.slice(0, 128),
         notes: inst.notes?.slice(0, 1000),
-        confirmation_images: (inst.confirmation_images || []).slice(0, 10).map(sanitizeAttachmentForFirestore),
+        confirmation_images: (inst.confirmation_images || []).slice(0, 15).map(sanitizeAttachmentForFirestore),
+        supplier_receipt_docs: Array.isArray(inst.supplier_receipt_docs)
+          ? inst.supplier_receipt_docs.slice(0, 15).map(sanitizeAttachmentForFirestore)
+          : undefined,
+        source_submission_id: inst.source_submission_id?.slice(0, 128),
+        submission_idempotency_key: inst.submission_idempotency_key?.slice(0, 128),
         recorded_by: inst.recorded_by.slice(0, 120),
         recorded_at: inst.recorded_at,
+        verified_by: inst.verified_by?.slice(0, 120),
+        verified_at: inst.verified_at?.slice(0, 64),
         supplier_confirmed: Boolean(inst.supplier_confirmed),
         supplier_confirmed_by: inst.supplier_confirmed_by?.slice(0, 120),
         supplier_confirmed_at: inst.supplier_confirmed_at,
+        reversed: Boolean(inst.reversed),
+        reversed_by: inst.reversed_by?.slice(0, 120),
+        reversed_at: inst.reversed_at?.slice(0, 64),
+        reversal_reason: inst.reversal_reason?.slice(0, 1000),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }),
@@ -1922,14 +1999,1117 @@ export async function confirmPaymentInstallmentInFirestore(
 ): Promise<void> {
   const path = `payment_installments/${installmentId}`;
   try {
-    await updateDoc(doc(db, 'payment_installments', installmentId), {
-      supplier_confirmed: true,
-      supplier_confirmed_by: confirmedBy.slice(0, 120),
-      supplier_confirmed_at: confirmedAt,
-      updatedAt: serverTimestamp(),
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'payment_installments', installmentId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) {
+        throw new Error('Payment transaction not found.');
+      }
+      const live = snap.data() as PaymentInstallment;
+      if (live.reversed === true) {
+        throw new Error('Cannot confirm receipt on a reversed payment transaction.');
+      }
+      if (live.supplier_confirmed === true) {
+        return; // Idempotent: already confirmed
+      }
+      tx.update(ref, {
+        supplier_confirmed: true,
+        supplier_confirmed_by: confirmedBy.slice(0, 120),
+        supplier_confirmed_at: confirmedAt,
+        updatedAt: serverTimestamp(),
+      });
     });
   } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, path);
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+    throw error;
+  }
+}
+
+function sanitizeExtractedFieldsForFirestore(
+  fields?: PaymentSubmission['extracted_fields'],
+): Record<string, string> | undefined {
+  if (!fields) return undefined;
+  const out: Record<string, string> = {};
+  if (fields.reference) out.reference = String(fields.reference).slice(0, 120);
+  if (fields.po_ref) out.po_ref = String(fields.po_ref).slice(0, 120);
+  if (fields.currency) out.currency = String(fields.currency).slice(0, 16);
+  if (fields.amount) out.amount = String(fields.amount).slice(0, 32);
+  if (fields.invoice_date) out.invoice_date = String(fields.invoice_date).slice(0, 40);
+  if (fields.due_date) out.due_date = String(fields.due_date).slice(0, 40);
+  if (fields.payment_date) out.payment_date = String(fields.payment_date).slice(0, 40);
+  if (fields.payment_method) out.payment_method = String(fields.payment_method).slice(0, 80);
+  return Object.keys(out).length ? out : undefined;
+}
+
+/**
+ * Creates a supplier Invoice or Payment/Receipt upload submission in `payment_submissions`
+ * with an atomic `payment_dedup_keys` idempotency guard so repeated clicks never create duplicates.
+ * Does NOT affect Payment Due or Payment Paid totals until approved/verified by an authorised Importer.
+ */
+export async function createPaymentSubmissionInFirestore(params: {
+  submission: PaymentSubmission;
+  idempotencyKey: string;
+}): Promise<{ submissionId: string; duplicate: boolean }> {
+  const { submission, idempotencyKey } = params;
+  const idemKey = buildIdempotencyDedupKey('sub', idempotencyKey || submission.id);
+  const subRef = doc(db, 'payment_submissions', submission.id);
+  const idemRef = doc(db, 'payment_dedup_keys', idemKey);
+  const now = submission.submitted_at || new Date().toISOString();
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const idemSnap = await tx.get(idemRef);
+      if (idemSnap.exists()) {
+        const existing = idemSnap.data() as { target_id?: string };
+        return { submissionId: existing.target_id || submission.id, duplicate: true };
+      }
+
+      const payload = stripUndefined({
+        id: submission.id,
+        supplier_id: submission.supplier_id,
+        submission_type: submission.submission_type,
+        status: 'Pending Review',
+        po_id: submission.po_id || undefined,
+        po_ref: submission.po_ref?.slice(0, 120),
+        payment_record_id: submission.payment_record_id || undefined,
+        invoice_ref: submission.invoice_ref?.slice(0, 120),
+        target_installment_id: submission.target_installment_id || undefined,
+        reference: submission.reference.trim().slice(0, 120),
+        title: submission.title?.trim().slice(0, 240),
+        currency: submission.currency,
+        amount: formatCentsPlain(parseAmountCents(submission.amount)),
+        invoice_date: submission.invoice_date?.slice(0, 40),
+        due_date: submission.due_date?.slice(0, 40),
+        payment_date: submission.payment_date?.slice(0, 40),
+        payment_method: submission.payment_method?.slice(0, 80),
+        notes: submission.notes?.slice(0, 1500),
+        extraction_status: submission.extraction_status,
+        extraction_summary: submission.extraction_summary?.slice(0, 500),
+        extracted_fields: sanitizeExtractedFieldsForFirestore(submission.extracted_fields),
+        documents: (submission.documents || []).slice(0, 15).map(sanitizeAttachmentForFirestore),
+        submitted_by: submission.submitted_by.slice(0, 120),
+        submitted_by_id: submission.submitted_by_id.slice(0, 128),
+        submitted_at: now,
+        idempotency_key: idemKey,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(subRef, payload);
+      tx.set(idemRef, {
+        id: idemKey,
+        key_type: 'submission_idem',
+        supplier_id: submission.supplier_id,
+        reference: submission.reference.trim().slice(0, 120),
+        target_id: submission.id,
+        status: 'active',
+        created_at: now,
+        updated_at: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      return { submissionId: submission.id, duplicate: false };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.CREATE, `payment_submissions/${submission.id}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Rejects or requests changes on a pending supplier payment submission.
+ */
+export async function rejectPaymentSubmissionInFirestore(params: {
+  submissionId: string;
+  actorName: string;
+  reviewNotes: string;
+}): Promise<void> {
+  const { submissionId, actorName, reviewNotes } = params;
+  const now = new Date().toISOString();
+  const path = `payment_submissions/${submissionId}`;
+  try {
+    await runTransaction(db, async (tx) => {
+      const ref = doc(db, 'payment_submissions', submissionId);
+      const snap = await tx.get(ref);
+      if (!snap.exists()) throw new Error('Supplier upload submission not found.');
+      const live = snap.data() as PaymentSubmission;
+      if (live.status !== 'Pending Review') {
+        throw new Error(`Submission is already ${live.status}.`);
+      }
+      tx.update(ref, {
+        status: 'Rejected',
+        reviewed_by: actorName.slice(0, 120),
+        reviewed_at: now,
+        review_notes: reviewNotes.trim().slice(0, 1000) || 'Rejected by importer finance review.',
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.UPDATE, path);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Approves a supplier Invoice submission atomically:
+ *  - Verifies submission is still Pending Review (idempotent if already Approved)
+ *  - Enforces backend duplicate invoice protection per supplier via payment_dedup_keys/inv_*
+ *  - Creates the approved payable invoice in records/{newRecordId} (kind: 'Payment')
+ *  - Marks payment_submissions/{submissionId} Approved with link to the created invoice
+ */
+export async function approveSupplierInvoiceSubmissionInFirestore(params: {
+  submissionId: string;
+  reference: string;
+  title: string;
+  poId?: string | null;
+  currency: CurrencyCode;
+  amount: string;
+  invoiceDate?: string;
+  dueDate?: string;
+  notes?: string;
+  actorName: string;
+  existingInvoiceRefsForSupplier?: string[];
+}): Promise<{ paymentRecordId: string; alreadyApproved: boolean }> {
+  const {
+    submissionId,
+    reference,
+    title,
+    poId,
+    currency,
+    amount,
+    invoiceDate,
+    dueDate,
+    notes,
+    actorName,
+  } = params;
+
+  const cleanRef = reference.trim().slice(0, 120);
+  if (!cleanRef) throw new Error('Invoice number / reference is required.');
+  const amountCents = parseAmountCents(amount);
+  if (amountCents <= 0n) throw new Error('Approved invoice total must be greater than 0.00.');
+
+  const now = new Date().toISOString();
+  const subRef = doc(db, 'payment_submissions', submissionId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const subSnap = await tx.get(subRef);
+      if (!subSnap.exists()) throw new Error('Supplier invoice submission not found.');
+      const liveSub = subSnap.data() as PaymentSubmission;
+
+      if (liveSub.status === 'Approved' && liveSub.approved_record_id) {
+        return { paymentRecordId: liveSub.approved_record_id, alreadyApproved: true };
+      }
+      if (liveSub.status !== 'Pending Review') {
+        throw new Error(`Submission cannot be approved because its status is ${liveSub.status}.`);
+      }
+
+      const invDedupKey = buildInvoiceDedupKey(liveSub.supplier_id, cleanRef);
+      const invDedupRef = doc(db, 'payment_dedup_keys', invDedupKey);
+      const invDedupSnap = await tx.get(invDedupRef);
+      if (invDedupSnap.exists()) {
+        const d = invDedupSnap.data() as { status?: string; target_id?: string };
+        if (d.status !== 'reversed') {
+          throw new Error(
+            `Duplicate invoice number: "${cleanRef}" is already approved for this supplier (${d.target_id || 'existing invoice'}).`,
+          );
+        }
+      }
+
+      const newRecordId = `rec-pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const todayIso = now.slice(0, 10);
+      const cleanDue = (dueDate || '').trim().slice(0, 40);
+      const initialStatus = cleanDue && cleanDue < todayIso ? 'Overdue' : 'Due';
+
+      const newRec: SFRecord = {
+        id: newRecordId,
+        kind: 'Payment',
+        reference: cleanRef,
+        title: (title || `Supplier Invoice ${cleanRef}`).trim().slice(0, 240),
+        supplier_id: liveSub.supplier_id,
+        status: initialStatus,
+        currency,
+        progress: 0,
+        amount: formatCentsPlain(amountCents),
+        due: cleanDue || undefined,
+        details: (notes ?? liveSub.notes ?? '').trim().slice(0, 4000),
+        sf21_purchase_order: poId || liveSub.po_id || null,
+        invoice_date: (invoiceDate || liveSub.invoice_date || '').trim().slice(0, 40) || undefined,
+        invoice_documents: (liveSub.documents || []).slice(0, 15).map(sanitizeAttachmentForFirestore),
+        approved_by: actorName.slice(0, 120),
+        approved_at: now,
+        source_submission_id: submissionId,
+        verified_allocations_by_tx: {},
+        created_at: now,
+        updated_at: now,
+      };
+
+      tx.set(doc(db, 'records', newRecordId), {
+        ...sanitizeRecordForFirestore(newRec),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(invDedupRef, {
+        id: invDedupKey,
+        key_type: 'invoice_ref',
+        supplier_id: liveSub.supplier_id,
+        reference: cleanRef,
+        target_id: newRecordId,
+        status: 'active',
+        created_at: now,
+        updated_at: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(
+        subRef,
+        stripUndefined({
+          status: 'Approved',
+          reference: cleanRef,
+          title: newRec.title,
+          po_id: poId || liveSub.po_id || undefined,
+          currency,
+          amount: formatCentsPlain(amountCents),
+          invoice_date: newRec.invoice_date,
+          due_date: cleanDue || undefined,
+          notes: (notes ?? liveSub.notes ?? '').trim().slice(0, 1500),
+          reviewed_by: actorName.slice(0, 120),
+          reviewed_at: now,
+          approved_record_id: newRecordId,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      return { paymentRecordId: newRecordId, alreadyApproved: false };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.WRITE, `payment_submissions/${submissionId}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Attaches supplier-uploaded receipt document(s) to an already-recorded payment transaction.
+ * NEVER posts a second payment or alters transaction amounts / invoice balances.
+ */
+export async function attachSupplierReceiptToTransactionInFirestore(params: {
+  installmentId: string;
+  documents: MediaAttachment[];
+  actorName: string;
+  submissionId?: string | null;
+  reviewNotes?: string;
+}): Promise<{ installmentId: string; attachedCount: number }> {
+  const { installmentId, documents, actorName, submissionId, reviewNotes } = params;
+  const now = new Date().toISOString();
+  const instRef = doc(db, 'payment_installments', installmentId);
+  const subRef = submissionId ? doc(db, 'payment_submissions', submissionId) : null;
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const instSnap = await tx.get(instRef);
+      if (!instSnap.exists()) {
+        throw new Error('Target payment transaction not found.');
+      }
+      const liveInst = instSnap.data() as PaymentInstallment;
+      if (liveInst.reversed === true) {
+        throw new Error('Cannot attach a receipt document to a reversed payment transaction.');
+      }
+
+      let liveSub: PaymentSubmission | null = null;
+      if (subRef) {
+        const subSnap = await tx.get(subRef);
+        if (!subSnap.exists()) throw new Error('Supplier receipt submission not found.');
+        liveSub = subSnap.data() as PaymentSubmission;
+        if (liveSub.supplier_id !== liveInst.supplier_id) {
+          throw new Error('Supplier mismatch: receipt cannot be attached to another supplier transaction.');
+        }
+        if (liveSub.status === 'Attached' && liveSub.approved_installment_id === installmentId) {
+          return { installmentId, attachedCount: 0 };
+        }
+      }
+
+      const existingDocs = Array.isArray(liveInst.supplier_receipt_docs) ? liveInst.supplier_receipt_docs : [];
+      const seenKeys = new Set(existingDocs.map((d) => d.url || d.id));
+      const sanitizedNew = (documents || [])
+        .map(sanitizeAttachmentForFirestore)
+        .filter((d) => {
+          const k = d.url || d.id;
+          if (seenKeys.has(k)) return false;
+          seenKeys.add(k);
+          return true;
+        });
+
+      const mergedDocs = [...existingDocs.map(sanitizeAttachmentForFirestore), ...sanitizedNew].slice(0, 15);
+
+      tx.update(instRef, {
+        supplier_receipt_docs: mergedDocs,
+        updatedAt: serverTimestamp(),
+      });
+
+      if (subRef && liveSub) {
+        tx.update(
+          subRef,
+          stripUndefined({
+            status: 'Attached',
+            target_installment_id: installmentId,
+            approved_installment_id: installmentId,
+            reviewed_by: actorName.slice(0, 120),
+            reviewed_at: now,
+            review_notes: (reviewNotes || `Attached receipt document(s) to existing payment ${liveInst.payment_ref}.`).slice(
+              0,
+              1000,
+            ),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      return { installmentId, attachedCount: sanitizedNew.length };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.UPDATE, `payment_installments/${installmentId}`);
+    }
+    throw error;
+  }
+}
+
+export interface RecordPaymentTransactionInput {
+  idempotencyKey: string;
+  createNewInvoice?: boolean;
+  newInvoiceReference?: string;
+  newInvoiceTitle?: string;
+  newInvoiceDueDate?: string;
+  newInvoiceDate?: string;
+  newInvoiceTotalAmount?: string;
+  poId?: string | null;
+  supplierId: string;
+  paymentRef: string;
+  paidOn: string;
+  method: string;
+  currency: CurrencyCode;
+  receivedAmount: string;
+  allocations: Array<{
+    payment_record_id: string;
+    invoice_ref?: string;
+    po_id?: string | null;
+    po_ref?: string;
+    amount: string;
+  }>;
+  overpaymentDecision?: PaymentOverpaymentResolution;
+  notes?: string;
+  confirmationImages: MediaAttachment[];
+  supplierReceiptDocs?: MediaAttachment[];
+  actorId: string;
+  actorName: string;
+  sourceSubmissionId?: string | null;
+  /**
+   * Optional list of existing active installments per target invoice so legacy Payment records
+   * created before `verified_allocations_by_tx` was introduced are accurately seeded inside the transaction.
+   */
+  legacyActiveInstallments?: PaymentInstallment[];
+}
+
+export interface RecordPaymentTransactionResult {
+  duplicate: boolean;
+  installmentId: string;
+  primaryPaymentRecordId: string;
+  primaryReference: string;
+  appliedAmount: string;
+  unallocatedAmount: string;
+  unallocatedCreditId?: string;
+}
+
+/**
+ * Atomic, idempotent, currency-safe Firestore transaction for recording a verified payment.
+ * Enforces on the backend:
+ *  1. Idempotency key guard (repeated clicks/retries return safely without double-counting)
+ *  2. Duplicate payment_ref guard per supplier (blocks duplicate active payment references)
+ *  3. Live invoice balance & allocation limit checks across 1 or more same-supplier/same-currency invoices
+ *  4. Explicit overpayment handling (allocate excess to another eligible invoice OR record as unallocated supplier credit)
+ *  5. Atomic update of invoice OCC map/status/progress, installment doc, optional credit doc, and optional submission doc
+ */
+export async function recordPaymentTransactionInFirestore(
+  input: RecordPaymentTransactionInput,
+): Promise<RecordPaymentTransactionResult> {
+  const cleanPaymentRef = input.paymentRef.trim().slice(0, 120);
+  if (!cleanPaymentRef) throw new Error('Payment / wire reference is required.');
+  const receivedCents = parseAmountCents(input.receivedAmount);
+  if (receivedCents <= 0n) throw new Error('Payment amount must be greater than 0.00.');
+
+  const now = new Date().toISOString();
+  const idemKey = buildIdempotencyDedupKey('pay', input.idempotencyKey || `${input.supplierId}_${cleanPaymentRef}`);
+  const txRefKey = buildPaymentTxDedupKey(input.supplierId, cleanPaymentRef);
+
+  const idemRef = doc(db, 'payment_dedup_keys', idemKey);
+  const txRefDoc = doc(db, 'payment_dedup_keys', txRefKey);
+  const subRef = input.sourceSubmissionId
+    ? doc(db, 'payment_submissions', input.sourceSubmissionId)
+    : null;
+
+  const newInvoiceRefClean = input.createNewInvoice
+    ? (input.newInvoiceReference || '').trim().slice(0, 120)
+    : '';
+  const invDedupRef =
+    input.createNewInvoice && newInvoiceRefClean
+      ? doc(db, 'payment_dedup_keys', buildInvoiceDedupKey(input.supplierId, newInvoiceRefClean))
+      : null;
+
+  const uniqueInvoiceIds = Array.from(
+    new Set(
+      (input.allocations || [])
+        .map((a) => String(a.payment_record_id || '').trim())
+        .filter((id) => Boolean(id) && id !== '__NEW_INVOICE__'),
+    ),
+  );
+
+  // Build fallback legacy allocation maps by invoice ID (only used if a legacy record lacks verified_allocations_by_tx)
+  const legacyAllocMapByInvoice = new Map<string, Record<string, string>>();
+  for (const legacyInst of input.legacyActiveInstallments || []) {
+    if (legacyInst.reversed === true) continue;
+    for (const alloc of getEffectiveInstallmentAllocations(legacyInst)) {
+      const m = legacyAllocMapByInvoice.get(alloc.payment_record_id) || {};
+      const prev = parseAmountCents(m[legacyInst.id]);
+      m[legacyInst.id] = formatCentsPlain(prev + parseAmountCents(alloc.amount));
+      legacyAllocMapByInvoice.set(alloc.payment_record_id, m);
+    }
+  }
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      // 1. Read all dedup keys + submission + live invoice docs BEFORE any writes
+      const idemSnap = await tx.get(idemRef);
+      if (idemSnap.exists()) {
+        const d = idemSnap.data() as {
+          target_id?: string;
+          primary_record_id?: string;
+          reference?: string;
+          applied_amount?: string;
+          unallocated_amount?: string;
+          unallocated_credit_id?: string;
+        };
+        return {
+          duplicate: true,
+          installmentId: d.target_id || '',
+          primaryPaymentRecordId: d.primary_record_id || uniqueInvoiceIds[0] || '',
+          primaryReference: d.reference || cleanPaymentRef,
+          appliedAmount: d.applied_amount || formatCentsPlain(receivedCents),
+          unallocatedAmount: d.unallocated_amount || '0.00',
+          unallocatedCreditId: d.unallocated_credit_id,
+        };
+      }
+
+      const txRefSnap = await tx.get(txRefDoc);
+      if (txRefSnap.exists()) {
+        const existingTxKey = txRefSnap.data() as { status?: string; target_id?: string };
+        if (existingTxKey.status !== 'reversed') {
+          throw new Error(
+            `Duplicate payment reference: "${cleanPaymentRef}" is already recorded for this supplier (transaction ${existingTxKey.target_id || 'existing'}). Use a unique reference or reverse the original payment first.`,
+          );
+        }
+      }
+
+      if (invDedupRef) {
+        const invDedupSnap = await tx.get(invDedupRef);
+        if (invDedupSnap.exists()) {
+          const d = invDedupSnap.data() as { status?: string };
+          if (d.status !== 'reversed') {
+            throw new Error(
+              `Duplicate invoice number: "${newInvoiceRefClean}" already exists for this supplier. Select the existing invoice instead.`,
+            );
+          }
+        }
+      }
+
+      if (subRef) {
+        const subSnap = await tx.get(subRef);
+        if (!subSnap.exists()) throw new Error('Source supplier submission not found.');
+        const liveSub = subSnap.data() as PaymentSubmission;
+        if (liveSub.status === 'Approved' && liveSub.approved_installment_id) {
+          return {
+            duplicate: true,
+            installmentId: liveSub.approved_installment_id,
+            primaryPaymentRecordId: liveSub.payment_record_id || uniqueInvoiceIds[0] || '',
+            primaryReference: cleanPaymentRef,
+            appliedAmount: formatCentsPlain(receivedCents),
+            unallocatedAmount: '0.00',
+          };
+        }
+        if (liveSub.status !== 'Pending Review') {
+          throw new Error(`Submission cannot be verified because its status is ${liveSub.status}.`);
+        }
+      }
+
+      const liveInvoices = new Map<string, { rec: SFRecord; allocMap: Record<string, string>; balanceDueCents: bigint }>();
+      for (const invId of uniqueInvoiceIds) {
+        const snap = await tx.get(doc(db, 'records', invId));
+        if (!snap.exists()) {
+          throw new Error(`Target invoice (records/${invId}) was not found.`);
+        }
+        const rec = snap.data() as SFRecord;
+        if (rec.kind !== 'Payment') {
+          throw new Error(`Record ${rec.reference} is not a Payment invoice.`);
+        }
+        const allocMap: Record<string, string> =
+          rec.verified_allocations_by_tx !== undefined
+            ? { ...rec.verified_allocations_by_tx }
+            : { ...(legacyAllocMapByInvoice.get(invId) || {}) };
+
+        const summary = computeRecordStatusFromAllocMap({
+          approvedAmount: rec.amount,
+          allocationsByTx: allocMap,
+          dueDate: rec.due,
+          todayIso: now.slice(0, 10),
+        });
+        liveInvoices.set(invId, { rec, allocMap, balanceDueCents: summary.balanceCents });
+      }
+
+      // 2. Prepare synthetic new invoice entry if createNewInvoice is requested
+      let createdInvoiceRecordId: string | null = null;
+      let createdInvoiceRec: SFRecord | null = null;
+      const effectiveAllocInputs = [...(input.allocations || [])];
+
+      if (input.createNewInvoice) {
+        if (!newInvoiceRefClean) {
+          throw new Error('New invoice reference is required.');
+        }
+        const totalDueCents = parseAmountCents(input.newInvoiceTotalAmount || input.receivedAmount);
+        if (totalDueCents <= 0n) {
+          throw new Error('Approved invoice total must be greater than 0.00.');
+        }
+        createdInvoiceRecordId = `rec-pay-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        createdInvoiceRec = {
+          id: createdInvoiceRecordId,
+          kind: 'Payment',
+          reference: newInvoiceRefClean,
+          title: (input.newInvoiceTitle || `Supplier Invoice ${newInvoiceRefClean}`).trim().slice(0, 240),
+          supplier_id: input.supplierId,
+          status: 'Due',
+          currency: input.currency,
+          progress: 0,
+          amount: formatCentsPlain(totalDueCents),
+          due: (input.newInvoiceDueDate || input.paidOn || '').slice(0, 40) || undefined,
+          invoice_date: (input.newInvoiceDate || '').slice(0, 40) || undefined,
+          sf21_purchase_order: input.poId || null,
+          details: (input.notes || '').trim().slice(0, 4000),
+          approved_by: input.actorName.slice(0, 120),
+          approved_at: now,
+          verified_allocations_by_tx: {},
+          created_at: now,
+          updated_at: now,
+        };
+        liveInvoices.set(createdInvoiceRecordId, {
+          rec: createdInvoiceRec,
+          allocMap: {},
+          balanceDueCents: totalDueCents,
+        });
+
+        // Replace placeholder or add default allocation against the new invoice
+        let replaced = false;
+        for (let i = 0; i < effectiveAllocInputs.length; i++) {
+          if (effectiveAllocInputs[i].payment_record_id === '__NEW_INVOICE__') {
+            effectiveAllocInputs[i] = {
+              ...effectiveAllocInputs[i],
+              payment_record_id: createdInvoiceRecordId,
+              invoice_ref: createdInvoiceRec.reference,
+              po_id: input.poId || null,
+            };
+            replaced = true;
+          }
+        }
+        if (!replaced && effectiveAllocInputs.length === 0) {
+          const applyCents = receivedCents <= totalDueCents ? receivedCents : totalDueCents;
+          effectiveAllocInputs.push({
+            payment_record_id: createdInvoiceRecordId,
+            invoice_ref: createdInvoiceRec.reference,
+            po_id: input.poId || null,
+            amount: formatCentsPlain(applyCents),
+          });
+        }
+      }
+
+      // 3. Validate allocation plan strictly against live Firestore balances
+      const balanceLookup = new Map<
+        string,
+        { supplier_id: string; currency: CurrencyCode; reference: string; balanceDueCents: bigint }
+      >();
+      for (const [id, entry] of liveInvoices.entries()) {
+        balanceLookup.set(id, {
+          supplier_id: entry.rec.supplier_id,
+          currency: entry.rec.currency,
+          reference: entry.rec.reference,
+          balanceDueCents: entry.balanceDueCents,
+        });
+      }
+
+      const plan = validatePaymentAllocationPlan({
+        supplierId: input.supplierId,
+        currency: input.currency,
+        receivedAmount: input.receivedAmount,
+        allocations: effectiveAllocInputs,
+        overpaymentDecision: input.overpaymentDecision,
+        invoiceBalancesById: balanceLookup,
+      });
+
+      if (!plan.ok) {
+        throw new Error(plan.error);
+      }
+
+      const primaryPaymentRecordId =
+        plan.normalizedAllocations[0]?.payment_record_id ||
+        createdInvoiceRecordId ||
+        uniqueInvoiceIds[0];
+
+      if (!primaryPaymentRecordId) {
+        throw new Error('At least one linked payable invoice is required to record a payment.');
+      }
+
+      const primaryEntry = liveInvoices.get(primaryPaymentRecordId)!;
+      const installmentId = `payi-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      const unallocatedCreditId =
+        plan.unallocatedCents > 0n && plan.overpaymentResolution === 'unallocated_credit'
+          ? `cred-ovp-${installmentId}`
+          : undefined;
+
+      // 4. Write/update every affected invoice record with updated OCC map, status, and progress
+      const appliedByInvoice = new Map<string, bigint>();
+      for (const alloc of plan.normalizedAllocations) {
+        appliedByInvoice.set(alloc.payment_record_id, parseAmountCents(alloc.amount));
+      }
+
+      if (createdInvoiceRecordId && createdInvoiceRec) {
+        const appliedHere = appliedByInvoice.get(createdInvoiceRecordId) || 0n;
+        const nextMap: Record<string, string> =
+          appliedHere > 0n ? { [installmentId]: formatCentsPlain(appliedHere) } : {};
+        const nextState = computeRecordStatusFromAllocMap({
+          approvedAmount: createdInvoiceRec.amount,
+          allocationsByTx: nextMap,
+          dueDate: createdInvoiceRec.due,
+          todayIso: now.slice(0, 10),
+        });
+        createdInvoiceRec.verified_allocations_by_tx = nextMap;
+        createdInvoiceRec.status = nextState.status;
+        createdInvoiceRec.progress = nextState.progress;
+
+        tx.set(doc(db, 'records', createdInvoiceRecordId), {
+          ...sanitizeRecordForFirestore(createdInvoiceRec),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        if (invDedupRef) {
+          tx.set(invDedupRef, {
+            id: invDedupRef.id,
+            key_type: 'invoice_ref',
+            supplier_id: input.supplierId,
+            reference: newInvoiceRefClean,
+            target_id: createdInvoiceRecordId,
+            status: 'active',
+            created_at: now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      for (const [invId, appliedHere] of appliedByInvoice.entries()) {
+        if (invId === createdInvoiceRecordId) continue;
+        const entry = liveInvoices.get(invId)!;
+        const nextMap: Record<string, string> = {
+          ...entry.allocMap,
+          [installmentId]: formatCentsPlain(appliedHere),
+        };
+        const nextState = computeRecordStatusFromAllocMap({
+          approvedAmount: entry.rec.amount,
+          allocationsByTx: nextMap,
+          dueDate: entry.rec.due,
+          todayIso: now.slice(0, 10),
+        });
+        tx.update(doc(db, 'records', invId), {
+          verified_allocations_by_tx: nextMap,
+          status: nextState.status,
+          progress: nextState.progress,
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 5. Write the verified payment installment transaction
+      const installmentPayload = stripUndefined({
+        id: installmentId,
+        payment_record_id: primaryPaymentRecordId,
+        po_id: input.poId || primaryEntry.rec.sf21_purchase_order || undefined,
+        supplier_id: input.supplierId,
+        payment_ref: cleanPaymentRef,
+        paid_on: input.paidOn.slice(0, 40),
+        method: input.method.slice(0, 80),
+        currency: input.currency,
+        amount: formatCentsPlain(plan.receivedCents),
+        allocations: plan.normalizedAllocations.map((a) =>
+          stripUndefined({
+            payment_record_id: a.payment_record_id,
+            invoice_ref: a.invoice_ref?.slice(0, 120),
+            po_id: a.po_id ? a.po_id.slice(0, 128) : undefined,
+            po_ref: a.po_ref?.slice(0, 120),
+            amount: a.amount,
+          }),
+        ),
+        applied_amount: formatCentsPlain(plan.appliedCents),
+        unallocated_amount: formatCentsPlain(plan.unallocatedCents),
+        overpayment_resolution: plan.overpaymentResolution,
+        unallocated_credit_id: unallocatedCreditId,
+        notes: (input.notes || '').trim().slice(0, 1000) || undefined,
+        confirmation_images: (input.confirmationImages || []).slice(0, 15).map(sanitizeAttachmentForFirestore),
+        supplier_receipt_docs:
+          input.supplierReceiptDocs && input.supplierReceiptDocs.length > 0
+            ? input.supplierReceiptDocs.slice(0, 15).map(sanitizeAttachmentForFirestore)
+            : undefined,
+        source_submission_id: input.sourceSubmissionId || undefined,
+        submission_idempotency_key: idemKey,
+        recorded_by: input.actorName.slice(0, 120),
+        recorded_at: now,
+        verified_by: input.actorName.slice(0, 120),
+        verified_at: now,
+        supplier_confirmed: false,
+        reversed: false,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(doc(db, 'payment_installments', installmentId), installmentPayload);
+
+      // 6. Write unallocated overpayment credit record if explicitly chosen
+      if (unallocatedCreditId && plan.unallocatedCents > 0n) {
+        tx.set(
+          doc(db, 'supplier_credits', unallocatedCreditId),
+          stripUndefined({
+            id: unallocatedCreditId,
+            claim_id: primaryPaymentRecordId,
+            claim_ref: cleanPaymentRef,
+            supplier_id: input.supplierId,
+            po_id: input.poId || primaryEntry.rec.sf21_purchase_order || undefined,
+            currency: input.currency,
+            amount: formatCentsPlain(plan.unallocatedCents),
+            credit_ref: `OVP-${cleanPaymentRef}`.slice(0, 120),
+            notes: `Unallocated overpayment credit from payment ${cleanPaymentRef} (${input.currency} ${formatCentsPlain(plan.unallocatedCents)} unallocated for finance review).`,
+            status: 'Pending Confirmation',
+            submitted_by: input.actorName.slice(0, 120),
+            submitted_by_id: input.actorId.slice(0, 128),
+            submitted_at: now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      // 7. Write backend dedup & idempotency keys
+      tx.set(idemRef, {
+        id: idemKey,
+        key_type: 'payment_idem',
+        supplier_id: input.supplierId,
+        reference: cleanPaymentRef,
+        target_id: installmentId,
+        primary_record_id: primaryPaymentRecordId,
+        applied_amount: formatCentsPlain(plan.appliedCents),
+        unallocated_amount: formatCentsPlain(plan.unallocatedCents),
+        unallocated_credit_id: unallocatedCreditId || '',
+        status: 'active',
+        created_at: now,
+        updated_at: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.set(txRefDoc, {
+        id: txRefKey,
+        key_type: 'payment_ref',
+        supplier_id: input.supplierId,
+        reference: cleanPaymentRef,
+        target_id: installmentId,
+        primary_record_id: primaryPaymentRecordId,
+        status: 'active',
+        created_at: now,
+        updated_at: now,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      // 8. Mark source supplier submission Approved if applicable
+      if (subRef) {
+        tx.update(
+          subRef,
+          stripUndefined({
+            status: 'Approved',
+            reference: cleanPaymentRef,
+            payment_record_id: primaryPaymentRecordId,
+            currency: input.currency,
+            amount: formatCentsPlain(plan.receivedCents),
+            payment_date: input.paidOn.slice(0, 40),
+            payment_method: input.method.slice(0, 80),
+            reviewed_by: input.actorName.slice(0, 120),
+            reviewed_at: now,
+            approved_record_id: primaryPaymentRecordId,
+            approved_installment_id: installmentId,
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      return {
+        duplicate: false,
+        installmentId,
+        primaryPaymentRecordId,
+        primaryReference: primaryEntry.rec.reference,
+        appliedAmount: formatCentsPlain(plan.appliedCents),
+        unallocatedAmount: formatCentsPlain(plan.unallocatedCents),
+        unallocatedCreditId,
+      };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.WRITE, `payment_installments/${txRefKey}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Authorises and executes an audited reversal of a verified payment transaction.
+ * Preserves the original ledger entry (`reversed: true`), recalculates all affected invoice
+ * balances/statuses immediately, supersedes any unallocated overpayment credit created by the
+ * transaction, and releases the payment_ref dedup key.
+ */
+export async function reversePaymentTransactionInFirestore(params: {
+  installmentId: string;
+  reason: string;
+  actorName: string;
+  legacyActiveInstallments?: PaymentInstallment[];
+}): Promise<{ installmentId: string; affectedInvoiceIds: string[]; paymentRef: string; supplierId: string }> {
+  const { installmentId, reason, actorName, legacyActiveInstallments = [] } = params;
+  const cleanReason = reason.trim().slice(0, 1000);
+  if (cleanReason.length < 3) {
+    throw new Error('Provide a clear reversal reason (at least 3 characters) for the audit trail.');
+  }
+
+  const now = new Date().toISOString();
+  const instRef = doc(db, 'payment_installments', installmentId);
+
+  // Build legacy allocation fallback map (excluding the transaction being reversed)
+  const legacyAllocMapByInvoice = new Map<string, Record<string, string>>();
+  for (const legacyInst of legacyActiveInstallments) {
+    if (legacyInst.reversed === true || legacyInst.id === installmentId) continue;
+    for (const alloc of getEffectiveInstallmentAllocations(legacyInst)) {
+      const m = legacyAllocMapByInvoice.get(alloc.payment_record_id) || {};
+      const prev = parseAmountCents(m[legacyInst.id]);
+      m[legacyInst.id] = formatCentsPlain(prev + parseAmountCents(alloc.amount));
+      legacyAllocMapByInvoice.set(alloc.payment_record_id, m);
+    }
+  }
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const instSnap = await tx.get(instRef);
+      if (!instSnap.exists()) throw new Error('Payment transaction not found.');
+      const liveInst = instSnap.data() as PaymentInstallment;
+      if (liveInst.reversed === true) {
+        throw new Error('This payment transaction has already been reversed.');
+      }
+
+      const allocs = getEffectiveInstallmentAllocations(liveInst);
+      const affectedInvoiceIds = Array.from(
+        new Set([liveInst.payment_record_id, ...allocs.map((a) => a.payment_record_id)].filter(Boolean)),
+      );
+
+      const liveInvoices = new Map<string, SFRecord>();
+      for (const invId of affectedInvoiceIds) {
+        const snap = await tx.get(doc(db, 'records', invId));
+        if (snap.exists()) {
+          liveInvoices.set(invId, snap.data() as SFRecord);
+        }
+      }
+
+      const txRefKey = buildPaymentTxDedupKey(liveInst.supplier_id, liveInst.payment_ref);
+      const txRefDoc = doc(db, 'payment_dedup_keys', txRefKey);
+      const txRefSnap = await tx.get(txRefDoc);
+
+      const creditRef = liveInst.unallocated_credit_id
+        ? doc(db, 'supplier_credits', liveInst.unallocated_credit_id)
+        : null;
+      const creditSnap = creditRef ? await tx.get(creditRef) : null;
+
+      // 1. Mark installment reversed (original amounts & confirmation fields stay preserved)
+      tx.update(instRef, {
+        reversed: true,
+        reversed_by: actorName.slice(0, 120),
+        reversed_at: now,
+        reversal_reason: cleanReason,
+        updatedAt: serverTimestamp(),
+      });
+
+      // 2. Recalculate every affected invoice immediately
+      for (const [invId, rec] of liveInvoices.entries()) {
+        const nextMap: Record<string, string> =
+          rec.verified_allocations_by_tx !== undefined
+            ? { ...rec.verified_allocations_by_tx }
+            : { ...(legacyAllocMapByInvoice.get(invId) || {}) };
+        delete nextMap[installmentId];
+
+        const nextState = computeRecordStatusFromAllocMap({
+          approvedAmount: rec.amount,
+          allocationsByTx: nextMap,
+          dueDate: rec.due,
+          todayIso: now.slice(0, 10),
+        });
+
+        tx.update(doc(db, 'records', invId), {
+          verified_allocations_by_tx: nextMap,
+          status: nextState.status,
+          progress: nextState.progress,
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // 3. Supersede unallocated overpayment credit if still open
+      if (creditRef && creditSnap?.exists()) {
+        const cred = creditSnap.data() as SupplierCreditRecord;
+        if (cred.status !== 'Applied' && cred.status !== 'Superseded') {
+          tx.update(creditRef, {
+            status: 'Superseded',
+            confirmed_by: actorName.slice(0, 120),
+            confirmed_at: now,
+            updated_at: now,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      // 4. Mark payment_ref dedup key reversed
+      if (txRefSnap.exists()) {
+        tx.update(txRefDoc, {
+          status: 'reversed',
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return {
+        installmentId,
+        affectedInvoiceIds,
+        paymentRef: liveInst.payment_ref,
+        supplierId: liveInst.supplier_id,
+      };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.UPDATE, `payment_installments/${installmentId}`);
+    }
+    throw error;
+  }
+}
+
+/**
+ * Reconciles an existing overpaid invoice while preserving the original payment ledger intact.
+ * Optionally creates an explicit unallocated supplier credit for the excess amount.
+ */
+export async function reconcileOverpaidInvoiceInFirestore(params: {
+  paymentRecordId: string;
+  excessAmount: string;
+  createUnallocatedCredit: boolean;
+  note: string;
+  actorId: string;
+  actorName: string;
+}): Promise<{ paymentRecordId: string; creditId?: string }> {
+  const { paymentRecordId, excessAmount, createUnallocatedCredit, note, actorId, actorName } = params;
+  const excessCents = parseAmountCents(excessAmount);
+  if (excessCents <= 0n) {
+    throw new Error('Overpayment excess must be greater than 0.00 to reconcile.');
+  }
+  const cleanNote = note.trim().slice(0, 1000);
+  if (cleanNote.length < 3) {
+    throw new Error('Provide a reconciliation note (at least 3 characters) for the audit trail.');
+  }
+
+  const now = new Date().toISOString();
+  const recRef = doc(db, 'records', paymentRecordId);
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(recRef);
+      if (!snap.exists()) throw new Error('Invoice record not found.');
+      const live = snap.data() as SFRecord;
+      if (live.kind !== 'Payment') throw new Error('Target record is not a Payment invoice.');
+      if (live.overpayment_reconciled) {
+        return { paymentRecordId, creditId: live.overpayment_credit_id };
+      }
+
+      const creditId = createUnallocatedCredit ? `cred-ovp-${paymentRecordId}` : undefined;
+
+      tx.update(
+        recRef,
+        stripUndefined({
+          overpayment_reconciled: true,
+          overpayment_reconciled_by: actorName.slice(0, 120),
+          overpayment_reconciled_at: now,
+          overpayment_reconciliation_note: cleanNote,
+          overpayment_credit_id: creditId,
+          updated_at: now,
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      if (creditId) {
+        tx.set(
+          doc(db, 'supplier_credits', creditId),
+          stripUndefined({
+            id: creditId,
+            claim_id: paymentRecordId,
+            claim_ref: live.reference,
+            supplier_id: live.supplier_id,
+            po_id: live.sf21_purchase_order || undefined,
+            currency: live.currency,
+            amount: formatCentsPlain(excessCents),
+            credit_ref: `RECON-${live.reference}`.slice(0, 120),
+            notes: `Reconciled overpayment credit on ${live.reference}: ${cleanNote}`.slice(0, 2000),
+            status: 'Pending Confirmation',
+            submitted_by: actorName.slice(0, 120),
+            submitted_by_id: actorId.slice(0, 128),
+            submitted_at: now,
+            updated_at: now,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }),
+        );
+      }
+
+      return { paymentRecordId, creditId };
+    });
+  } catch (error) {
+    const code = extractFirestoreErrorCode(error);
+    if (code === 'permission-denied') {
+      handleFirestoreError(error, OperationType.UPDATE, `records/${paymentRecordId}`);
+    }
+    throw error;
   }
 }
 

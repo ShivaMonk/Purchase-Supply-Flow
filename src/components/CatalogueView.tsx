@@ -46,6 +46,16 @@ import type {
   SupplierSkuMapping,
 } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+  UnderlineTabs,
+} from './ui/SupplyFlowUI';
 
 interface CatalogueViewProps {
   catalogue: CatalogueProduct[];
@@ -545,152 +555,153 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
       .sort((a, b) => new Date(b.recorded_at).getTime() - new Date(a.recorded_at).getTime());
   }, [isStaff, detailProduct, skuLandedCostHistory]);
 
-  return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-[#0F172A]">
-            {isStaff ? 'Master Product Catalogue' : 'My Linked Products'}
-          </h1>
-          <p className="text-sm text-[#64748B]">
-            {isStaff
-              ? 'Canonical internal SKUs with multi-supplier SKU history, confirmed-PO purchase analytics, and importer-only landed cost tracking.'
-              : 'Products linked to your supplier account. Internal SKUs are managed by Global Waves Limited.'}
-          </p>
-        </div>
+  const totalSupplierMappings = useMemo(
+    () => catalogue.reduce((sum, p) => sum + getProductSupplierMappings(p, suppliers).length, 0),
+    [catalogue, suppliers],
+  );
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              exportCatalogueCSV(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap cursor-pointer"
-          >
-            <Download className="h-3.5 w-3.5" /> CSV ({selectedList.length ? selectedList.length : 'All'})
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportCatalogueXlsx(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap cursor-pointer"
-          >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" /> Excel (.xlsx)
-          </button>
-          <button
-            type="button"
-            onClick={() =>
-              exportCataloguePDF(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap cursor-pointer"
-          >
-            <FileText className="h-3.5 w-3.5" /> PDF
-          </button>
-          {isStaff && canWrite && (
-            <>
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".csv,text/csv"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleCSVUpload(f);
-                  e.target.value = '';
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => fileRef.current?.click()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] whitespace-nowrap cursor-pointer"
-              >
-                <Upload className="h-3.5 w-3.5" /> Import CSV
-              </button>
-              <button
-                type="button"
-                onClick={openAdd}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] whitespace-nowrap cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" /> New Product
-              </button>
-            </>
-          )}
-        </div>
+  return (
+    <div className="space-y-6">
+      <PageHeader
+        title={isStaff ? 'Product Catalogue' : 'My Linked Products'}
+        subtitle={
+          isStaff
+            ? 'Canonical internal SKUs with multi-supplier SKU history, confirmed-PO purchase analytics, and importer-only landed cost tracking.'
+            : 'Products linked to your supplier account. Internal SKUs are managed by Global Waves Limited.'
+        }
+        actions={
+          <>
+            <SFButton
+              variant="secondary"
+              onClick={() =>
+                exportCatalogueCSV(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
+              }
+            >
+              <Download className="h-3.5 w-3.5" /> CSV ({selectedList.length ? selectedList.length : 'All'})
+            </SFButton>
+            <SFButton
+              variant="secondary"
+              onClick={() =>
+                exportCatalogueXlsx(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
+              }
+            >
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700" /> Excel (.xlsx)
+            </SFButton>
+            <SFButton
+              variant="secondary"
+              onClick={() =>
+                exportCataloguePDF(exportScope, suppliers, exportLabel, { metricsByProductId, isStaff })
+              }
+            >
+              <FileText className="h-3.5 w-3.5" /> PDF
+            </SFButton>
+            {isStaff && canWrite && (
+              <>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept=".csv,text/csv"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleCSVUpload(f);
+                    e.target.value = '';
+                  }}
+                />
+                <SFButton variant="outlineBlue" onClick={() => fileRef.current?.click()}>
+                  <Upload className="h-3.5 w-3.5" /> Import CSV
+                </SFButton>
+                <SFButton variant="primary" onClick={openAdd}>
+                  <Plus className="h-3.5 w-3.5" /> New Product
+                </SFButton>
+              </>
+            )}
+          </>
+        }
+      />
+
+      {/* Catalogue Summary Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Active Products"
+          value={activeCount}
+          sublabel={`${catalogue.length} total SKUs`}
+          icon={<Package className="h-5 w-5" />}
+          tone="blue"
+          onClick={() => setStatusTab('Active')}
+        />
+        <SummaryCard
+          label="Archived Products"
+          value={archivedCount}
+          icon={<Archive className="h-5 w-5" />}
+          tone="slate"
+          onClick={() => setStatusTab('Archived')}
+        />
+        <SummaryCard
+          label="Categories"
+          value={categories.length}
+          icon={<FileSpreadsheet className="h-5 w-5" />}
+          tone="emerald"
+        />
+        <SummaryCard
+          label="Supplier SKU Mappings"
+          value={totalSupplierMappings}
+          icon={<History className="h-5 w-5" />}
+          tone="amber"
+        />
       </div>
 
       {loadError && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-xs text-red-800">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-red-600" />
-            <div className="space-y-0.5">
-              <div className="font-semibold text-red-900">Unable to load products</div>
-              <div>{loadError}</div>
-            </div>
-          </div>
-          {onRetry && (
-            <button
-              type="button"
-              onClick={onRetry}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-800 hover:bg-red-100 whitespace-nowrap cursor-pointer"
-            >
-              <RefreshCw className="h-3.5 w-3.5" /> Retry
-            </button>
-          )}
-        </div>
+        <SFBanner
+          tone="error"
+          title="Unable to load products"
+          action={
+            onRetry ? (
+              <SFButton variant="secondary" size="sm" onClick={onRetry}>
+                <RefreshCw className="h-3.5 w-3.5" /> Retry
+              </SFButton>
+            ) : undefined
+          }
+        >
+          {loadError}
+        </SFBanner>
       )}
 
       {importNotice && (
-        <div className="flex items-center justify-between rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-4 py-2.5 text-xs font-medium text-[#1D5CF0]">
-          <span>{importNotice}</span>
-          <button onClick={() => setImportNotice('')} className="text-[#1D5CF0] hover:underline cursor-pointer">
-            Dismiss
-          </button>
-        </div>
+        <SFBanner tone="info" onDismiss={() => setImportNotice('')}>
+          {importNotice}
+        </SFBanner>
       )}
 
-      {/* Status Tabs & Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white p-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-0.5 text-xs">
-            {(
-              [
-                { id: 'Active', label: `Active (${activeCount})` },
-                { id: 'Archived', label: `Archived (${archivedCount})` },
-                { id: 'ALL', label: `All (${catalogue.length})` },
-              ] as const
-            ).map((t) => (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setStatusTab(t.id)}
-                className={`rounded-md px-3 py-1.5 font-medium transition-colors cursor-pointer ${
-                  statusTab === t.id
-                    ? 'bg-white text-[#0F172A] shadow-xs border border-[#E2E8F0]'
-                    : 'text-[#64748B] hover:text-[#0F172A]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+      <UnderlineTabs
+        tabs={[
+          { key: 'Active' as const, label: 'Active', count: activeCount },
+          { key: 'Archived' as const, label: 'Archived', count: archivedCount },
+          { key: 'ALL' as const, label: 'All Products', count: catalogue.length },
+        ]}
+        activeKey={statusTab}
+        onChange={setStatusTab}
+        rightSlot={
+          <span className="text-xs font-mono-tabular text-[#64748B]">
+            Showing {filtered.length} of {catalogue.length}
+            {selectedList.length > 0 ? ` · ${selectedList.length} selected` : ''}
+          </span>
+        }
+      />
 
-          <div className="relative min-w-[230px]">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search Internal SKU, Supplier SKU, Name..."
-              className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-8 pr-3 py-1.5 text-xs text-[#0F172A] focus:border-[#1D5CF0] focus:outline-none"
-            />
-          </div>
-
+      {/* Main High-Density Product Catalogue Table */}
+      <SurfaceCard className="overflow-hidden">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search Internal SKU, Supplier SKU, Product Name..."
+        >
           {isStaff && (
             <>
               <select
                 value={supplierFilter}
                 onChange={(e) => setSupplierFilter(e.target.value)}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
               >
                 <option value="ALL">All Suppliers</option>
                 {suppliers.map((s) => (
@@ -702,7 +713,7 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
+                className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
               >
                 <option value="ALL">All Categories</option>
                 {categories.map((cat) => (
@@ -713,41 +724,34 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
               </select>
             </>
           )}
-        </div>
+        </TableToolbar>
 
-        <div className="text-xs font-mono-tabular text-[#64748B]">
-          Showing {filtered.length} of {catalogue.length} products
-          {selectedList.length > 0 ? ` · ${selectedList.length} selected` : ''}
-        </div>
-      </div>
-
-      {/* Main High-Density Product Catalogue Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold uppercase tracking-wide text-[#475569]">
-            <tr>
-              <th className="px-3 py-3 w-8">
-                <input
-                  type="checkbox"
-                  checked={filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id))}
-                  onChange={(e) => toggleAll(e.target.checked)}
-                />
-              </th>
-              <th className="px-3 py-3 w-12">Photo</th>
-              <th className="px-3 py-3">Internal SKU</th>
-              <th className="px-3 py-3">Supplier SKU(s)</th>
-              <th className="px-3 py-3">Product &amp; Category</th>
-              <th className="px-3 py-3">Available Suppliers</th>
-              <th className="px-3 py-3 text-right">Latest Buy</th>
-              <th className="px-3 py-3 text-right">Previous / Diff</th>
-              {isStaff && <th className="px-3 py-3 text-right">Latest Landed (NZD)</th>}
-              <th className="px-3 py-3 whitespace-nowrap">Last Purchased</th>
-              <th className="px-3 py-3 text-right">Total Qty</th>
-              <th className="px-3 py-3">Source / Status</th>
-              <th className="px-3 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F1F5F9]">
+        <div className="sf-table-scroll">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-[#F6F8FC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
+              <tr>
+                <th className="px-3 py-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={filtered.length > 0 && filtered.every((p) => selectedIds.has(p.id))}
+                    onChange={(e) => toggleAll(e.target.checked)}
+                  />
+                </th>
+                <th className="px-3 py-3 w-12">Photo</th>
+                <th className="px-3 py-3">Internal SKU</th>
+                <th className="px-3 py-3">Supplier SKU(s)</th>
+                <th className="px-3 py-3">Product &amp; Category</th>
+                <th className="px-3 py-3">Available Suppliers</th>
+                <th className="px-3 py-3 text-right">Latest Buy</th>
+                <th className="px-3 py-3 text-right">Previous / Diff</th>
+                {isStaff && <th className="px-3 py-3 text-right">Latest Landed (NZD)</th>}
+                <th className="px-3 py-3 whitespace-nowrap">Last Purchased</th>
+                <th className="px-3 py-3 text-right">Total Qty</th>
+                <th className="px-3 py-3">Source / Status</th>
+                <th className="px-3 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EEF2F6]">
             {filtered.map((p) => {
               const m = metricsByProductId.get(p.id);
               const mappings = getProductSupplierMappings(p, suppliers);
@@ -915,16 +919,8 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     {totalPurchasedQty > 0 ? `${totalPurchasedQty.toLocaleString()} ${p.unit}` : '0'}
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
-                    <div className="flex flex-col gap-0.5">
-                      <span
-                        className={`inline-block w-fit rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
-                          p.status === 'Active'
-                            ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                            : 'border-slate-200 bg-slate-100 text-slate-600'
-                        }`}
-                      >
-                        {p.status}
-                      </span>
+                    <div className="flex flex-col gap-1">
+                      <StatusBadge status={p.status} />
                       <span className="text-[10px] text-[#64748B]">
                         {p.creation_source || 'Manual'}
                       </span>
@@ -1015,12 +1011,13 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
             )}
           </tbody>
         </table>
-      </div>
+        </div>
+      </SurfaceCard>
 
       {/* Add / Edit Product Modal */}
       {isAdding && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
-          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
               <div>
                 <h2 className="text-lg font-bold text-[#0F172A]">
@@ -1317,20 +1314,20 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
         </div>
       )}
 
-      {/* Rich Product Detail Drawer / Modal (Overview, Purchase History, Supplier SKU History, Landed Cost History) */}
+      {/* Rich Product Detail Drawer / Modal (Specifications, Purchase History, Supplier SKU History, Landed Cost History) */}
       {detailProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-2xl">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEF2F6] pb-4">
               <div className="flex items-start gap-3">
                 {detailProduct.photo?.url ? (
                   <AuthorizedImage
                     url={detailProduct.photo.url}
                     alt={detailProduct.name}
-                    className="h-14 w-14 rounded-lg border border-[#E2E8F0] object-cover"
+                    className="h-14 w-14 rounded-xl border border-[#E2E8F0] object-cover"
                   />
                 ) : (
-                  <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] text-slate-400">
+                  <div className="flex h-14 w-14 items-center justify-center rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] text-slate-400">
                     <Package className="h-6 w-6" />
                   </div>
                 )}
@@ -1339,18 +1336,10 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     <span className="font-mono-tabular font-bold text-[#0F172A]">
                       {detailProduct.internal_sku}
                     </span>
-                    <span className="rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-[#475569]">
+                    <span className="rounded-md border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium text-[#475569]">
                       {detailProduct.creation_source || 'Manual'}
                     </span>
-                    <span
-                      className={`rounded border px-2 py-0.5 text-[11px] font-semibold ${
-                        detailProduct.status === 'Active'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                          : 'border-slate-200 bg-slate-100 text-slate-600'
-                      }`}
-                    >
-                      {detailProduct.status}
-                    </span>
+                    <StatusBadge status={detailProduct.status} />
                   </div>
                   <h2 className="mt-1 text-lg font-bold text-[#0F172A]">{detailProduct.name}</h2>
                   <div className="text-xs text-[#64748B]">
@@ -1362,18 +1351,18 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
 
               <div className="flex items-center gap-2">
                 {isStaff && canWrite && (
-                  <button
-                    type="button"
+                  <SFButton
+                    variant="secondary"
+                    size="sm"
                     onClick={() => {
                       const target = detailProduct;
                       setDetailProductId(null);
                       setConfirmIdentityError('');
                       openEdit(target);
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg border border-[#CBD5E1] bg-white px-3 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
                   >
                     <Pencil className="h-3.5 w-3.5" /> Edit
-                  </button>
+                  </SFButton>
                 )}
                 <button
                   type="button"
@@ -1381,40 +1370,29 @@ export const CatalogueView: React.FC<CatalogueViewProps> = ({
                     setDetailProductId(null);
                     setConfirmIdentityError('');
                   }}
-                  className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                  className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:bg-[#F8FAFC] hover:text-[#0F172A] cursor-pointer"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
             </div>
 
-            {/* Tabs */}
-            <div className="flex flex-wrap gap-1 border-b border-[#E2E8F0]">
-              {(
-                [
-                  { id: 'overview', label: 'Overview & Specs' },
-                  { id: 'purchases', label: `Purchase History (${detailMetrics?.events.length || 0})` },
-                  { id: 'suppliers', label: `Supplier SKU History (${detailMappings.length})` },
-                  ...(isStaff ? [{ id: 'landed' as const, label: `Landed Cost History (${detailLandedEntries.length})` }] : []),
-                ] as const
-              ).map((t) => (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setDetailTab(t.id);
-                    setConfirmIdentityError('');
-                  }}
-                  className={`border-b-2 px-3.5 py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    detailTab === t.id
-                      ? 'border-[#1D5CF0] text-[#1D5CF0]'
-                      : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
+            {/* Underline Tabs */}
+            <UnderlineTabs
+              tabs={[
+                { key: 'overview' as const, label: 'Specifications' },
+                { key: 'purchases' as const, label: 'Purchase History', count: detailMetrics?.events.length || 0 },
+                { key: 'suppliers' as const, label: 'Supplier SKU History', count: detailMappings.length },
+                ...(isStaff
+                  ? [{ key: 'landed' as const, label: 'Landed Cost History', count: detailLandedEntries.length }]
+                  : []),
+              ]}
+              activeKey={detailTab}
+              onChange={(nextKey) => {
+                setDetailTab(nextKey);
+                setConfirmIdentityError('');
+              }}
+            />
 
             {detailTab === 'overview' && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">

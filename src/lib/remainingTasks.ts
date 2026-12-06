@@ -9,6 +9,11 @@ import type {
   ShipmentAllocation,
   Supplier,
 } from './types';
+import {
+  computeInvoicePaymentSummary,
+  formatCentsPlain,
+  isPaymentTransactionActive,
+} from './paymentEngine';
 
 export type RemainingTaskTarget =
   | { type: 'rfq'; record: SFRecord }
@@ -448,17 +453,16 @@ export function buildRemainingTasks(params: BuildRemainingTasksParams): Remainin
   if (isStaff && hasPerm('payment_write')) {
     for (const pay of payments) {
       if (isPastOrClosed(pay.status)) continue;
-      const totalAmt = Number(pay.amount || 0);
-      const paidAmt = scopedInstallments
-        .filter((inst) => inst.payment_record_id === pay.id)
-        .reduce((sum, inst) => sum + Number(inst.amount || 0), 0);
-      const balance = Math.max(0, totalAmt - paidAmt);
-      if (balance > 0.005 || String(pay.status).toLowerCase() !== 'paid') {
+      const summary = computeInvoicePaymentSummary(pay, scopedInstallments);
+      if (summary.balanceDueCents > 0n || String(pay.status).toLowerCase() !== 'paid') {
         pushTask({
           id: `task-pay-followup-${pay.id}`,
-          action: balance > 0.005 ? `Follow up on payment (${pay.currency} ${balance.toFixed(2)} remaining)` : 'Complete payment status',
+          action:
+            summary.balanceDueCents > 0n
+              ? `Follow up on payment (${pay.currency} ${formatCentsPlain(summary.balanceDueCents)} remaining)`
+              : 'Complete payment status',
           recordRef: pay.reference,
-          detail: `${pay.title} · Status: ${pay.status}`,
+          detail: `${pay.title} · Status: ${summary.status}`,
           supplierId: pay.supplier_id,
           dueDate: pay.due,
           isBlocking: false,
@@ -469,7 +473,7 @@ export function buildRemainingTasks(params: BuildRemainingTasksParams): Remainin
     }
   } else if (!isStaff && hasPerm('payment_confirm')) {
     for (const inst of scopedInstallments) {
-      if (inst.supplier_confirmed) continue;
+      if (!isPaymentTransactionActive(inst) || inst.supplier_confirmed) continue;
       const payRec = recordById.get(inst.payment_record_id);
       pushTask({
         id: `task-pay-ack-${inst.id}`,

@@ -55,6 +55,7 @@ import type {
   ShipmentAllocation,
   Supplier,
 } from '../lib/types';
+import { SFButton, StatusBadge } from './ui/SupplyFlowUI';
 
 export interface ReceivingLineDraft {
   allocationId: string;
@@ -481,16 +482,17 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+      <div className="max-h-[92vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EEF2F6] pb-4">
           <div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
-              <span className="inline-flex items-center gap-1 rounded bg-[#F1F5F9] px-2 py-0.5 font-semibold text-[#0F172A]">
-                {isAirFreight ? <Plane className="h-3.5 w-3.5 text-[#1D5CF0]" /> : <Ship className="h-3.5 w-3.5 text-[#1D5CF0]" />}
+              <span className="inline-flex items-center gap-1 rounded-md bg-[#EFF6FF] px-2 py-0.5 font-semibold text-[#1660F6]">
+                {isAirFreight ? <Plane className="h-3.5 w-3.5" /> : <Ship className="h-3.5 w-3.5" />}
                 {freightModeInput}
               </span>
               <span className="font-mono-tabular font-semibold text-[#0F172A]">{shipment.reference}</span>
+              <StatusBadge status={shipment.status} />
               <span aria-hidden="true">·</span>
               <span>{supplier?.name || 'Supplier'}</span>
               <span aria-hidden="true">·</span>
@@ -513,22 +515,23 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                 </>
               )}
             </div>
-            <h2 className="mt-1 text-xl font-bold text-[#0F172A]">{shipment.title}</h2>
+            <h2 className="mt-1.5 text-xl font-bold text-[#0F172A]">{shipment.title}</h2>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
+            <SFButton
+              size="sm"
+              variant="secondary"
               onClick={() => {
                 const containerNoMap = new Map(containers.map((c) => [c.id, c.container_no]));
                 exportShipmentPackingCSV(shipment.reference, shipmentAllocations, allPOLines, poById, containerNoMap);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC]"
             >
               <Download className="h-3.5 w-3.5" /> Export Allocation CSV
-            </button>
-            <button
-              type="button"
+            </SFButton>
+            <SFButton
+              size="sm"
+              variant="primary"
               onClick={() => {
                 const supplierLabel = Array.from(
                   new Set(
@@ -544,32 +547,31 @@ export const ShipmentModal: React.FC<ShipmentModalProps> = ({
                   saveFile: true,
                 });
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
             >
               <FileText className="h-3.5 w-3.5" /> Packing List PDF
-            </button>
+            </SFButton>
             {bothConfirmed && (
               <button
                 type="button"
                 disabled={downloadingBL}
                 onClick={handleDownloadDraftBL}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#15803D] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50 cursor-pointer"
               >
                 <FileSpreadsheet className="h-3.5 w-3.5" />
                 {downloadingBL ? 'Building Excel B/L...' : 'Download Draft Excel B/L (.xlsx)'}
               </button>
             )}
             {onViewAllCustomDocs && (
-              <button
-                type="button"
-                onClick={() => onViewAllCustomDocs(shipment.id)}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#BFDBFE] bg-[#EFF6FF] px-3 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 whitespace-nowrap cursor-pointer"
-              >
+              <SFButton size="sm" variant="outlineBlue" onClick={() => onViewAllCustomDocs(shipment.id)}>
                 <FolderOpen className="h-3.5 w-3.5" />
                 Custom Docs ({linkedCustomDocs.length})
-              </button>
+              </SFButton>
             )}
-            <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+            >
               <X className="h-4 w-4" />
             </button>
           </div>

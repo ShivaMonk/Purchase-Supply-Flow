@@ -454,6 +454,16 @@ export interface CustomDocument {
   auto_generated?: boolean;
 }
 
+export interface PaymentAllocationItem {
+  payment_record_id: string;
+  invoice_ref?: string;
+  po_id?: string | null;
+  po_ref?: string;
+  amount: string; // exact 2-decimal string
+}
+
+export type PaymentOverpaymentResolution = 'none' | 'allocated_to_invoices' | 'unallocated_credit';
+
 export interface PaymentInstallment {
   id: string;
   payment_record_id: string;
@@ -464,13 +474,76 @@ export interface PaymentInstallment {
   method: string;
   currency: CurrencyCode;
   amount: string;
+  allocations?: PaymentAllocationItem[];
+  applied_amount?: string;
+  unallocated_amount?: string;
+  overpayment_resolution?: PaymentOverpaymentResolution;
+  unallocated_credit_id?: string;
   notes?: string;
   confirmation_images: MediaAttachment[];
+  supplier_receipt_docs?: MediaAttachment[];
+  source_submission_id?: string;
+  submission_idempotency_key?: string;
   recorded_by: string;
   recorded_at: string;
+  verified_by?: string;
+  verified_at?: string;
   supplier_confirmed?: boolean;
   supplier_confirmed_by?: string;
   supplier_confirmed_at?: string;
+  reversed?: boolean;
+  reversed_by?: string;
+  reversed_at?: string;
+  reversal_reason?: string;
+}
+
+export type PaymentSubmissionType = 'invoice' | 'payment_receipt';
+export type PaymentSubmissionStatus = 'Pending Review' | 'Approved' | 'Rejected' | 'Attached';
+export type PaymentExtractionStatus = 'extracted' | 'partial' | 'manual_required';
+
+export interface PaymentExtractedFields {
+  reference?: string;
+  po_ref?: string;
+  currency?: CurrencyCode;
+  amount?: string;
+  invoice_date?: string;
+  due_date?: string;
+  payment_date?: string;
+  payment_method?: string;
+}
+
+export interface PaymentSubmission {
+  id: string;
+  supplier_id: string;
+  submission_type: PaymentSubmissionType;
+  status: PaymentSubmissionStatus;
+  po_id?: string | null;
+  po_ref?: string;
+  payment_record_id?: string | null;
+  invoice_ref?: string;
+  target_installment_id?: string | null;
+  reference: string;
+  title?: string;
+  currency: CurrencyCode;
+  amount: string;
+  invoice_date?: string;
+  due_date?: string;
+  payment_date?: string;
+  payment_method?: string;
+  notes?: string;
+  extraction_status: PaymentExtractionStatus;
+  extraction_summary?: string;
+  extracted_fields?: PaymentExtractedFields;
+  documents: MediaAttachment[];
+  submitted_by: string;
+  submitted_by_id: string;
+  submitted_at: string;
+  reviewed_by?: string;
+  reviewed_at?: string;
+  review_notes?: string;
+  approved_record_id?: string;
+  approved_installment_id?: string;
+  idempotency_key?: string;
 }
 
 export type FreightQuoteStatus = 'Quoted' | 'Negotiating' | 'Accepted' | 'Declined';
@@ -640,6 +713,17 @@ export interface SFRecord {
   claim_dispute_note?: string;
   claim_importer_confirmed_by?: string;
   claim_importer_confirmed_at?: string;
+  invoice_date?: string;
+  invoice_documents?: MediaAttachment[];
+  approved_by?: string;
+  approved_at?: string;
+  source_submission_id?: string;
+  verified_allocations_by_tx?: Record<string, string>;
+  overpayment_reconciled?: boolean;
+  overpayment_reconciled_by?: string;
+  overpayment_reconciled_at?: string;
+  overpayment_reconciliation_note?: string;
+  overpayment_credit_id?: string;
   created_at: string;
   updated_at: string;
   rfq_lines?: RFQLine[];

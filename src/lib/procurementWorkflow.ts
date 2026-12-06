@@ -989,7 +989,12 @@ export function computeProcurementDashboardMetrics(params: {
   records: SFRecord[];
   allocations: ShipmentAllocation[];
   customDocs: Array<{ review_status: string }>;
-  paymentInstallments: Array<{ payment_record_id: string; amount: string }>;
+  paymentInstallments: Array<{
+    payment_record_id: string;
+    amount: string;
+    reversed?: boolean;
+    allocations?: Array<{ payment_record_id: string; amount: string }>;
+  }>;
 }): ProcurementDashboardMetrics {
   const { records, allocations, customDocs, paymentInstallments } = params;
   const rfqs = records.filter((r) => r.kind === 'RFQ');
@@ -1072,9 +1077,17 @@ export function computeProcurementDashboardMetrics(params: {
   let outstandingPaymentsCount = 0;
   for (const pay of payments) {
     const total = parseNonNegativeQty(pay.amount);
-    const paid = paymentInstallments
-      .filter((i) => i.payment_record_id === pay.id)
-      .reduce((s, i) => s + parseNonNegativeQty(i.amount), 0);
+    let paid = 0;
+    for (const inst of paymentInstallments) {
+      if (inst.reversed === true) continue;
+      if (Array.isArray(inst.allocations) && inst.allocations.length > 0) {
+        for (const a of inst.allocations) {
+          if (a.payment_record_id === pay.id) paid += parseNonNegativeQty(a.amount);
+        }
+      } else if (inst.payment_record_id === pay.id) {
+        paid += parseNonNegativeQty(inst.amount);
+      }
+    }
     if (total - paid > 0.01) outstandingPaymentsCount += 1;
   }
 

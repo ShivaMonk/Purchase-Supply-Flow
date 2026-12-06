@@ -46,6 +46,16 @@ import type {
   SupplierCreditRecord,
 } from '../lib/types';
 import { AuthorizedDownloadButton, AuthorizedImage, AuthorizedVideo } from './AuthorizedMedia';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+  UnderlineTabs,
+} from './ui/SupplyFlowUI';
 
 interface ActionResult {
   ok: boolean;
@@ -254,80 +264,35 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
     switch (status) {
       case 'Resolved':
       case 'Closed':
-        return (
-          <span className="inline-block rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} tone="emerald" />;
       case 'Replacement In Transit':
-        return (
-          <span className="inline-block rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-semibold text-[#1D5CF0]">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} tone="blue" />;
       case 'Replacement Pending':
-        return (
-          <span className="inline-block rounded border border-orange-200 bg-orange-50 px-2 py-0.5 text-xs font-semibold text-orange-800">
-            {status}
-          </span>
-        );
       case 'Awaiting Importer Confirmation':
       case 'Supplier Outcome Submitted':
       case 'Supplier Responded':
-        return (
-          <span className="inline-block rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} tone="amber" />;
       case 'Reopened':
-        return (
-          <span className="inline-block rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} tone="rose" />;
       case 'Under Review':
       case 'Reviewing':
-        return (
-          <span className="inline-block rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-semibold text-indigo-700">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} tone="blue" />;
       default:
-        return (
-          <span className="inline-block rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-medium text-[#1D5CF0]">
-            {status}
-          </span>
-        );
+        return <StatusBadge status={status} />;
     }
   };
 
   const renderOutcomeBadge = (outcome?: ClaimOutcome) => {
     if (outcome === 'Credit Added') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-          <BadgeDollarSign className="h-3.5 w-3.5" /> Credit Added
-        </span>
-      );
+      return <StatusBadge status="Credit Added" tone="emerald" />;
     }
     if (outcome === 'Replacement Issued') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-semibold text-[#1D5CF0]">
-          <PackageCheck className="h-3.5 w-3.5" /> Replacement Issued
-        </span>
-      );
+      return <StatusBadge status="Replacement Issued" tone="blue" />;
     }
     if (outcome === 'Declined') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700">
-          <XCircle className="h-3.5 w-3.5" /> Declined
-        </span>
-      );
+      return <StatusBadge status="Declined" tone="rose" />;
     }
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
-        Pending Outcome
-      </span>
-    );
+    return <StatusBadge status="Pending Outcome" tone="amber" />;
   };
 
   // Create ticket form state
@@ -695,242 +660,153 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
   }, [activeClaimId, savedReplacementShipmentId]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[#0F172A]">Claims &amp; Support Tickets</h1>
-          <p className="text-sm text-[#475569]">
-            {isStaff
-              ? 'Raise claim tickets for damaged cargo, short shipments, or defects with threaded messages and image/video evidence.'
-              : 'Review claims assigned to your company, reply with supporting evidence, and submit final claim outcomes.'}
-          </p>
-        </div>
-        {canCreateClaim && (
-          <button
-            type="button"
-            onClick={() => {
-              setReference(`CLM-2026-${Math.floor(15 + Math.random() * 80)}`);
-              setSupplierId(lockedSupplierId || suppliers[0]?.id || '');
-              setLinkedRecordId('');
-              setCategory(CLAIM_CATEGORIES[0]);
-              setPriority('High');
-              setAmount('0.00');
-              setSelectedItem(null);
-              setItemSearch('');
-              setItemDropdownOpen(false);
-              setHighlightedItemIndex(0);
-              setTicketFiles([]);
-              setDetails('');
-              setShowCreateModal(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-          >
-            <Plus className="h-3.5 w-3.5" /> Raise Claim Ticket
-          </button>
-        )}
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Claims"
+        subtitle={
+          isStaff
+            ? 'Raise claim tickets for damaged cargo, short shipments, or defects with threaded messages and evidence.'
+            : 'Review claims assigned to your company, reply with supporting evidence, and submit final claim outcomes.'
+        }
+        actions={
+          canCreateClaim ? (
+            <SFButton
+              variant="primary"
+              onClick={() => {
+                setReference(`CLM-2026-${Math.floor(15 + Math.random() * 80)}`);
+                setSupplierId(lockedSupplierId || suppliers[0]?.id || '');
+                setLinkedRecordId('');
+                setCategory(CLAIM_CATEGORIES[0]);
+                setPriority('High');
+                setAmount('0.00');
+                setSelectedItem(null);
+                setItemSearch('');
+                setItemDropdownOpen(false);
+                setHighlightedItemIndex(0);
+                setTicketFiles([]);
+                setDetails('');
+                setShowCreateModal(true);
+              }}
+            >
+              <Plus className="h-3.5 w-3.5" /> Raise Claim
+            </SFButton>
+          ) : undefined
+        }
+      />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap rounded-xl border border-[#E2E8F0] bg-white p-1 gap-1">
-          <button
-            type="button"
-            onClick={() => setClaimTab('active')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              claimTab === 'active' ? 'bg-[#1D5CF0] text-white' : 'text-[#334155] hover:bg-[#F8FAFC]'
-            }`}
-          >
-            <AlertCircle className="h-3.5 w-3.5" />
-            Open Claims ({activeClaims.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setClaimTab('outcomes')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              claimTab === 'outcomes' ? 'bg-emerald-700 text-white' : 'text-[#334155] hover:bg-[#F8FAFC]'
-            }`}
-          >
-            <ClipboardCheck className="h-3.5 w-3.5" />
-            Final Outcomes ({claims.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setClaimTab('past')}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition-colors ${
-              claimTab === 'past' ? 'bg-slate-800 text-white' : 'text-[#334155] hover:bg-[#F8FAFC]'
-            }`}
-          >
-            <Archive className="h-3.5 w-3.5" />
-            Closed Cases ({pastClaims.length})
-          </button>
-        </div>
-
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search claim ref, title, outcome, ref #, supplier..."
-            className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm"
-          />
-        </div>
-      </div>
+      <UnderlineTabs
+        activeKey={claimTab}
+        onChange={setClaimTab}
+        tabs={[
+          { key: 'active', label: 'Open Claims', count: activeClaims.length },
+          { key: 'outcomes', label: 'Final Outcomes', count: claims.length },
+          { key: 'past', label: 'Closed Cases', count: pastClaims.length },
+        ]}
+        rightSlot={
+          onOpenSupplierCredits && outcomeStats.creditCount > 0 ? (
+            <SFButton size="sm" variant="outlineBlue" onClick={onOpenSupplierCredits}>
+              <BadgeDollarSign className="h-3.5 w-3.5" /> Supplier Credit Balances
+            </SFButton>
+          ) : undefined
+        }
+      />
 
       {closeBlockedNotice && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-900">
-          <span className="inline-flex items-center gap-2">
-            <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
-            {closeBlockedNotice}
-          </span>
-          <button
-            type="button"
-            onClick={() => setCloseBlockedNotice(null)}
-            className="text-amber-700 hover:text-amber-950"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
+        <SFBanner tone="warning" onDismiss={() => setCloseBlockedNotice(null)}>
+          {closeBlockedNotice}
+        </SFBanner>
       )}
 
-      {/* Final Outcomes Tab Summary Cards & Filter Bar */}
-      {claimTab === 'outcomes' && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            <button
-              type="button"
-              onClick={() => setOutcomeFilter(outcomeFilter === 'Credit Added' ? 'ALL' : 'Credit Added')}
-              className={`rounded-xl border p-4 text-left transition-all bg-white ${
-                outcomeFilter === 'Credit Added'
-                  ? 'border-emerald-500 ring-2 ring-emerald-500/20'
-                  : 'border-[#E2E8F0] hover:border-emerald-300'
-              }`}
+      {/* Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Credit Added"
+          value={outcomeStats.creditCount}
+          sublabel={`Total credit: ${outcomeStats.totalCreditAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+          icon={<BadgeDollarSign className="h-5 w-5" />}
+          tone="emerald"
+          onClick={() => {
+            setClaimTab('outcomes');
+            setOutcomeFilter(outcomeFilter === 'Credit Added' ? 'ALL' : 'Credit Added');
+          }}
+        />
+        <SummaryCard
+          label="Replacement Issued"
+          value={outcomeStats.replacementCount}
+          sublabel={
+            outcomeStats.totalReplacementUnits > 0
+              ? `${outcomeStats.totalReplacementUnits.toLocaleString()} replacement unit${outcomeStats.totalReplacementUnits === 1 ? '' : 's'}`
+              : 'Same-item unit replacement'
+          }
+          icon={<PackageCheck className="h-5 w-5" />}
+          tone="blue"
+          onClick={() => {
+            setClaimTab('outcomes');
+            setOutcomeFilter(outcomeFilter === 'Replacement Issued' ? 'ALL' : 'Replacement Issued');
+          }}
+        />
+        <SummaryCard
+          label="Pending Outcome"
+          value={outcomeStats.pendingCount}
+          sublabel="Awaiting final supplier decision"
+          icon={<AlertCircle className="h-5 w-5" />}
+          tone="amber"
+          onClick={() => {
+            setClaimTab('outcomes');
+            setOutcomeFilter(outcomeFilter === 'Pending' ? 'ALL' : 'Pending');
+          }}
+        />
+        <SummaryCard
+          label="Declined"
+          value={outcomeStats.declinedCount}
+          sublabel="Claim rejected / declined"
+          icon={<XCircle className="h-5 w-5" />}
+          tone="rose"
+          onClick={() => {
+            setClaimTab('outcomes');
+            setOutcomeFilter(outcomeFilter === 'Declined' ? 'ALL' : 'Declined');
+          }}
+        />
+      </div>
+
+      <SurfaceCard className="overflow-hidden">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search claim ref, title, outcome, ref #, supplier..."
+        >
+          {claimTab === 'outcomes' && (
+            <select
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value as 'ALL' | ClaimOutcome | 'Pending')}
+              className="rounded-xl border border-[#D5DFEC] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
             >
-              <div className="flex items-center justify-between text-xs font-semibold text-emerald-700">
-                <span>Credit Added</span>
-                <BadgeDollarSign className="h-4 w-4" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-                {outcomeStats.creditCount}
-              </div>
-              <div className="text-[11px] font-mono-tabular text-[#64748B] mt-0.5">
-                Total credit: {outcomeStats.totalCreditAmount.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-              </div>
-            </button>
+              <option value="ALL">All Outcomes ({filteredClaims.length})</option>
+              <option value="Credit Added">Credit Added</option>
+              <option value="Replacement Issued">Replacement Issued</option>
+              <option value="Pending">Pending Outcome</option>
+              <option value="Declined">Declined</option>
+            </select>
+          )}
+        </TableToolbar>
 
-            <button
-              type="button"
-              onClick={() =>
-                setOutcomeFilter(outcomeFilter === 'Replacement Issued' ? 'ALL' : 'Replacement Issued')
-              }
-              className={`rounded-xl border p-4 text-left transition-all bg-white ${
-                outcomeFilter === 'Replacement Issued'
-                  ? 'border-[#1D5CF0] ring-2 ring-[#1D5CF0]/20'
-                  : 'border-[#E2E8F0] hover:border-[#93C5FD]'
-              }`}
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-[#1D5CF0]">
-                <span>Replacement Issued</span>
-                <PackageCheck className="h-4 w-4" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-                {outcomeStats.replacementCount}
-              </div>
-              <div className="text-[11px] font-mono-tabular text-[#64748B] mt-0.5">
-                {outcomeStats.totalReplacementUnits > 0
-                  ? `${outcomeStats.totalReplacementUnits.toLocaleString()} replacement unit${
-                      outcomeStats.totalReplacementUnits === 1 ? '' : 's'
-                    }`
-                  : 'Same-item unit replacement'}
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOutcomeFilter(outcomeFilter === 'Declined' ? 'ALL' : 'Declined')}
-              className={`rounded-xl border p-4 text-left transition-all bg-white ${
-                outcomeFilter === 'Declined'
-                  ? 'border-red-500 ring-2 ring-red-500/20'
-                  : 'border-[#E2E8F0] hover:border-red-300'
-              }`}
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-red-700">
-                <span>Declined</span>
-                <XCircle className="h-4 w-4" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-                {outcomeStats.declinedCount}
-              </div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">Claim rejected / declined</div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setOutcomeFilter(outcomeFilter === 'Pending' ? 'ALL' : 'Pending')}
-              className={`rounded-xl border p-4 text-left transition-all bg-white ${
-                outcomeFilter === 'Pending'
-                  ? 'border-amber-500 ring-2 ring-amber-500/20'
-                  : 'border-[#E2E8F0] hover:border-amber-300'
-              }`}
-            >
-              <div className="flex items-center justify-between text-xs font-semibold text-amber-700">
-                <span>Pending Outcome</span>
-                <AlertCircle className="h-4 w-4" />
-              </div>
-              <div className="mt-1.5 text-2xl font-bold font-mono-tabular text-[#0F172A]">
-                {outcomeStats.pendingCount}
-              </div>
-              <div className="text-[11px] text-[#64748B] mt-0.5">Awaiting final decision</div>
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-semibold text-[#475569]">Filter Outcomes:</span>
-              {(['ALL', 'Credit Added', 'Replacement Issued', 'Declined', 'Pending'] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => setOutcomeFilter(key)}
-                  className={`rounded-lg border px-2.5 py-1 font-medium transition-colors cursor-pointer ${
-                    outcomeFilter === key
-                      ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
-                      : 'border-[#CBD5E1] bg-white text-[#475569] hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  {key === 'ALL' ? `All Records (${filteredClaims.length})` : key === 'Pending' ? 'Pending Outcome' : key}
-                </button>
-              ))}
-            </div>
-            {onOpenSupplierCredits && outcomeStats.creditCount > 0 && (
-              <button
-                type="button"
-                onClick={onOpenSupplierCredits}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-semibold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-              >
-                <BadgeDollarSign className="h-3.5 w-3.5" />
-                View Supplier Credit Balances →
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
+        <div className="sf-table-scroll">
         {claimTab === 'outcomes' ? (
           <table className="w-full text-left border-collapse text-[13px]">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
-                <th className="px-4 py-2.5">Ticket Ref</th>
-                <th className="px-4 py-2.5">Item &amp; Claim Category</th>
-                <th className="px-4 py-2.5">Supplier</th>
-                <th className="px-4 py-2.5 text-right">Claimed</th>
-                <th className="px-4 py-2.5">Final Outcome</th>
-                <th className="px-4 py-2.5">Credit / Units &amp; Ref</th>
-                <th className="px-4 py-2.5">Outcome Notes &amp; Recorded By</th>
-                <th className="px-4 py-2.5">Case Status</th>
-                <th className="px-4 py-2.5 text-right">Actions</th>
+                <th className="px-5 py-3">Ticket Ref</th>
+                <th className="px-4 py-3">Item &amp; Claim Category</th>
+                <th className="px-4 py-3">Supplier</th>
+                <th className="px-4 py-3 text-right">Claimed</th>
+                <th className="px-4 py-3">Final Outcome</th>
+                <th className="px-4 py-3">Credit / Units &amp; Ref</th>
+                <th className="px-4 py-3">Outcome Notes &amp; Recorded By</th>
+                <th className="px-4 py-3">Case Status</th>
+                <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F5F9]">
+            <tbody className="divide-y divide-[#EEF2F6]">
               {displayedClaims.map((c) => {
                 const repl = getReplacementForClaim(c, claimReplacements);
                 const cred = supplierCredits.find((sc) => sc.claim_id === c.id && sc.status !== 'Superseded');
@@ -1036,20 +912,20 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
           </table>
         ) : (
           <table className="w-full text-left border-collapse text-[13px]">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
-                <th className="px-4 py-2.5">Ticket Ref</th>
-                <th className="px-4 py-2.5">Item &amp; Claim Category</th>
-                <th className="px-4 py-2.5">Supplier</th>
-                <th className="px-4 py-2.5">Priority</th>
-                <th className="px-4 py-2.5 text-right">Claim Amount</th>
-                <th className="px-4 py-2.5">Final Outcome</th>
-                <th className="px-4 py-2.5 text-right">Messages / Media</th>
-                <th className="px-4 py-2.5">Status</th>
-                <th className="px-4 py-2.5 text-right">Actions</th>
+                <th className="px-5 py-3">Ticket Ref</th>
+                <th className="px-4 py-3">Item &amp; Claim Category</th>
+                <th className="px-4 py-3">Supplier</th>
+                <th className="px-4 py-3">Priority</th>
+                <th className="px-4 py-3 text-right">Claim Amount</th>
+                <th className="px-4 py-3">Final Outcome</th>
+                <th className="px-4 py-3 text-right">Messages / Media</th>
+                <th className="px-4 py-3">Status</th>
+                <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F5F9]">
+            <tbody className="divide-y divide-[#EEF2F6]">
               {displayedClaims.map((c) => {
                 const msgs = messages.filter((m) => m.record_id === c.id);
                 const mediaCount =
@@ -1133,21 +1009,22 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
             </tbody>
           </table>
         )}
-      </div>
+        </div>
+      </SurfaceCard>
 
       {/* Raise Claim Ticket Modal (Importer Portal only) */}
       {canCreateClaim && showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between border-b border-[#EEF2F6] pb-3.5">
               <div className="flex items-center gap-2">
-                <AlertCircle className="h-5 w-5 text-[#1D5CF0]" />
+                <AlertCircle className="h-5 w-5 text-[#1660F6]" />
                 <h2 className="text-lg font-bold text-[#0F172A]">Raise Claim Ticket</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setShowCreateModal(false)}
-                className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A]"
+                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1455,21 +1332,13 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
                 {renderAttachmentBlock(ticketFiles)}
               </div>
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setShowCreateModal(false)}
-                  className="rounded-lg border border-[#CBD5E1] px-4 py-2 text-xs font-medium"
-                >
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EEF2F6]">
+                <SFButton variant="secondary" onClick={() => setShowCreateModal(false)}>
                   Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={Boolean(ticketUploadStatus)}
-                  className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-50"
-                >
+                </SFButton>
+                <SFButton type="submit" variant="primary" disabled={Boolean(ticketUploadStatus)}>
                   {ticketUploadStatus ? 'Uploading...' : 'Submit Claim Ticket'}
-                </button>
+                </SFButton>
               </div>
             </form>
           </div>
@@ -1478,9 +1347,9 @@ export const ClaimsView: React.FC<ClaimsViewProps> = ({
 
       {/* Ticket Detail & Threaded Messages with Image/Video Attachments */}
       {activeClaim && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#EEF2F6] pb-4">
               <div>
                 <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
                   <span className="font-mono-tabular font-bold text-[#0F172A]">{activeClaim.reference}</span>

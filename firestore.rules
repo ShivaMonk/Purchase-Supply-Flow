@@ -193,11 +193,17 @@ service cloud.firestore {
           profileSupplierHasPerm(p, 'quote', ['sales']) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['rfq_lines', 'amount', 'status', 'details', 'updated_at', 'updatedAt'])
         ) ||
-        // Action: Staff updating Payment record status/progress
+        // Action: Staff updating Payment record status/progress/allocations/reconciliation
         (
           existing().kind == 'Payment' &&
           profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'progress', 'amount', 'due', 'details', 'updated_at', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'progress', 'amount', 'due', 'details',
+            'invoice_date', 'invoice_documents', 'verified_allocations_by_tx',
+            'overpayment_reconciled', 'overpayment_reconciled_by',
+            'overpayment_reconciled_at', 'overpayment_reconciliation_note',
+            'overpayment_credit_id', 'updated_at', 'updatedAt'
+          ])
         );
     }
 
@@ -380,12 +386,17 @@ service cloud.firestore {
     }
 
     function canCreateSupplierCreditWithProfile(p) {
-      return profileIsImporterAdmin(p) || (
-        profileIsOwnSupplier(p, incoming().supplier_id) &&
-        profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
-        incoming().submitted_by_id == request.auth.uid &&
-        incoming().status == 'Pending Confirmation'
-      );
+      return profileIsImporterAdmin(p) ||
+        (
+          profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
+          incoming().submitted_by_id == request.auth.uid &&
+          incoming().status == 'Pending Confirmation'
+        ) || (
+          profileIsOwnSupplier(p, incoming().supplier_id) &&
+          profileSupplierHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts', 'sales', 'logistics']) &&
+          incoming().submitted_by_id == request.auth.uid &&
+          incoming().status == 'Pending Confirmation'
+        );
     }
 
     function canUpdateSupplierCreditWithProfile(p) {
@@ -563,12 +574,81 @@ service cloud.firestore {
 
     function canUpdatePaymentInstallmentWithProfile(p) {
       return profileIsImporterAdmin(p) ||
+        // Action: Authorised importer reversing a verified payment with mandatory reason
+        (
+          profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
+          (!('reversed' in existing()) || existing().reversed != true) &&
+          incoming().reversed == true &&
+          isReqStr(incoming(), 'reversal_reason', 3, 1000) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'reversed', 'reversed_by', 'reversed_at', 'reversal_reason', 'updatedAt'
+          ])
+        ) ||
+        // Action: Authorised importer attaching supplier receipt document(s) without modifying amounts
+        (
+          profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
+          (!('reversed' in existing()) || existing().reversed != true) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'supplier_receipt_docs', 'updatedAt'
+          ])
+        ) ||
+        // Action: Authorised own supplier confirming receipt of an active payment (separate status; never changes amounts)
         (
           profileIsOwnSupplier(p, existing().supplier_id) &&
           profileSupplierHasPerm(p, 'payment_confirm', ['sales']) &&
+          (!('reversed' in existing()) || existing().reversed != true) &&
           incoming().supplier_confirmed == true &&
           incoming().diff(existing()).affectedKeys().hasOnly([
             'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at', 'updatedAt'
+          ])
+        ) ||
+        // Action: Authorised own supplier attaching receipt document(s) to an existing active payment
+        (
+          profileIsOwnSupplier(p, existing().supplier_id) &&
+          (
+            profileSupplierHasPerm(p, 'payment_confirm', ['sales']) ||
+            profileSupplierHasPerm(p, 'files', ['sales', 'logistics'])
+          ) &&
+          (!('reversed' in existing()) || existing().reversed != true) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'supplier_receipt_docs', 'updatedAt'
+          ])
+        );
+    }
+
+    function canReadPaymentSubmissionWithProfile(p) {
+      return profileStaffHasPerm(p, 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+        profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+        profileStaffHasPerm(p, 'claims', ['admin', 'purchasing', 'accounts']) ||
+        (profileIsSupplier(p) && (resource == null || existing().supplier_id == p.supplier_id));
+    }
+
+    function canCreatePaymentSubmissionWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+        (
+          profileIsOwnSupplier(p, incoming().supplier_id) &&
+          (
+            profileSupplierHasPerm(p, 'payment_confirm', ['sales']) ||
+            profileSupplierHasPerm(p, 'files', ['sales', 'logistics']) ||
+            profileSupplierHasPerm(p, 'customs', ['sales', 'logistics'])
+          )
+        );
+    }
+
+    function canUpdatePaymentSubmissionWithProfile(p) {
+      return profileIsImporterAdmin(p) ||
+        (
+          profileStaffHasPerm(p, 'payment_write', ['admin', 'purchasing', 'accounts']) &&
+          existing().status == 'Pending Review' &&
+          incoming().status in ['Approved', 'Rejected', 'Attached'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'reference', 'title', 'po_id', 'po_ref',
+            'payment_record_id', 'invoice_ref', 'target_installment_id',
+            'currency', 'amount', 'invoice_date', 'due_date',
+            'payment_date', 'payment_method', 'notes',
+            'reviewed_by', 'reviewed_at', 'review_notes',
+            'approved_record_id', 'approved_installment_id', 'updatedAt'
           ])
         );
     }
@@ -1085,12 +1165,28 @@ service cloud.firestore {
       return data.keys().hasOnly([
           'id', 'kind', 'reference', 'title', 'supplier_id', 'status', 'currency',
           'progress', 'amount', 'due', 'eta', 'details', 'sf21_purchase_order',
+          'invoice_date', 'invoice_documents', 'approved_by', 'approved_at',
+          'source_submission_id', 'verified_allocations_by_tx',
+          'overpayment_reconciled', 'overpayment_reconciled_by',
+          'overpayment_reconciled_at', 'overpayment_reconciliation_note',
+          'overpayment_credit_id',
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         isOptStr(data, 'due', 40) &&
         isOptStr(data, 'eta', 40) &&
         isOptStr(data, 'details', 4000) &&
-        isOptStr(data, 'sf21_purchase_order', 128);
+        isOptStr(data, 'sf21_purchase_order', 128) &&
+        isOptStr(data, 'invoice_date', 40) &&
+        isOptMapList(data, 'invoice_documents', 15) &&
+        isOptStr(data, 'approved_by', 120) &&
+        isOptStr(data, 'approved_at', 64) &&
+        isOptStr(data, 'source_submission_id', 128) &&
+        (!('verified_allocations_by_tx' in data) || (data.verified_allocations_by_tx is map && data.verified_allocations_by_tx.size() <= 100)) &&
+        isOptBool(data, 'overpayment_reconciled') &&
+        isOptStr(data, 'overpayment_reconciled_by', 120) &&
+        isOptStr(data, 'overpayment_reconciled_at', 64) &&
+        isOptStr(data, 'overpayment_reconciliation_note', 1000) &&
+        isOptStr(data, 'overpayment_credit_id', 128);
     }
 
     function isValidClaimRecord(data) {
@@ -1261,9 +1357,15 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'id', 'payment_record_id', 'po_id', 'supplier_id', 'payment_ref',
-          'paid_on', 'method', 'currency', 'amount', 'notes', 'confirmation_images',
-          'recorded_by', 'recorded_at', 'supplier_confirmed', 'supplier_confirmed_by',
-          'supplier_confirmed_at', 'createdAt', 'updatedAt'
+          'paid_on', 'method', 'currency', 'amount',
+          'allocations', 'applied_amount', 'unallocated_amount',
+          'overpayment_resolution', 'unallocated_credit_id',
+          'notes', 'confirmation_images', 'supplier_receipt_docs',
+          'source_submission_id', 'submission_idempotency_key',
+          'recorded_by', 'recorded_at', 'verified_by', 'verified_at',
+          'supplier_confirmed', 'supplier_confirmed_by', 'supplier_confirmed_at',
+          'reversed', 'reversed_by', 'reversed_at', 'reversal_reason',
+          'createdAt', 'updatedAt'
         ]) &&
         data.id == installmentId &&
         isReqStr(data, 'payment_record_id', 1, 128) && isValidId(data.payment_record_id) &&
@@ -1274,13 +1376,107 @@ service cloud.firestore {
         isReqStr(data, 'method', 1, 80) &&
         data.currency in ['USD', 'NZD', 'CNY'] &&
         isReqStr(data, 'amount', 1, 32) &&
+        isOptMapList(data, 'allocations', 20) &&
+        isOptStr(data, 'applied_amount', 32) &&
+        isOptStr(data, 'unallocated_amount', 32) &&
+        (!('overpayment_resolution' in data) || data.overpayment_resolution in ['none', 'allocated_to_invoices', 'unallocated_credit']) &&
+        isOptStr(data, 'unallocated_credit_id', 128) &&
         isOptStr(data, 'notes', 1000) &&
-        isOptMapList(data, 'confirmation_images', 10) &&
+        isOptMapList(data, 'confirmation_images', 15) &&
+        isOptMapList(data, 'supplier_receipt_docs', 15) &&
+        isOptStr(data, 'source_submission_id', 128) &&
+        isOptStr(data, 'submission_idempotency_key', 128) &&
         isReqStr(data, 'recorded_by', 1, 120) &&
         isReqStr(data, 'recorded_at', 1, 64) &&
+        isOptStr(data, 'verified_by', 120) &&
+        isOptStr(data, 'verified_at', 64) &&
         isOptBool(data, 'supplier_confirmed') &&
         isOptStr(data, 'supplier_confirmed_by', 120) &&
         isOptStr(data, 'supplier_confirmed_at', 64) &&
+        isOptBool(data, 'reversed') &&
+        isOptStr(data, 'reversed_by', 120) &&
+        isOptStr(data, 'reversed_at', 64) &&
+        isOptStr(data, 'reversal_reason', 1000) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentSubmission(data, submissionId) {
+      return data.keys().hasAll([
+          'id', 'supplier_id', 'submission_type', 'status', 'reference',
+          'currency', 'amount', 'extraction_status', 'documents',
+          'submitted_by', 'submitted_by_id', 'submitted_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'supplier_id', 'submission_type', 'status',
+          'po_id', 'po_ref', 'payment_record_id', 'invoice_ref',
+          'target_installment_id', 'reference', 'title', 'currency', 'amount',
+          'invoice_date', 'due_date', 'payment_date', 'payment_method', 'notes',
+          'extraction_status', 'extraction_summary', 'extracted_fields',
+          'documents', 'submitted_by', 'submitted_by_id', 'submitted_at',
+          'reviewed_by', 'reviewed_at', 'review_notes',
+          'approved_record_id', 'approved_installment_id', 'idempotency_key',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == submissionId &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        data.submission_type in ['invoice', 'payment_receipt'] &&
+        data.status in ['Pending Review', 'Approved', 'Rejected', 'Attached'] &&
+        isOptStr(data, 'po_id', 128) &&
+        isOptStr(data, 'po_ref', 120) &&
+        isOptStr(data, 'payment_record_id', 128) &&
+        isOptStr(data, 'invoice_ref', 120) &&
+        isOptStr(data, 'target_installment_id', 128) &&
+        isReqStr(data, 'reference', 1, 120) &&
+        isOptStr(data, 'title', 240) &&
+        data.currency in ['USD', 'NZD', 'CNY'] &&
+        isReqStr(data, 'amount', 1, 32) &&
+        isOptStr(data, 'invoice_date', 40) &&
+        isOptStr(data, 'due_date', 40) &&
+        isOptStr(data, 'payment_date', 40) &&
+        isOptStr(data, 'payment_method', 80) &&
+        isOptStr(data, 'notes', 1500) &&
+        data.extraction_status in ['extracted', 'partial', 'manual_required'] &&
+        isOptStr(data, 'extraction_summary', 500) &&
+        (!('extracted_fields' in data) || (data.extracted_fields is map && data.extracted_fields.size() <= 16)) &&
+        data.documents is list && data.documents.size() >= 1 && data.documents.size() <= 15 && data.documents[0] is map &&
+        isReqStr(data, 'submitted_by', 1, 120) &&
+        isReqStr(data, 'submitted_by_id', 1, 128) &&
+        isReqStr(data, 'submitted_at', 1, 64) &&
+        isOptStr(data, 'reviewed_by', 120) &&
+        isOptStr(data, 'reviewed_at', 64) &&
+        isOptStr(data, 'review_notes', 1000) &&
+        isOptStr(data, 'approved_record_id', 128) &&
+        isOptStr(data, 'approved_installment_id', 128) &&
+        isOptStr(data, 'idempotency_key', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentDedupKey(data, dedupKey) {
+      return data.keys().hasAll([
+          'id', 'key_type', 'supplier_id', 'target_id', 'status',
+          'created_at', 'updated_at', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'key_type', 'supplier_id', 'reference', 'target_id',
+          'primary_record_id', 'applied_amount', 'unallocated_amount',
+          'unallocated_credit_id', 'status', 'created_at', 'updated_at',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id == dedupKey &&
+        data.key_type in ['submission_idem', 'payment_idem', 'payment_ref', 'invoice_ref'] &&
+        isReqStr(data, 'supplier_id', 1, 128) && isValidId(data.supplier_id) &&
+        isOptStr(data, 'reference', 120) &&
+        isReqStr(data, 'target_id', 1, 128) &&
+        isOptStr(data, 'primary_record_id', 128) &&
+        isOptStr(data, 'applied_amount', 32) &&
+        isOptStr(data, 'unallocated_amount', 32) &&
+        isOptStr(data, 'unallocated_credit_id', 128) &&
+        data.status in ['active', 'reversed'] &&
+        isReqStr(data, 'created_at', 1, 64) &&
+        isReqStr(data, 'updated_at', 1, 64) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -2179,6 +2375,113 @@ service cloud.firestore {
     }
 
     // =========================================================================
+    // 9B. SUPPLIER PAYMENT SUBMISSIONS (NEEDS REVIEW QUEUE)
+    // =========================================================================
+
+    match /payment_submissions/{submissionId} {
+      allow get: if isEmailVerified() && isValidId(submissionId) && (
+        isBootstrapAdmin() ||
+        (hasProfile() && canReadPaymentSubmissionWithProfile(myProfile()))
+      );
+      allow list: if isBootstrapAdmin() ||
+        (
+          hasProfile() && (
+            profileStaffHasPerm(myProfile(), 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+            profileStaffHasPerm(myProfile(), 'claims', ['admin', 'purchasing', 'accounts']) ||
+            (profileIsSupplier(myProfile()) && existing().supplier_id == myProfile().supplier_id)
+          )
+        );
+
+      allow create: if isEmailVerified() &&
+        isValidId(submissionId) &&
+        isValidPaymentSubmission(incoming(), submissionId) &&
+        incoming().status == 'Pending Review' &&
+        incoming().submitted_by_id == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canCreatePaymentSubmissionWithProfile(myProfile()))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(submissionId) &&
+        isValidPaymentSubmission(incoming(), submissionId) &&
+        incoming().id == existing().id &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().submission_type == existing().submission_type &&
+        incoming().submitted_by_id == existing().submitted_by_id &&
+        incoming().submitted_at == existing().submitted_at &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && canUpdatePaymentSubmissionWithProfile(myProfile()))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(submissionId) && isImporterAdmin();
+    }
+
+    // =========================================================================
+    // 9C. PAYMENT BACKEND DEDUP & IDEMPOTENCY KEYS
+    // =========================================================================
+
+    match /payment_dedup_keys/{dedupKey} {
+      allow get: if isEmailVerified() && isValidId(dedupKey) && (
+        isBootstrapAdmin() ||
+        (hasProfile() && (
+          profileStaffHasPerm(myProfile(), 'payment_view', ['admin', 'purchasing', 'accounts']) ||
+          profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+          (profileIsSupplier(myProfile()) && (resource == null || existing().supplier_id == myProfile().supplier_id))
+        ))
+      );
+      allow list: if isBootstrapAdmin() ||
+        (hasProfile() && profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']) && existing().supplier_id is string);
+
+      allow create: if isEmailVerified() &&
+        isValidId(dedupKey) &&
+        isValidPaymentDedupKey(incoming(), dedupKey) &&
+        incoming().status == 'active' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && (
+            profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']) ||
+            (
+              incoming().key_type == 'submission_idem' &&
+              profileIsOwnSupplier(myProfile(), incoming().supplier_id) &&
+              (
+                profileSupplierHasPerm(myProfile(), 'payment_confirm', ['sales']) ||
+                profileSupplierHasPerm(myProfile(), 'files', ['sales', 'logistics']) ||
+                profileSupplierHasPerm(myProfile(), 'customs', ['sales', 'logistics'])
+              )
+            )
+          ))
+        );
+
+      allow update: if isEmailVerified() &&
+        isValidId(dedupKey) &&
+        isValidPaymentDedupKey(incoming(), dedupKey) &&
+        incoming().id == existing().id &&
+        incoming().key_type == existing().key_type &&
+        incoming().supplier_id == existing().supplier_id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'target_id', 'primary_record_id', 'updated_at', 'updatedAt'
+        ]) &&
+        (
+          isBootstrapAdmin() ||
+          (hasProfile() && profileStaffHasPerm(myProfile(), 'payment_write', ['admin', 'purchasing', 'accounts']))
+        );
+
+      allow delete: if isEmailVerified() && isValidId(dedupKey) && isImporterAdmin();
+    }
+
+    // =========================================================================
     // 10. WORKFLOW ALERTS
     // =========================================================================
 
@@ -2310,7 +2613,7 @@ service cloud.firestore {
         isValidSupplierCredit(incoming(), creditId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        exists(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
+        existsAfter(/databases/$(database)/documents/records/$(incoming().claim_id)) &&
         (
           isBootstrapAdmin() ||
           (hasProfile() && canCreateSupplierCreditWithProfile(myProfile()))

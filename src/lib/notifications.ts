@@ -10,10 +10,12 @@ import type {
   MessageItem,
   NavPage,
   PaymentInstallment,
+  PaymentSubmission,
   SFRecord,
   ShipmentAllocation,
   SupplierCreditRecord,
 } from './types';
+import { isPaymentTransactionActive } from './paymentEngine';
 
 export const TAB_SEEN_STORAGE_PREFIX = 'sf_tab_last_seen_v1_';
 export const DEFAULT_UNSEEN_ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
@@ -180,6 +182,7 @@ export interface ComputeTabNotificationsParams {
   allocations: ShipmentAllocation[];
   customDocs: CustomDocument[];
   paymentInstallments: PaymentInstallment[];
+  paymentSubmissions?: PaymentSubmission[];
   freightQuotes: FreightQuote[];
   supplierCredits: SupplierCreditRecord[];
   alerts: AlertItem[];
@@ -202,6 +205,7 @@ export function computeTabNotifications(
     allocations,
     customDocs,
     paymentInstallments,
+    paymentSubmissions = [],
     freightQuotes,
     supplierCredits,
     alerts,
@@ -327,13 +331,16 @@ export function computeTabNotifications(
   ).length;
 
   const unconfirmedPaymentReceiptsCount = paymentInstallments.filter(
-    (i) => !i.supplier_confirmed,
+    (i) => isPaymentTransactionActive(i) && !i.supplier_confirmed,
   ).length;
   const unpaidPaymentRecordsCount = paymentRecords.filter((p) =>
     ['Due', 'Part Paid', 'Overdue'].includes(p.status),
   ).length;
+  const pendingPaymentSubmissionsCount = paymentSubmissions.filter(
+    (s) => s.status === 'Pending Review',
+  ).length;
   const paymentsActionCount = isStaff
-    ? unpaidPaymentRecordsCount + (unconfirmedPaymentReceiptsCount > 0 ? 0 : 0)
+    ? unpaidPaymentRecordsCount + pendingPaymentSubmissionsCount
     : unconfirmedPaymentReceiptsCount;
 
   const openClaimsCount = claimRecords.filter(
@@ -354,7 +361,7 @@ export function computeTabNotifications(
       }
     }
     for (const inst of paymentInstallments) {
-      if (inst.method === 'Credit Note Offset') {
+      if (isPaymentTransactionActive(inst) && inst.method === 'Credit Note Offset') {
         const amt = Number(inst.amount || 0);
         if (Number.isFinite(amt) && amt > 0) {
           const key = `${inst.supplier_id}::${inst.currency}`;

@@ -26,6 +26,7 @@ import {
   type ShipmentsWorkflowTab,
 } from '../lib/procurementWorkflow';
 import { buildRemainingTasks, type RemainingTaskItem } from '../lib/remainingTasks';
+import { computeInvoicePaymentSummary } from '../lib/paymentEngine';
 import { formatCalendarDate } from '../lib/timezone';
 import type {
   ActivityEntry,
@@ -40,6 +41,13 @@ import type {
   ShipmentAllocation,
   Supplier,
 } from '../lib/types';
+import {
+  PageHeader,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+} from './ui/SupplyFlowUI';
 
 export type DashboardTargetPage =
   | 'Dashboard'
@@ -101,21 +109,6 @@ function formatCompactMoney(value: number): string {
 function formatDisplayEta(eta?: string): string {
   if (!eta) return 'TBD';
   return formatCalendarDate(eta);
-}
-
-function shipmentStatusStyle(status: string): string {
-  const s = (status || '').toLowerCase();
-  if (s === 'in transit') return 'bg-blue-50 text-blue-700 border border-blue-200/80';
-  if (s === 'booked' || s === 'ready to ship' || s === 'confirmed') {
-    return 'bg-emerald-50 text-emerald-700 border border-emerald-200/80';
-  }
-  if (s === 'delivered' || s === 'completed' || s === 'cleared') {
-    return 'bg-teal-50 text-teal-700 border border-teal-200/80';
-  }
-  if (s === 'in production' || s === 'pending') {
-    return 'bg-amber-50 text-amber-700 border border-amber-200/80';
-  }
-  return 'bg-slate-100 text-slate-700 border border-slate-200';
 }
 
 export function DashboardView({
@@ -223,11 +216,8 @@ export function DashboardView({
     let unpaidTotal = 0;
     let unpaidCount = 0;
     for (const pay of payments) {
-      const total = Number(pay.amount || 0);
-      const paid = paymentInstallments
-        .filter((i) => i.payment_record_id === pay.id)
-        .reduce((s, i) => s + Number(i.amount || 0), 0);
-      const bal = Math.max(0, total - paid);
+      const summary = computeInvoicePaymentSummary(pay, paymentInstallments);
+      const bal = Number(summary.balanceDueCents) / 100;
       if (bal > 0.01) {
         unpaidTotal += bal;
         unpaidCount += 1;
@@ -550,248 +540,147 @@ export function DashboardView({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       {/* Top Title & Action Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-[26px] leading-tight font-bold text-[#0F172A]">Dashboard</h1>
-          <p className="mt-0.5 text-sm text-slate-500">
-            {orgTitle} — {isStaff ? 'Import Operations' : 'Supplier Operations'}
-          </p>
-        </div>
+      <PageHeader
+        title="Dashboard"
+        subtitle={`${orgTitle} — ${isStaff ? 'Import Operations' : 'Supplier Operations'}`}
+        actions={
+          <>
+            <div className="relative inline-flex items-center">
+              <Calendar className="pointer-events-none absolute left-3 h-4 w-4 text-[#64748B]" />
+              <select
+                aria-label="Filter dashboard period"
+                value={dateRange}
+                onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
+                className="appearance-none rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-8 py-2 text-xs font-semibold text-[#334155] hover:border-[#94A3B8] cursor-pointer"
+              >
+                <option value="all">{dateRangeLabels.all}</option>
+                <option value="30d">{dateRangeLabels['30d']}</option>
+                <option value="90d">{dateRangeLabels['90d']}</option>
+              </select>
+              <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#94A3B8]" />
+            </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Date Range Filter */}
-          <div className="relative inline-flex items-center">
-            <Calendar className="pointer-events-none absolute left-3 h-4 w-4 text-slate-500" />
-            <select
-              aria-label="Filter dashboard period"
-              value={dateRange}
-              onChange={(e) => setDateRange(e.target.value as DateRangeKey)}
-              className="appearance-none rounded-lg border border-slate-200 bg-white pl-9 pr-8 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:border-slate-300 cursor-pointer"
-            >
-              <option value="all">{dateRangeLabels.all}</option>
-              <option value="30d">{dateRangeLabels['30d']}</option>
-              <option value="90d">{dateRangeLabels['90d']}</option>
-            </select>
-            <ChevronDown className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-slate-400" />
-          </div>
+            {isImporterAdmin && isStaff && onPreviewSupplier && suppliers.length > 0 && (
+              <SFButton variant="outlineBlue" onClick={onPreviewSupplier}>
+                <Eye className="h-3.5 w-3.5" /> Preview Supplier View
+              </SFButton>
+            )}
 
-          {isImporterAdmin && isStaff && onPreviewSupplier && suppliers.length > 0 && (
-            <button
-              type="button"
-              onClick={onPreviewSupplier}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-blue-100 whitespace-nowrap cursor-pointer"
-            >
-              <Eye className="h-3.5 w-3.5" /> Preview Supplier View
-            </button>
-          )}
+            {isImporterAdmin && isStaff && (
+              <SFButton variant="secondary" onClick={() => onNavigate('Settings')}>
+                <Database className="h-3.5 w-3.5 text-[#1660F6]" /> Test Data Settings
+              </SFButton>
+            )}
 
-          {isImporterAdmin && isStaff && (
-            <button
-              type="button"
-              onClick={() => onNavigate('Settings')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs whitespace-nowrap cursor-pointer"
-            >
-              <Database className="h-3.5 w-3.5 text-[#1D5CF0]" /> Test Data Settings
-            </button>
-          )}
+            {isStaff && (
+              <SFButton variant="secondary" onClick={() => onNavigate('Landed Cost')}>
+                <Calculator className="h-3.5 w-3.5 text-[#1660F6]" /> Landed Cost
+              </SFButton>
+            )}
 
-          {isStaff && (
-            <button
-              type="button"
-              onClick={() => onNavigate('Landed Cost')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs whitespace-nowrap cursor-pointer"
-            >
-              <Calculator className="h-3.5 w-3.5 text-[#1D5CF0]" /> Landed Cost
-            </button>
-          )}
+            {isStaff && canApprove && (
+              <SFButton variant="outlineBlue" onClick={onOpenConsolidator}>
+                Consolidate PO
+              </SFButton>
+            )}
 
-          {isStaff && canApprove && (
-            <button
-              type="button"
-              onClick={onOpenConsolidator}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-xs whitespace-nowrap cursor-pointer"
-            >
-              Consolidate PO
-            </button>
-          )}
-
-          {isStaff && canCreateRfq && (
-            <button
-              type="button"
-              onClick={onNewRFQ}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] shadow-xs whitespace-nowrap cursor-pointer"
-            >
-              <Plus className="h-4 w-4" /> New RFQ
-            </button>
-          )}
-        </div>
-      </div>
+            {isStaff && canCreateRfq && (
+              <SFButton variant="primary" onClick={onNewRFQ}>
+                <Plus className="h-4 w-4" /> New RFQ
+              </SFButton>
+            )}
+          </>
+        }
+      />
 
       {/* Row 1: 6-Card KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
-        {/* 1. Open POs */}
-        <button
-          type="button"
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+        <SummaryCard
+          label={isStaff ? 'Open POs' : 'Assigned POs'}
+          value={openPOs.length}
+          sublabel={`${pos.length} total orders`}
+          icon={<ShoppingCart className="h-5 w-5" />}
+          tone="blue"
           onClick={() => onNavigate('Purchase Orders')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#2563EB] text-white shadow-xs">
-            <ShoppingCart className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">
-              {isStaff ? 'Open POs' : 'Assigned POs'}
-            </div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {openPOs.length}
-            </div>
-            <div className="mt-1 text-[11px] font-medium text-emerald-600 truncate">
-              ▲ {pos.length} total orders
-            </div>
-          </div>
-        </button>
-
-        {/* 2. At-Risk POs / Needs Confirmation */}
-        <button
-          type="button"
+        />
+        <SummaryCard
+          label={isStaff ? 'At-Risk POs' : 'Action Needed'}
+          value={atRiskPOs.length}
+          sublabel={
+            <span className={atRiskPOs.length > 0 ? 'text-rose-600 font-medium' : 'text-emerald-700 font-medium'}>
+              {atRiskPOs.length > 0 ? 'Needs confirmation' : 'All confirmed'}
+            </span>
+          }
+          icon={<AlertTriangle className="h-5 w-5" />}
+          tone={atRiskPOs.length > 0 ? 'amber' : 'emerald'}
           onClick={() => onNavigate('Purchase Orders')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-amber-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#F59E0B] text-white shadow-xs">
-            <AlertTriangle className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">
-              {isStaff ? 'At-Risk POs' : 'Action Needed'}
-            </div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {atRiskPOs.length}
-            </div>
-            <div
-              className={`mt-1 text-[11px] font-medium truncate ${
-                atRiskPOs.length > 0 ? 'text-rose-600' : 'text-emerald-600'
-              }`}
-            >
-              {atRiskPOs.length > 0 ? '▲ Needs confirmation' : 'All confirmed'}
-            </div>
-          </div>
-        </button>
-
-        {/* 3. Open Claims */}
-        <button
-          type="button"
+        />
+        <SummaryCard
+          label="Open Claims"
+          value={openClaims.length}
+          sublabel={`${resolvedClaimsCount} resolved`}
+          icon={<ShieldCheck className="h-5 w-5" />}
+          tone={openClaims.length > 0 ? 'rose' : 'emerald'}
           onClick={() => onNavigate('Claims')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16A34A] text-white shadow-xs">
-            <ShieldCheck className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">Open Claims</div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {openClaims.length}
-            </div>
-            <div className="mt-1 text-[11px] font-medium text-emerald-600 truncate">
-              {resolvedClaimsCount} resolved
-            </div>
-          </div>
-        </button>
-
-        {/* 4. AP Due (30d) / Receivables */}
-        <button
-          type="button"
+        />
+        <SummaryCard
+          label={isStaff ? 'AP Due (30d)' : 'Balance Due'}
+          value={formatCompactMoney(apDueSummary.unpaidTotal)}
+          sublabel={`${apDueSummary.unpaidCount} open balance`}
+          icon={<Wallet className="h-5 w-5" />}
+          tone="blue"
           onClick={() => onNavigate('Payments')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-violet-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#7C3AED] text-white shadow-xs">
-            <Wallet className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">
-              {isStaff ? 'AP Due (30d)' : 'Balance Due'}
-            </div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {formatCompactMoney(apDueSummary.unpaidTotal)}
-            </div>
-            <div className="mt-1 text-[11px] font-medium text-emerald-600 truncate">
-              {apDueSummary.unpaidCount} open balance
-            </div>
-          </div>
-        </button>
-
-        {/* 5. Customs Pending */}
-        <button
-          type="button"
-          onClick={() => onNavigate('Custom Docs')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-blue-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#2563EB] text-white shadow-xs">
-            <FileCheck2 className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">Customs Pending</div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {customsPendingDocs.length}
-            </div>
-            <div
-              className={`mt-1 text-[11px] font-semibold truncate ${
-                customsPendingDocs.length > 0 ? 'text-amber-700' : 'text-emerald-600'
-              }`}
-            >
+        />
+        <SummaryCard
+          label="Customs Pending"
+          value={customsPendingDocs.length}
+          sublabel={
+            <span className={customsPendingDocs.length > 0 ? 'text-amber-700 font-medium' : 'text-emerald-700 font-medium'}>
               {customsCorrectionsCount > 0
                 ? `${customsCorrectionsCount} correction needed`
                 : customsPendingDocs.length > 0
-                ? 'Needs Action'
+                ? 'Needs action'
                 : 'All cleared'}
-            </div>
-          </div>
-        </button>
-
-        {/* 6. Open RFQs / RFQs to Quote */}
-        <button
-          type="button"
+            </span>
+          }
+          icon={<FileCheck2 className="h-5 w-5" />}
+          tone={customsCorrectionsCount > 0 ? 'rose' : customsPendingDocs.length > 0 ? 'amber' : 'emerald'}
+          onClick={() => onNavigate('Custom Docs')}
+        />
+        <SummaryCard
+          label={isStaff ? 'Open RFQs' : 'RFQs to Quote'}
+          value={openRFQs.length}
+          sublabel={
+            isStaff
+              ? quotedRfqsReady > 0
+                ? `${quotedRfqsReady} quoted`
+                : 'Awaiting quotes'
+              : openRFQs.length > 0
+              ? 'Submit pricing'
+              : 'All quoted'
+          }
+          icon={<ClipboardList className="h-5 w-5" />}
+          tone="emerald"
           onClick={() => onNavigate('RFQs')}
-          className="group flex items-start gap-3.5 rounded-xl border border-slate-200/90 bg-white p-4 text-left shadow-[0_1px_2px_rgba(15,23,42,0.04)] hover:border-emerald-300 hover:shadow-sm transition-all cursor-pointer"
-        >
-          <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#16A34A] text-white shadow-xs">
-            <ClipboardList className="h-5 w-5" />
-          </div>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-slate-600 truncate">
-              {isStaff ? 'Open RFQs' : 'RFQs to Quote'}
-            </div>
-            <div className="mt-0.5 text-2xl font-bold font-mono-tabular text-[#0F172A] leading-tight">
-              {openRFQs.length}
-            </div>
-            <div className="mt-1 text-[11px] font-semibold text-amber-700 truncate">
-              {isStaff
-                ? quotedRfqsReady > 0
-                  ? `${quotedRfqsReady} quoted`
-                  : 'Awaiting quotes'
-                : openRFQs.length > 0
-                ? 'Submit pricing'
-                : 'All quoted'}
-            </div>
-          </div>
-        </button>
+        />
       </div>
 
       {/* Live Connected Procurement Pipeline Strip */}
-      <div className="rounded-xl border border-slate-200/90 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+      <SurfaceCard className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#EEF2F6]">
           <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-[#1D5CF0]" />
+            <Layers className="h-4 w-4 text-[#1660F6]" />
             <h2 className="text-sm font-bold text-[#0F172A]">
               {isStaff ? 'Live Import Procurement Pipeline' : 'Live Supplier Fulfillment Pipeline'}
             </h2>
           </div>
-          <span className="text-[11px] font-medium text-slate-500">
+          <span className="text-[11px] font-medium text-[#64748B]">
             Synchronised across RFQs, Purchase Orders, Ready-to-Ship &amp; Containers
           </span>
         </div>
-        <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
+        <div className="mt-3.5 grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2.5">
           {(isStaff
             ? [
                 { label: 'Active Products', count: activeProductsCount, tone: 'blue', onClick: () => onNavigate('Products') },
@@ -800,7 +689,7 @@ export function DashboardView({
                 { label: 'In Production SKUs', count: pipelineMetrics.productsInProduction, tone: 'amber', onClick: () => onNavigate('Purchase Orders') },
                 { label: 'Ready to Ship', count: pipelineMetrics.productsAwaitingConsolidation, tone: 'emerald', onClick: () => jumpToShipments('ready') },
                 { label: 'Containers Planning', count: pipelineMetrics.containersInPlanning, tone: 'blue', onClick: () => jumpToShipments('planning') },
-                { label: 'Containers In Transit', count: pipelineMetrics.containersInTransit, tone: 'violet', onClick: () => jumpToShipments('in_transit') },
+                { label: 'Containers In Transit', count: pipelineMetrics.containersInTransit, tone: 'blue', onClick: () => jumpToShipments('in_transit') },
                 { label: 'Pending Landed Costs', count: pendingLandedCostsCount, tone: 'amber', onClick: () => onNavigate('Landed Cost') },
               ]
             : [
@@ -811,29 +700,25 @@ export function DashboardView({
                 { label: 'Ready to Ship', count: pipelineMetrics.productsAwaitingConsolidation, tone: 'emerald', onClick: () => jumpToShipments('ready') },
                 { label: 'Container Planning', count: pipelineMetrics.containersInPlanning, tone: 'blue', onClick: () => jumpToShipments('planning') },
                 { label: 'Ready for Dispatch', count: pipelineMetrics.containersReadyForDispatch, tone: 'emerald', onClick: () => jumpToShipments('confirmed') },
-                { label: 'In Transit / Delivered', count: pipelineMetrics.containersInTransit + pipelineMetrics.deliveredShipments, tone: 'teal', onClick: () => jumpToShipments('in_transit') },
+                { label: 'In Transit / Delivered', count: pipelineMetrics.containersInTransit + pipelineMetrics.deliveredShipments, tone: 'emerald', onClick: () => jumpToShipments('in_transit') },
               ]
           ).map((item) => (
             <button
               key={item.label}
               type="button"
               onClick={item.onClick}
-              className="flex items-center justify-between gap-2 rounded-lg border border-slate-200/80 bg-[#F8FAFC] px-3 py-2 text-left hover:border-blue-300 hover:bg-blue-50/40 transition-colors cursor-pointer"
+              className="flex items-center justify-between gap-2 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2.5 text-left hover:border-[#93C5FD] hover:bg-[#EFF6FF]/50 transition-colors cursor-pointer"
             >
-              <span className="text-[11px] font-semibold text-slate-600 leading-tight">{item.label}</span>
+              <span className="text-[11px] font-semibold text-[#475569] leading-tight">{item.label}</span>
               <span
                 className={`font-mono-tabular text-sm font-bold ${
                   item.count === 0
-                    ? 'text-slate-400'
+                    ? 'text-[#94A3B8]'
                     : item.tone === 'emerald'
-                    ? 'text-emerald-700'
+                    ? 'text-[#15803D]'
                     : item.tone === 'amber'
-                    ? 'text-amber-700'
-                    : item.tone === 'violet'
-                    ? 'text-violet-700'
-                    : item.tone === 'teal'
-                    ? 'text-teal-700'
-                    : 'text-[#1D5CF0]'
+                    ? 'text-[#B45309]'
+                    : 'text-[#1660F6]'
                 }`}
               >
                 {item.count}
@@ -841,21 +726,21 @@ export function DashboardView({
             </button>
           ))}
         </div>
-      </div>
+      </SurfaceCard>
 
-      {/* Row 2: Order Status Overview + Upcoming Shipments (NO PO Lifecycle Funnel) */}
+      {/* Row 2: Order Status Overview + Upcoming Shipments */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
         {/* Order Status Overview Donut Card */}
-        <div className="lg:col-span-5 rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between">
+        <SurfaceCard className="lg:col-span-5 p-5 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2 pb-3">
             <div className="flex items-center gap-2">
-              <PieChart className="h-4 w-4 text-[#1D5CF0]" />
+              <PieChart className="h-4 w-4 text-[#1660F6]" />
               <h2 className="text-[15px] font-bold text-[#0F172A]">Order Status Overview</h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('Purchase Orders')}
-              className="text-xs font-semibold text-[#1D5CF0] hover:underline cursor-pointer"
+              className="text-xs font-semibold text-[#1660F6] hover:underline cursor-pointer"
             >
               View Orders
             </button>
@@ -956,27 +841,27 @@ export function DashboardView({
               ))}
             </div>
           </div>
-        </div>
+        </SurfaceCard>
 
         {/* Upcoming Shipments Card */}
-        <div className="lg:col-span-7 rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col">
+        <SurfaceCard className="lg:col-span-7 p-5 flex flex-col">
           <div className="flex items-center justify-between gap-2 pb-3">
             <div className="flex items-center gap-2">
-              <Ship className="h-4 w-4 text-[#1D5CF0]" />
+              <Ship className="h-4 w-4 text-[#1660F6]" />
               <h2 className="text-[15px] font-bold text-[#0F172A]">Upcoming Shipments</h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('Shipments')}
-              className="text-xs font-semibold text-[#1D5CF0] hover:underline cursor-pointer"
+              className="text-xs font-semibold text-[#1660F6] hover:underline cursor-pointer"
             >
               View All
             </button>
           </div>
 
-          <div className="overflow-x-auto flex-1">
+          <div className="sf-table-scroll flex-1">
             <table className="w-full text-left border-collapse text-[13px]">
-              <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-y border-slate-200/80">
+              <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-y border-[#E2E8F0]">
                 <tr>
                   <th className="px-3.5 py-2.5">Ref No.</th>
                   <th className="px-3.5 py-2.5">Supplier</th>
@@ -984,34 +869,28 @@ export function DashboardView({
                   <th className="px-3.5 py-2.5 text-right">Status</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-[#EEF2F6]">
                 {upcomingRows.map((row) => (
                   <tr
                     key={`${row.kind}-${row.id}`}
                     onClick={() => (row.kind === 'Shipment' ? onOpenShipment(row.id) : onOpenPO(row.id))}
                     className="hover:bg-[#F8FAFC] cursor-pointer"
                   >
-                    <td className="px-3.5 py-3 font-mono-tabular font-bold text-[#1D5CF0] whitespace-nowrap">
+                    <td className="px-3.5 py-3 font-mono-tabular font-bold text-[#1660F6] whitespace-nowrap">
                       {row.ref}
                     </td>
                     <td className="px-3.5 py-3 font-medium text-[#0F172A]">{row.supplier}</td>
-                    <td className="px-3.5 py-3 font-mono-tabular text-slate-600 whitespace-nowrap">
+                    <td className="px-3.5 py-3 font-mono-tabular text-[#475569] whitespace-nowrap">
                       {formatDisplayEta(row.eta)}
                     </td>
                     <td className="px-3.5 py-3 text-right whitespace-nowrap">
-                      <span
-                        className={`inline-block rounded-md px-2.5 py-0.5 text-[11px] font-semibold ${shipmentStatusStyle(
-                          row.status,
-                        )}`}
-                      >
-                        {row.status}
-                      </span>
+                      <StatusBadge status={row.status} />
                     </td>
                   </tr>
                 ))}
                 {upcomingRows.length === 0 && (
                   <tr>
-                    <td colSpan={4} className="px-4 py-10 text-center text-xs text-slate-400">
+                    <td colSpan={4} className="px-4 py-10 text-center text-xs text-[#64748B]">
                       No upcoming shipments yet. Consolidate PO lines into a Sea Container or Air Freight shipment.
                     </td>
                   </tr>
@@ -1019,14 +898,14 @@ export function DashboardView({
               </tbody>
             </table>
           </div>
-        </div>
+        </SurfaceCard>
       </div>
 
-      {/* Row 3: Urgent Actions + Recent Activities + Import Value & Volume */}
+      {/* Row 3: Urgent Actions + Remaining Tasks + Import Value & Volume */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         {/* Col 1: Urgent Actions */}
-        <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col">
-          <div className="flex items-center gap-2 pb-3 border-b border-slate-100">
+        <SurfaceCard className="p-5 flex flex-col">
+          <div className="flex items-center gap-2 pb-3 border-b border-[#EEF2F6]">
             <AlertTriangle className="h-4 w-4 text-rose-600" />
             <h2 className="text-[15px] font-bold text-[#0F172A]">
               Urgent Actions{' '}
@@ -1076,54 +955,50 @@ export function DashboardView({
               </div>
             )}
           </div>
-        </div>
+        </SurfaceCard>
 
         {/* Col 2: Remaining Tasks */}
-        <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col">
-          <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-100">
+        <SurfaceCard className="p-5 flex flex-col">
+          <div className="flex items-center justify-between gap-2 pb-3 border-b border-[#EEF2F6]">
             <div className="flex items-center gap-2">
-              <ClipboardList className="h-4 w-4 text-[#1D5CF0]" />
+              <ClipboardList className="h-4 w-4 text-[#1660F6]" />
               <h2 className="text-[15px] font-bold text-[#0F172A]">
                 Remaining Tasks{' '}
-                <span className="font-mono-tabular text-[#1D5CF0]">({remainingTasks.length})</span>
+                <span className="font-mono-tabular text-[#1660F6]">({remainingTasks.length})</span>
               </h2>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('Activity History')}
-              className="text-xs font-semibold text-slate-500 hover:text-[#1D5CF0] hover:underline cursor-pointer"
+              className="text-xs font-semibold text-[#64748B] hover:text-[#1660F6] hover:underline cursor-pointer"
             >
               Activity Log
             </button>
           </div>
 
-          <div className="divide-y divide-slate-100 flex-1 mt-1 max-h-[340px] overflow-y-auto pr-0.5">
+          <div className="divide-y divide-[#EEF2F6] flex-1 mt-1 max-h-[340px] overflow-y-auto pr-0.5">
             {remainingTasks.map((task) => (
               <button
                 key={task.id}
                 type="button"
                 onClick={() => handleOpenTask(task)}
-                className="w-full flex items-start justify-between gap-2.5 py-2.5 px-1.5 -mx-1.5 rounded-lg text-left hover:bg-slate-50/90 transition-colors group cursor-pointer"
+                className="w-full flex items-start justify-between gap-2.5 py-2.5 px-1.5 -mx-1.5 rounded-lg text-left hover:bg-[#F8FAFC] transition-colors group cursor-pointer"
               >
                 <div className="min-w-0 flex-1 space-y-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="font-mono-tabular text-xs font-bold text-[#1D5CF0] group-hover:underline">
+                    <span className="font-mono-tabular text-xs font-bold text-[#1660F6] group-hover:underline">
                       {task.recordRef}
                     </span>
                     {task.isOverdue ? (
-                      <span className="rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700">
-                        Overdue
-                      </span>
+                      <StatusBadge status="Overdue" tone="rose" className="text-[10px] px-1.5 py-0.5" />
                     ) : task.isBlocking ? (
-                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
-                        Blocking
-                      </span>
+                      <StatusBadge status="Blocking" tone="amber" className="text-[10px] px-1.5 py-0.5" />
                     ) : null}
                   </div>
                   <div className="text-xs font-semibold text-[#0F172A] leading-snug">
                     {task.action}
                   </div>
-                  <div className="text-[11px] text-slate-500 truncate">
+                  <div className="text-[11px] text-[#64748B] truncate">
                     {task.supplierName ? `${task.supplierName} · ` : ''}
                     {task.detail}
                   </div>
@@ -1132,30 +1007,30 @@ export function DashboardView({
                   {task.dueDate && (
                     <span
                       className={`font-mono-tabular text-[11px] whitespace-nowrap ${
-                        task.isOverdue ? 'font-bold text-rose-600' : 'text-slate-500'
+                        task.isOverdue ? 'font-bold text-rose-600' : 'text-[#64748B]'
                       }`}
                     >
                       Due {formatCalendarDate(task.dueDate)}
                     </span>
                   )}
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400 group-hover:text-[#1D5CF0]" />
+                  <ChevronRight className="h-3.5 w-3.5 text-[#94A3B8] group-hover:text-[#1660F6]" />
                 </div>
               </button>
             ))}
             {remainingTasks.length === 0 && (
-              <div className="py-10 text-center text-xs font-medium text-slate-400">
+              <div className="py-10 text-center text-xs font-medium text-[#64748B]">
                 No remaining tasks
               </div>
             )}
           </div>
-        </div>
+        </SurfaceCard>
 
         {/* Col 3: Import Value & Volume Combo Chart */}
-        <div className="rounded-xl border border-slate-200/90 bg-white p-5 shadow-[0_1px_2px_rgba(15,23,42,0.04)] flex flex-col justify-between">
+        <SurfaceCard className="p-5 flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between gap-2 pb-2">
               <div className="flex items-center gap-2">
-                <BarChart3 className="h-4 w-4 text-[#1D5CF0]" />
+                <BarChart3 className="h-4 w-4 text-[#1660F6]" />
                 <h2 className="text-[15px] font-bold text-[#0F172A]">Import Value &amp; Volume</h2>
               </div>
             </div>
@@ -1301,7 +1176,7 @@ export function DashboardView({
               })}
             </svg>
           </div>
-        </div>
+        </SurfaceCard>
       </div>
     </div>
   );

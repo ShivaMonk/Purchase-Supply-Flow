@@ -9,6 +9,7 @@ import {
 } from '../lib/procurementWorkflow';
 import type { SFRecord, ShipmentAllocation, Supplier } from '../lib/types';
 import { AuthorizedImage } from './AuthorizedMedia';
+import { SFButton, StatusBadge, SurfaceCard, TableToolbar } from './ui/SupplyFlowUI';
 
 interface ReadyToShipPanelProps {
   purchaseOrders: SFRecord[];
@@ -125,75 +126,77 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#BFDBFE] bg-blue-50/50 p-4">
-        <div>
-          <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
-            <PackageCheck className="h-4 w-4 text-[#1D5CF0]" />
-            Ready to Ship · Awaiting Shipment Allocation ({readyItems.length} SKU lines)
-          </h3>
-          <p className="text-xs text-[#475569] mt-0.5">
-            Select Ready to Ship PO lines and add them to an existing Booked sea container or air freight shipment. Partial allocations are supported.
-          </p>
+      <SurfaceCard className="p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-[#0F172A] flex items-center gap-2">
+              <PackageCheck className="h-4 w-4 text-[#1660F6]" />
+              Ready to Ship · Awaiting Shipment Allocation ({readyItems.length} SKU lines)
+            </h3>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Select Ready to Ship PO lines and add them to an existing Booked sea container or air freight shipment. Partial allocations are supported.
+            </p>
+          </div>
+
+          {canManageShipments && (
+            <div className="flex flex-wrap items-center gap-2">
+              {bookedShipments.length > 0 && (
+                <select
+                  value={selectedBooking?.id || ''}
+                  onChange={(e) => setTargetBookingId(e.target.value)}
+                  className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-mono-tabular text-[#0F172A]"
+                >
+                  {bookedShipments.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.reference} ({c.freight_mode === 'Air Freight' ? 'Air Freight' : c.container_type || 'Sea Container'}) [{c.status}]
+                    </option>
+                  ))}
+                </select>
+              )}
+              <SFButton
+                variant="primary"
+                disabled={selectedEntries.length === 0}
+                onClick={() => {
+                  if (selectedEntries.length === 0) return;
+                  onAddItemsToBookedShipment(selectedBooking, buildPayload(selectedEntries));
+                  setSelectedIds(new Set());
+                }}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                Add to Booked Shipment {selectedEntries.length > 0 ? `(${selectedEntries.length})` : ''}
+              </SFButton>
+              {!isStaff && onCreateBooking && (
+                <SFButton variant="outlineBlue" onClick={onCreateBooking}>
+                  <Plus className="h-3.5 w-3.5" /> Create Booking
+                </SFButton>
+              )}
+            </div>
+          )}
         </div>
 
-        {canManageShipments && (
-          <div className="flex flex-wrap items-center gap-2">
-            {bookedShipments.length > 0 && (
-              <select
-                value={selectedBooking?.id || ''}
-                onChange={(e) => setTargetBookingId(e.target.value)}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-2 text-xs font-mono-tabular text-[#0F172A]"
-              >
-                {bookedShipments.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.reference} ({c.freight_mode === 'Air Freight' ? 'Air Freight' : c.container_type || 'Sea Container'}) [{c.status}]
-                  </option>
-                ))}
-              </select>
-            )}
-            <button
-              type="button"
-              disabled={selectedEntries.length === 0}
-              onClick={() => {
-                if (selectedEntries.length === 0) return;
-                onAddItemsToBookedShipment(selectedBooking, buildPayload(selectedEntries));
-                setSelectedIds(new Set());
-              }}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
-            >
-              <Layers className="h-3.5 w-3.5" />
-              Add to Booked Shipment {selectedEntries.length > 0 ? `(${selectedEntries.length})` : ''}
-            </button>
-            {!isStaff && onCreateBooking && (
-              <button
-                type="button"
-                onClick={onCreateBooking}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] hover:bg-[#F8FAFC] cursor-pointer"
-              >
-                <Plus className="h-3.5 w-3.5" /> Create Booking
-              </button>
-            )}
+        {selectedEntries.length > 0 && (
+          <div className="mt-3 rounded-xl border border-emerald-200 bg-[#ECFDF5] px-3.5 py-2 text-xs font-mono-tabular text-emerald-900">
+            Selected: <b>{selectedCargoSummary.lineCount}</b> SKUs ·{' '}
+            <b>{selectedCargoSummary.totalUnits.toLocaleString()}</b> units ·{' '}
+            <b>{selectedCargoSummary.totalCartons}</b> ctns ·{' '}
+            <b>{selectedCargoSummary.cbmText}</b> CBM ·{' '}
+            <b>{selectedCargoSummary.grossKgText}</b> kg
           </div>
         )}
-      </div>
+      </SurfaceCard>
 
-      {/* Filters & Live Selected Totals */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SKU, product, PO ref..."
-              className="w-56 rounded-lg border border-[#CBD5E1] bg-white pl-8 pr-3 py-1.5 text-xs"
-            />
-          </div>
+      {/* Ready-to-Ship SKU Table Card */}
+      <SurfaceCard className="overflow-hidden">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search SKU, product, PO ref..."
+        >
           {isStaff && (
             <select
               value={supplierFilter}
               onChange={(e) => setSupplierFilter(e.target.value)}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
             >
               <option value="ALL">All Suppliers ({suppliers.length})</option>
               {suppliers.map((s) => (
@@ -206,7 +209,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
           <select
             value={poFilter}
             onChange={(e) => setPoFilter(e.target.value)}
-            className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
           >
             <option value="ALL">All POs ({availablePOs.length})</option>
             {availablePOs.map(([id, ref]) => (
@@ -215,53 +218,37 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
               </option>
             ))}
           </select>
-          <button
-            type="button"
-            onClick={toggleAllVisible}
-            className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
-          >
+          <SFButton variant="secondary" size="sm" onClick={toggleAllVisible}>
             {filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.line.id))
               ? 'Deselect All'
               : `Select All (${filteredItems.length})`}
-          </button>
-        </div>
+          </SFButton>
+        </TableToolbar>
 
-        {selectedEntries.length > 0 && (
-          <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-xs font-mono-tabular text-emerald-900">
-            Selected: <b>{selectedCargoSummary.lineCount}</b> SKUs ·{' '}
-            <b>{selectedCargoSummary.totalUnits.toLocaleString()}</b> units ·{' '}
-            <b>{selectedCargoSummary.totalCartons}</b> ctns ·{' '}
-            <b>{selectedCargoSummary.cbmText}</b> CBM ·{' '}
-            <b>{selectedCargoSummary.grossKgText}</b> kg
-          </div>
-        )}
-      </div>
-
-      {/* Ready-to-Ship SKU Table */}
-      <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
-        <table className="w-full text-left border-collapse text-xs">
-          <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
-            <tr>
-              <th className="px-3 py-2.5 w-8">
-                <input
-                  type="checkbox"
-                  checked={filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.line.id))}
-                  onChange={toggleAllVisible}
-                />
-              </th>
-              <th className="px-3 py-2.5">PO Ref</th>
-              {isStaff && <th className="px-3 py-2.5">Supplier</th>}
-              <th className="px-3 py-2.5">Internal / Supplier SKU</th>
-              <th className="px-3 py-2.5">Product</th>
-              <th className="px-3 py-2.5 text-right">Ready Qty</th>
-              <th className="px-3 py-2.5 text-right">Already Allocated</th>
-              <th className="px-3 py-2.5 text-right">Available to Allocate</th>
-              <th className="px-3 py-2.5 text-right">Allocate Qty</th>
-              <th className="px-3 py-2.5 text-right">Ctns · CBM · GW</th>
-              <th className="px-3 py-2.5">Status</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[#F1F5F9]">
+        <div className="sf-table-scroll">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-[#F6F8FC] text-[11px] font-semibold text-[#64748B] border-b border-[#E2E8F0]">
+              <tr>
+                <th className="px-3 py-3 w-8">
+                  <input
+                    type="checkbox"
+                    checked={filteredItems.length > 0 && filteredItems.every((i) => selectedIds.has(i.line.id))}
+                    onChange={toggleAllVisible}
+                  />
+                </th>
+                <th className="px-3 py-3">PO Ref</th>
+                {isStaff && <th className="px-3 py-3">Supplier</th>}
+                <th className="px-3 py-3">Internal / Supplier SKU</th>
+                <th className="px-3 py-3">Product</th>
+                <th className="px-3 py-3 text-right">Ready Qty</th>
+                <th className="px-3 py-3 text-right">Already Allocated</th>
+                <th className="px-3 py-3 text-right">Available to Allocate</th>
+                <th className="px-3 py-3 text-right">Allocate Qty</th>
+                <th className="px-3 py-3 text-right">Ctns · CBM · GW</th>
+                <th className="px-3 py-3">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EEF2F6]">
             {filteredItems.map((item) => {
               const checked = selectedIds.has(item.line.id);
               const qStr = qtyOverrides[item.line.id] ?? String(item.remainingReadyQty);
@@ -343,9 +330,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
                     </div>
                   </td>
                   <td className="px-3 py-2.5 whitespace-nowrap">
-                    <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                      <Ship className="h-3 w-3" /> {item.productionStatus}
-                    </span>
+                    <StatusBadge status={item.productionStatus} />
                   </td>
                 </tr>
               );
@@ -360,6 +345,7 @@ export const ReadyToShipPanel: React.FC<ReadyToShipPanelProps> = ({
           </tbody>
         </table>
       </div>
+      </SurfaceCard>
     </div>
   );
 };

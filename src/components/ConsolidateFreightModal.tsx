@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Info, PackageCheck, Plane, Ship, Trash2, X } from 'lucide-react';
+import { SFBanner, SFButton } from './ui/SupplyFlowUI';
 import { calculateFreightConsolidationSummary, calculateLineMetrics } from '../lib/calculations';
 import {
   CONTAINER_CAPACITY_SPECS,
@@ -577,14 +578,14 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[94vh] w-full max-w-6xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-5">
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+      <div className="max-h-[94vh] w-full max-w-6xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-5">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#EEF2F6] pb-4">
           <div>
             <h2 className="text-xl font-bold text-[#0F172A]">
               {targetMode === 'new' ? 'Create Booking (Sea Container / Air Freight)' : 'Add to Booked Shipment'}
             </h2>
-            <p className="text-xs text-[#475569] mt-0.5">
+            <p className="text-xs text-[#64748B] mt-0.5">
               {targetMode === 'new'
                 ? 'Book a sea container or air freight shipment first. Ready-to-ship PO lines can be allocated to this booking afterwards.'
                 : 'Select one or more Ready to Ship PO lines, choose an existing Booked sea container or air freight shipment for the same supplier, and enter the quantity to allocate.'}
@@ -593,7 +594,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-[#CBD5E1] p-2 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+            className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -601,17 +602,17 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
 
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* Supplier Scope & Mode Switch (only shown if mode is not locked) */}
-          <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+          <div className="flex flex-wrap items-end justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F6F8FC] p-3.5">
             {!lockMode && !isStaff && (
-              <div className="flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-semibold">
+              <div className="flex rounded-xl border border-[#D5DFEC] bg-white p-0.5 text-xs font-semibold">
                 <button
                   type="button"
                   onClick={() => {
                     setTargetMode('existing');
                     setErrorMsg('');
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 cursor-pointer ${
-                    targetMode === 'existing' ? 'bg-[#1D5CF0] text-white' : 'text-[#475569]'
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
+                    targetMode === 'existing' ? 'bg-[#1660F6] text-white' : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
                 >
                   <PackageCheck className="h-3.5 w-3.5" /> Add to Booked Shipment ({matchingShipments.length})
@@ -622,8 +623,8 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                     setTargetMode('new');
                     setErrorMsg('');
                   }}
-                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 cursor-pointer ${
-                    targetMode === 'new' ? 'bg-slate-900 text-white' : 'text-[#475569]'
+                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
+                    targetMode === 'new' ? 'bg-[#0B1A33] text-white' : 'text-[#475569] hover:text-[#0F172A]'
                   }`}
                 >
                   <Ship className="h-3.5 w-3.5" /> Create Booking
@@ -1221,13 +1222,9 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
             </>
           )}
 
-          {errorMsg && (
-            <div className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-              {errorMsg}
-            </div>
-          )}
+          {errorMsg && <SFBanner tone="error">{errorMsg}</SFBanner>}
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[#E2E8F0]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#E2E8F0]">
             <div className="text-xs font-mono-tabular text-[#475569]">
               {targetMode === 'existing' ? (
                 <>
@@ -1237,25 +1234,20 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
               ) : (
                 <>
                   New Booking Mode: <b>{freightMode === 'Air Freight' ? 'Air Freight' : `Sea Container (${containerType})`}</b> · Initial Status:{' '}
-                  <b className="text-[#1D5CF0]">Booked</b>
+                  <b className="text-[#1660F6]">Booked</b>
                 </>
               )}
             </div>
             <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-4 py-2 text-xs font-medium text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
-              >
+              <SFButton type="button" variant="secondary" onClick={onClose}>
                 Cancel
-              </button>
-              <button
+              </SFButton>
+              <SFButton
                 type="submit"
                 disabled={
                   submitting ||
                   (targetMode === 'existing' ? selectedEntries.length === 0 || !existingShipmentId : false)
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
               >
                 {targetMode === 'new' ? <Ship className="h-4 w-4" /> : <PackageCheck className="h-4 w-4" />}
                 {submitting
@@ -1263,7 +1255,7 @@ export const ConsolidateFreightModal: React.FC<ConsolidateFreightModalProps> = (
                   : targetMode === 'new'
                   ? 'Create Booking'
                   : `Add to Booked Shipment (${selectedEntries.length} ${selectedEntries.length === 1 ? 'SKU' : 'SKUs'})`}
-              </button>
+              </SFButton>
             </div>
           </div>
         </form>

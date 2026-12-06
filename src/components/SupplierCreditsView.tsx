@@ -21,6 +21,19 @@ import type {
   Supplier,
   SupplierCreditRecord,
 } from '../lib/types';
+import {
+  getEffectiveInstallmentAllocations,
+  isPaymentTransactionActive,
+} from '../lib/paymentEngine';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+} from './ui/SupplyFlowUI';
 
 interface SupplierCreditsViewProps {
   claims: SFRecord[];
@@ -135,7 +148,13 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   const paidByPaymentId = useMemo(() => {
     const map = new Map<string, number>();
     for (const inst of installments) {
-      map.set(inst.payment_record_id, (map.get(inst.payment_record_id) || 0) + Number(inst.amount || 0));
+      if (!isPaymentTransactionActive(inst)) continue;
+      for (const alloc of getEffectiveInstallmentAllocations(inst)) {
+        map.set(
+          alloc.payment_record_id,
+          (map.get(alloc.payment_record_id) || 0) + Number(alloc.amount || 0),
+        );
+      }
     }
     return map;
   }, [installments]);
@@ -146,7 +165,10 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   );
 
   const creditOffsets = useMemo(
-    () => installments.filter((i) => i.method === 'Credit Note Offset'),
+    () =>
+      installments.filter(
+        (i) => isPaymentTransactionActive(i) && i.method === 'Credit Note Offset',
+      ),
     [installments],
   );
 
@@ -381,141 +403,122 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
   }, [applyModalAccount, purchaseOrders]);
 
   return (
-    <div className="space-y-5">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[#0F172A]">
-            Supplier Credits
-          </h1>
-          <p className="mt-1 text-sm text-[#475569]">
-            {isStaff
-              ? 'Live credit balances held with each supplier from approved claim outcomes (Credit Added) minus credit note offsets applied to payments.'
-              : 'Live credit balance issued to Global Waves Limited from your approved claim outcomes and offsets applied against payments.'}
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {onNavigateToClaims && (
-            <button
-              type="button"
-              onClick={onNavigateToClaims}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
-            >
-              View Claim Outcomes
-            </button>
-          )}
-          {onNavigateToPayments && (
-            <button
-              type="button"
-              onClick={onNavigateToPayments}
-              className="rounded-lg border border-[#CBD5E1] bg-white px-3.5 py-2 text-xs font-semibold text-[#334155] hover:bg-[#F8FAFC] cursor-pointer"
-            >
-              View Payments
-            </button>
-          )}
-          {isStaff && canWritePayment && accountsWithPositiveCredit.length > 0 && (
-            <button
-              type="button"
-              onClick={() => openApplyCreditModal(accountsWithPositiveCredit[0])}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-            >
-              <CreditCard className="h-3.5 w-3.5" /> Apply Credit to Payment
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="space-y-6">
+      <PageHeader
+        title="Supplier Credits"
+        subtitle={
+          isStaff
+            ? 'Live credit balances held with each supplier from approved claim outcomes minus credit note offsets applied to payments.'
+            : 'Live credit balance issued to Global Waves Limited from your approved claim outcomes and offsets applied against payments.'
+        }
+        actions={
+          <>
+            {onNavigateToClaims && (
+              <SFButton variant="secondary" onClick={onNavigateToClaims}>
+                View Claim Outcomes
+              </SFButton>
+            )}
+            {onNavigateToPayments && (
+              <SFButton variant="secondary" onClick={onNavigateToPayments}>
+                View Payments
+              </SFButton>
+            )}
+            {isStaff && canWritePayment && accountsWithPositiveCredit.length > 0 && (
+              <SFButton
+                variant="primary"
+                onClick={() => openApplyCreditModal(accountsWithPositiveCredit[0])}
+              >
+                <CreditCard className="h-3.5 w-3.5" /> Apply Credit to Payment
+              </SFButton>
+            )}
+          </>
+        }
+      />
 
       {/* Top KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-        <div className="rounded-xl border border-emerald-200 bg-white p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-emerald-700">
-            <span>Available Credit Balance</span>
-            <BadgeDollarSign className="h-4 w-4" />
-          </div>
-          <div className="mt-2 space-y-0.5">
-            {currencyTotals.length > 0 ? (
-              currencyTotals.map(([cur, totals]) => (
-                <div key={cur} className="text-xl font-bold font-mono-tabular text-emerald-700">
-                  {formatMoney(cur, totals.available)}
-                </div>
-              ))
-            ) : (
-              <div className="text-xl font-bold font-mono-tabular text-[#0F172A]">0.00</div>
-            )}
-          </div>
-          <div className="mt-1 text-[11px] text-[#64748B]">
-            Ready to deduct from future orders or payments
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-            <span>Total Credit Added</span>
-            <ArrowDownLeft className="h-4 w-4 text-emerald-600" />
-          </div>
-          <div className="mt-2 space-y-0.5">
-            {currencyTotals.length > 0 ? (
-              currencyTotals.map(([cur, totals]) => (
-                <div key={cur} className="text-xl font-bold font-mono-tabular text-[#0F172A]">
-                  {formatMoney(cur, totals.added)}
-                </div>
-              ))
-            ) : (
-              <div className="text-xl font-bold font-mono-tabular text-[#0F172A]">0.00</div>
-            )}
-          </div>
-          <div className="mt-1 text-[11px] text-[#64748B]">
-            From {effectiveCredits.length} approved credit claim{effectiveCredits.length === 1 ? '' : 's'}
-          </div>
-        </div>
-
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-            <span>Credit Applied to Payments</span>
-            <ArrowUpRight className="h-4 w-4 text-[#1D5CF0]" />
-          </div>
-          <div className="mt-2 space-y-0.5">
-            {currencyTotals.some(([, t]) => t.used > 0) ? (
-              currencyTotals
-                .filter(([, t]) => t.used > 0)
-                .map(([cur, totals]) => (
-                  <div key={cur} className="text-xl font-bold font-mono-tabular text-[#0F172A]">
-                    {formatMoney(cur, totals.used)}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Available Credit Balance"
+          tone="emerald"
+          icon={<BadgeDollarSign className="h-5 w-5" />}
+          value={
+            currencyTotals.length > 0 ? (
+              <div className="space-y-0.5">
+                {currencyTotals.map(([cur, totals]) => (
+                  <div key={cur} className="text-[19px] leading-snug text-[#15803D]">
+                    {formatMoney(cur, totals.available)}
                   </div>
-                ))
+                ))}
+              </div>
             ) : (
-              <div className="text-xl font-bold font-mono-tabular text-[#0F172A]">0.00</div>
-            )}
-          </div>
-          <div className="mt-1 text-[11px] text-[#64748B]">
-            {creditOffsets.length} credit note offset{creditOffsets.length === 1 ? '' : 's'} recorded
-          </div>
-        </div>
+              '0.00'
+            )
+          }
+          sublabel="Ready to deduct from future orders or payments"
+        />
 
-        <div className="rounded-xl border border-[#E2E8F0] bg-white p-4">
-          <div className="flex items-center justify-between text-xs font-semibold text-[#334155]">
-            <span>{isStaff ? 'Suppliers Holding Credit' : 'Credit Account Status'}</span>
-            <Building2 className="h-4 w-4 text-[#1D5CF0]" />
-          </div>
-          <div className="mt-2 text-xl font-bold font-mono-tabular text-[#0F172A]">
-            {isStaff
+        <SummaryCard
+          label="Total Credit Added"
+          tone="blue"
+          icon={<ArrowDownLeft className="h-5 w-5" />}
+          value={
+            currencyTotals.length > 0 ? (
+              <div className="space-y-0.5">
+                {currencyTotals.map(([cur, totals]) => (
+                  <div key={cur} className="text-[19px] leading-snug">
+                    {formatMoney(cur, totals.added)}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              '0.00'
+            )
+          }
+          sublabel={`From ${effectiveCredits.length} approved credit claim${effectiveCredits.length === 1 ? '' : 's'}`}
+        />
+
+        <SummaryCard
+          label="Credit Applied to Payments"
+          tone="slate"
+          icon={<ArrowUpRight className="h-5 w-5" />}
+          value={
+            currencyTotals.some(([, t]) => t.used > 0) ? (
+              <div className="space-y-0.5">
+                {currencyTotals
+                  .filter(([, t]) => t.used > 0)
+                  .map(([cur, totals]) => (
+                    <div key={cur} className="text-[19px] leading-snug">
+                      {formatMoney(cur, totals.used)}
+                    </div>
+                  ))}
+              </div>
+            ) : (
+              '0.00'
+            )
+          }
+          sublabel={`${creditOffsets.length} credit note offset${creditOffsets.length === 1 ? '' : 's'} recorded`}
+        />
+
+        <SummaryCard
+          label={isStaff ? 'Suppliers Holding Credit' : 'Credit Account Status'}
+          tone="blue"
+          icon={<Building2 className="h-5 w-5" />}
+          value={
+            isStaff
               ? `${activeCreditSuppliersCount} / ${suppliers.length}`
               : activeCreditSuppliersCount > 0
               ? 'Credit Open'
-              : 'Settled'}
-          </div>
-          <div className="mt-1 text-[11px] text-[#64748B]">
-            Visible to all Payments &amp; Claims users
-          </div>
-        </div>
+              : 'Settled'
+          }
+          sublabel="Visible to authorised Payments & Claims users"
+        />
       </div>
 
       {/* Section 1: Credit Balance per Supplier */}
-      <div className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+      <SurfaceCard className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] px-5 py-4">
           <div className="flex items-center gap-2">
-            <Wallet className="h-4 w-4 text-emerald-700" />
+            <Wallet className="h-4 w-4 text-[#15803D]" />
             <h2 className="text-sm font-bold text-[#0F172A]">
               {isStaff ? 'Credit Balance by Supplier' : 'Your Credit Balance Summary'}
             </h2>
@@ -533,82 +536,74 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
           )}
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="sf-table-scroll">
           <table className="w-full text-left border-collapse text-[13px]">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
-                <th className="px-5 py-2.5">Supplier</th>
-                <th className="px-4 py-2.5">Currency</th>
-                <th className="px-4 py-2.5 text-right">Credit Claims</th>
-                <th className="px-4 py-2.5 text-right">Total Credit Added</th>
-                <th className="px-4 py-2.5 text-right">Credit Applied</th>
-                <th className="px-4 py-2.5 text-right">Available Credit</th>
-                <th className="px-4 py-2.5">Last Updated</th>
-                <th className="px-5 py-2.5 text-right">Actions</th>
+                <th className="px-5 py-3">Supplier</th>
+                <th className="px-4 py-3">Currency</th>
+                <th className="px-4 py-3 text-right">Credit Claims</th>
+                <th className="px-4 py-3 text-right">Total Credit Added</th>
+                <th className="px-4 py-3 text-right">Credit Applied</th>
+                <th className="px-4 py-3 text-right">Available Credit</th>
+                <th className="px-4 py-3">Last Updated</th>
+                <th className="px-5 py-3 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F5F9]">
+            <tbody className="divide-y divide-[#EEF2F6]">
               {filteredBalances.map((row) => (
-                <tr key={row.key} className="hover:bg-slate-50/80">
-                  <td className="px-5 py-3">
+                <tr key={row.key} className="hover:bg-[#F8FAFF] transition-colors">
+                  <td className="px-5 py-3.5">
                     <div className="font-semibold text-[#0F172A]">{row.supplier_name}</div>
                     {row.supplier_country && (
                       <div className="text-xs text-[#64748B]">{row.supplier_country}</div>
                     )}
                   </td>
-                  <td className="px-4 py-3 font-mono-tabular text-xs font-semibold text-[#334155]">
+                  <td className="px-4 py-3.5 font-mono-tabular text-xs font-semibold text-[#334155]">
                     {row.currency}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono-tabular text-[#475569]">
+                  <td className="px-4 py-3.5 text-right font-mono-tabular text-[#475569]">
                     {row.creditClaimCount}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono-tabular font-medium text-emerald-700 whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono-tabular font-medium text-[#15803D] whitespace-nowrap">
                     {formatMoney(row.currency, row.creditAdded)}
                   </td>
-                  <td className="px-4 py-3 text-right font-mono-tabular text-[#475569] whitespace-nowrap">
+                  <td className="px-4 py-3.5 text-right font-mono-tabular text-[#475569] whitespace-nowrap">
                     {formatMoney(row.currency, row.creditUsed)}
                   </td>
-                  <td className="px-4 py-3 text-right whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-0.5 font-mono-tabular text-xs font-bold ${
-                        row.availableBalance > 0
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-                          : 'border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]'
-                      }`}
-                    >
-                      {formatMoney(row.currency, row.availableBalance)}
-                    </span>
+                  <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                    <StatusBadge
+                      status={formatMoney(row.currency, row.availableBalance)}
+                      tone={row.availableBalance > 0 ? 'emerald' : 'slate'}
+                      className="font-mono-tabular"
+                    />
                   </td>
-                  <td className="px-4 py-3 font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
+                  <td className="px-4 py-3.5 font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
                     {row.lastActivityAt ? formatDateTimeInTimezone(row.lastActivityAt, viewerTimezone) : '—'}
                   </td>
-                  <td className="px-5 py-3 text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-1.5">
+                  <td className="px-5 py-3.5 text-right whitespace-nowrap">
+                    <div className="inline-flex items-center gap-2">
                       {isStaff && (
-                        <button
-                          type="button"
+                        <SFButton
+                          size="sm"
+                          variant={selectedSupplierFilter === row.supplier_id ? 'outlineBlue' : 'secondary'}
                           onClick={() =>
                             setSelectedSupplierFilter(
                               selectedSupplierFilter === row.supplier_id ? 'ALL' : row.supplier_id,
                             )
                           }
-                          className={`rounded-lg border px-2.5 py-1 text-xs font-medium cursor-pointer ${
-                            selectedSupplierFilter === row.supplier_id
-                              ? 'border-[#1D5CF0] bg-[#EFF6FF] text-[#1D5CF0]'
-                              : 'border-[#CBD5E1] bg-white text-[#334155] hover:bg-[#F8FAFC]'
-                          }`}
                         >
                           {selectedSupplierFilter === row.supplier_id ? 'Showing Ledger' : 'Filter Ledger'}
-                        </button>
+                        </SFButton>
                       )}
                       {isStaff && canWritePayment && row.availableBalance > 0 && (
-                        <button
-                          type="button"
+                        <SFButton
+                          size="sm"
+                          variant="primary"
                           onClick={() => openApplyCreditModal(row)}
-                          className="rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
                         >
                           Apply Credit
-                        </button>
+                        </SFButton>
                       )}
                     </div>
                   </td>
@@ -616,7 +611,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
               ))}
               {filteredBalances.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-5 py-8 text-center text-sm text-[#64748B]">
+                  <td colSpan={8} className="px-5 py-10 text-center text-sm text-[#64748B]">
                     No supplier credits recorded yet. Once a supplier records a claim final outcome as{' '}
                     <strong className="text-[#0F172A]">Credit Added</strong>, the credit balance appears here automatically.
                   </td>
@@ -625,114 +620,104 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
             </tbody>
           </table>
         </div>
-      </div>
+      </SurfaceCard>
 
       {/* Section 2: Credit Statement & Movement Ledger */}
-      <div className="rounded-xl border border-[#E2E8F0] bg-white overflow-hidden">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] px-5 py-3.5">
+      <SurfaceCard className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] px-5 pt-4 pb-2">
           <div className="flex items-center gap-2">
-            <Filter className="h-4 w-4 text-[#1D5CF0]" />
+            <Filter className="h-4 w-4 text-[#1660F6]" />
             <h2 className="text-sm font-bold text-[#0F172A]">
               Credit Statement &amp; Movement History ({filteredLedger.length})
             </h2>
           </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px]">
-              <Search className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search claim ref, credit ref, supplier..."
-                className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-8 pr-3 py-1.5 text-xs"
-              />
-            </div>
-
-            {isStaff && (
-              <select
-                value={selectedSupplierFilter}
-                onChange={(e) => setSelectedSupplierFilter(e.target.value)}
-                className="rounded-lg border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs text-[#334155]"
-              >
-                <option value="ALL">All Suppliers</option>
-                {suppliers.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            )}
-
-            <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5 text-xs">
-              {(
-                [
-                  { id: 'ALL', label: 'All' },
-                  { id: 'credit', label: 'Credit Added (+)' },
-                  { id: 'debit', label: 'Applied (-)' },
-                ] as const
-              ).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setEntryTypeFilter(opt.id)}
-                  className={`rounded-md px-2.5 py-1 font-medium cursor-pointer ${
-                    entryTypeFilter === opt.id
-                      ? 'bg-[#1D5CF0] text-white'
-                      : 'text-[#475569] hover:text-[#0F172A]'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
         </div>
 
-        <div className="overflow-x-auto">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search claim ref, credit ref, supplier..."
+        >
+          {isStaff && (
+            <select
+              value={selectedSupplierFilter}
+              onChange={(e) => setSelectedSupplierFilter(e.target.value)}
+              className="rounded-xl border border-[#D5DFEC] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
+            >
+              <option value="ALL">All Suppliers</option>
+              {suppliers.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <div className="inline-flex rounded-xl border border-[#D5DFEC] bg-[#F6F8FC] p-0.5 text-xs">
+            {(
+              [
+                { id: 'ALL', label: 'All' },
+                { id: 'credit', label: 'Credit Added (+)' },
+                { id: 'debit', label: 'Applied (-)' },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setEntryTypeFilter(opt.id)}
+                className={`rounded-lg px-2.5 py-1.5 font-semibold transition-colors cursor-pointer ${
+                  entryTypeFilter === opt.id
+                    ? 'bg-[#1660F6] text-white'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </TableToolbar>
+
+        <div className="sf-table-scroll">
           <table className="w-full text-left border-collapse text-[13px]">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
-                <th className="px-5 py-2.5">Date &amp; Time</th>
-                <th className="px-4 py-2.5">Movement</th>
-                <th className="px-4 py-2.5">Reference</th>
-                <th className="px-4 py-2.5">Supplier</th>
-                <th className="px-4 py-2.5">Details &amp; Notes</th>
-                <th className="px-4 py-2.5">Recorded By</th>
-                <th className="px-4 py-2.5 text-right">Amount</th>
-                <th className="px-5 py-2.5">Status</th>
+                <th className="px-5 py-3">Date &amp; Time</th>
+                <th className="px-4 py-3">Movement</th>
+                <th className="px-4 py-3">Reference</th>
+                <th className="px-4 py-3">Supplier</th>
+                <th className="px-4 py-3">Details &amp; Notes</th>
+                <th className="px-4 py-3">Recorded By</th>
+                <th className="px-4 py-3 text-right">Amount</th>
+                <th className="px-5 py-3">Status</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-[#F1F5F9]">
+            <tbody className="divide-y divide-[#EEF2F6]">
               {filteredLedger.map((entry) => (
-                <tr key={entry.id} className="hover:bg-slate-50/80">
-                  <td className="px-5 py-3 font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
+                <tr key={entry.id} className="hover:bg-[#F8FAFF] transition-colors">
+                  <td className="px-5 py-3.5 font-mono-tabular text-xs text-[#64748B] whitespace-nowrap">
                     {formatDateTimeInTimezone(entry.dateIso, viewerTimezone)}
                   </td>
-                  <td className="px-4 py-3 whitespace-nowrap">
+                  <td className="px-4 py-3.5 whitespace-nowrap">
                     {entry.direction === 'credit' ? (
-                      <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-                        <ArrowDownLeft className="h-3 w-3" /> Credit Added
-                      </span>
+                      <StatusBadge status="Credit Added" tone="emerald" />
                     ) : (
-                      <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-semibold text-[#1D5CF0]">
-                        <ArrowUpRight className="h-3 w-3" /> Credit Applied
-                      </span>
+                      <StatusBadge status="Credit Applied" tone="blue" />
                     )}
                   </td>
-                  <td className="px-4 py-3 font-mono-tabular text-xs whitespace-nowrap">
+                  <td className="px-4 py-3.5 font-mono-tabular text-xs whitespace-nowrap">
                     <div className="font-semibold text-[#0F172A]">{entry.reference}</div>
                     {entry.secondaryRef && (
                       <div className="text-[11px] text-[#64748B]">Ref: {entry.secondaryRef}</div>
                     )}
                     {entry.poRef && (
-                      <div className="text-[11px] text-[#1D5CF0]">PO: {entry.poRef}</div>
+                      <div className="text-[11px] text-[#1660F6]">PO: {entry.poRef}</div>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-[#475569]">{entry.supplier_name}</td>
-                  <td className="px-4 py-3 max-w-xs">
+                  <td className="px-4 py-3.5 text-[#475569]">{entry.supplier_name}</td>
+                  <td className="px-4 py-3.5 max-w-xs">
                     <div className="flex flex-wrap items-center gap-1.5">
                       {entry.sku && (
-                        <span className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#1D5CF0]">
+                        <span className="rounded-md border border-[#E2E8F0] bg-[#F6F8FC] px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold text-[#1660F6]">
                           {entry.sku}
                         </span>
                       )}
@@ -742,25 +727,23 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
                       <div className="text-xs text-[#64748B] line-clamp-2 mt-0.5">{entry.notes}</div>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-xs text-[#475569] whitespace-nowrap">{entry.recordedBy}</td>
+                  <td className="px-4 py-3.5 text-xs text-[#475569] whitespace-nowrap">{entry.recordedBy}</td>
                   <td
-                    className={`px-4 py-3 text-right font-mono-tabular font-bold whitespace-nowrap ${
-                      entry.direction === 'credit' ? 'text-emerald-700' : 'text-[#334155]'
+                    className={`px-4 py-3.5 text-right font-mono-tabular font-bold whitespace-nowrap ${
+                      entry.direction === 'credit' ? 'text-[#15803D]' : 'text-[#0F172A]'
                     }`}
                   >
                     {entry.direction === 'credit' ? '+' : '-'}{' '}
                     {formatMoney(entry.currency, entry.amount)}
                   </td>
-                  <td className="px-5 py-3 whitespace-nowrap">
-                    <span className="inline-block rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-xs font-medium text-[#334155]">
-                      {entry.status}
-                    </span>
+                  <td className="px-5 py-3.5 whitespace-nowrap">
+                    <StatusBadge status={entry.status} />
                   </td>
                 </tr>
               ))}
               {filteredLedger.length === 0 && (
                 <tr>
-                  <td colSpan={8} className="px-5 py-8 text-center text-sm text-[#64748B]">
+                  <td colSpan={8} className="px-5 py-10 text-center text-sm text-[#64748B]">
                     No credit movements match your filters.
                   </td>
                 </tr>
@@ -768,15 +751,15 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
             </tbody>
           </table>
         </div>
-      </div>
+      </SurfaceCard>
 
       {/* Apply Credit to Payment Modal (Importer Staff with payment_write) */}
       {applyModalAccount && isStaff && canWritePayment && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
-            <div className="flex items-start justify-between border-b border-[#E2E8F0] pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-4">
+            <div className="flex items-start justify-between border-b border-[#EEF2F6] pb-3.5">
               <div>
-                <div className="text-xs font-semibold text-emerald-700">
+                <div className="text-xs font-semibold text-[#15803D]">
                   Available Credit: {formatMoney(applyModalAccount.currency, applyModalAccount.availableBalance)}
                 </div>
                 <h2 className="mt-0.5 text-lg font-bold text-[#0F172A]">
@@ -786,7 +769,7 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
               <button
                 type="button"
                 onClick={() => setApplyModalAccount(null)}
-                className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer"
+                className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -977,26 +960,15 @@ export const SupplierCreditsView: React.FC<SupplierCreditsViewProps> = ({
                 />
               </label>
 
-              {applyError && (
-                <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-                  {applyError}
-                </div>
-              )}
+              {applyError && <SFBanner tone="error">{applyError}</SFBanner>}
 
-              <div className="flex justify-end gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setApplyModalAccount(null)}
-                  className="rounded-lg border border-[#CBD5E1] px-4 py-2 text-xs font-medium cursor-pointer"
-                >
+              <div className="flex justify-end gap-2.5 pt-2 border-t border-[#EEF2F6]">
+                <SFButton variant="secondary" onClick={() => setApplyModalAccount(null)}>
                   Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700 cursor-pointer"
-                >
+                </SFButton>
+                <SFButton type="submit" variant="primary">
                   <CheckCircle2 className="h-3.5 w-3.5" /> Apply Credit Offset
-                </button>
+                </SFButton>
               </div>
             </form>
           </div>

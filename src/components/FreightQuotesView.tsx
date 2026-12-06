@@ -20,6 +20,13 @@ import type {
   SFRecord,
   Supplier,
 } from '../lib/types';
+import {
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+} from './ui/SupplyFlowUI';
 
 export interface FreightQuoteSubmitPayload {
   quote_ref: string;
@@ -277,82 +284,53 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
     [quotes],
   );
 
-  const renderStatusBadge = (status: FreightQuoteStatus) => {
-    if (status === 'Accepted') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-xs font-semibold text-emerald-800">
-          <CheckCircle2 className="h-3 w-3" /> Accepted
-        </span>
-      );
-    }
-    if (status === 'Negotiating') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">
-          <MessageSquare className="h-3 w-3" /> Negotiating
-        </span>
-      );
-    }
-    if (status === 'Declined') {
-      return (
-        <span className="inline-flex items-center gap-1 rounded border border-red-200 bg-red-50 px-2 py-0.5 text-xs font-semibold text-red-700">
-          <XCircle className="h-3 w-3" /> Declined
-        </span>
-      );
-    }
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-[#BFDBFE] bg-[#EFF6FF] px-2 py-0.5 text-xs font-semibold text-[#1D5CF0]">
-        <Clock className="h-3 w-3" /> Quoted
-      </span>
-    );
-  };
+  const renderStatusBadge = (status: FreightQuoteStatus) => <StatusBadge status={status} />;
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="rounded-xl border border-slate-200 bg-white px-4 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Total Freight Quotes</div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular text-[#0F172A]">{stats.total}</div>
-        </div>
-        <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/60 px-4 py-3">
-          <div className="text-[11px] font-medium text-[#1D5CF0]">
-            {isStaff ? 'Awaiting Importer Review' : 'Submitted / Awaiting Review'}
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular text-[#1D5CF0]">{stats.quoted}</div>
-        </div>
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-3">
-          <div className="text-[11px] font-medium text-amber-800">
-            {isStaff ? 'In Negotiation' : 'Negotiation Requested'}
-          </div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular text-amber-900">{stats.negotiating}</div>
-        </div>
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/70 px-4 py-3">
-          <div className="text-[11px] font-medium text-emerald-800">Accepted for Booking</div>
-          <div className="mt-1 text-xl font-bold font-mono-tabular text-emerald-900">{stats.accepted}</div>
-        </div>
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Total Freight Quotes"
+          value={stats.total}
+          icon={<Ship className="h-5 w-5" />}
+          tone="slate"
+        />
+        <SummaryCard
+          label={isStaff ? 'Awaiting Importer Review' : 'Submitted / Awaiting Review'}
+          value={stats.quoted}
+          icon={<Clock className="h-5 w-5" />}
+          tone="blue"
+        />
+        <SummaryCard
+          label={isStaff ? 'In Negotiation' : 'Negotiation Requested'}
+          value={stats.negotiating}
+          icon={<MessageSquare className="h-5 w-5" />}
+          tone="amber"
+        />
+        <SummaryCard
+          label="Accepted for Booking"
+          value={stats.accepted}
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          tone="emerald"
+        />
       </div>
 
-      {/* Filters & Supplier Submit Action */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-          <div className="relative flex-1 min-w-[220px] max-w-md">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search quote ref, container size, carrier, route, PO..."
-              className="w-full rounded-lg border border-slate-200 bg-white pl-9 pr-3 py-2 text-sm text-[#0F172A]"
-            />
-          </div>
-
-          <div className="flex rounded-lg border border-slate-200 bg-white p-1 text-xs font-medium">
+      {/* Unified Quotes Table Card */}
+      <SurfaceCard className="overflow-hidden">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search quote ref, container size, carrier, route, PO..."
+        >
+          <div className="flex rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5 text-xs font-medium">
             {(['All', 'Container', 'Air Freight'] as const).map((m) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => setModeFilter(m)}
                 className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 transition-colors cursor-pointer ${
-                  modeFilter === m ? 'bg-[#1D5CF0] text-white' : 'text-slate-600 hover:bg-slate-50'
+                  modeFilter === m ? 'bg-[#1660F6] text-white' : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
                 {m === 'Container' && <Ship className="h-3.5 w-3.5" />}
@@ -365,7 +343,7 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
           <select
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'All' | FreightQuoteStatus)}
-            className="rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-[#334155]"
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
           >
             <option value="All">All Statuses</option>
             <option value="Quoted">Quoted</option>
@@ -373,44 +351,34 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
             <option value="Accepted">Accepted</option>
             <option value="Declined">Declined</option>
           </select>
-        </div>
 
-        {!isStaff && canSubmitQuote && (
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => openNewQuoteModal('Container')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" /> Quote Sea Container
-            </button>
-            <button
-              type="button"
-              onClick={() => openNewQuoteModal('Air Freight')}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-[#1D5CF0] bg-white px-3.5 py-2 text-xs font-semibold text-[#1D5CF0] hover:bg-[#EFF6FF] cursor-pointer"
-            >
-              <Plane className="h-3.5 w-3.5" /> Quote Air Freight
-            </button>
-          </div>
-        )}
-      </div>
+          {!isStaff && canSubmitQuote && (
+            <>
+              <SFButton variant="primary" size="sm" onClick={() => openNewQuoteModal('Container')}>
+                <Plus className="h-3.5 w-3.5" /> Quote Sea Container
+              </SFButton>
+              <SFButton variant="outlineBlue" size="sm" onClick={() => openNewQuoteModal('Air Freight')}>
+                <Plane className="h-3.5 w-3.5" /> Quote Air Freight
+              </SFButton>
+            </>
+          )}
+        </TableToolbar>
 
-      {/* Quotes Table */}
-      <div className="overflow-x-auto rounded-xl border border-slate-200 bg-white">
-        <table className="w-full text-left border-collapse text-[13px]">
-          <thead className="bg-[#F8FAFC] text-xs font-semibold text-slate-500 border-b border-slate-200">
-            <tr>
-              <th className="px-4 py-3">Quote Ref &amp; Mode</th>
-              {isStaff && <th className="px-4 py-3">Supplier</th>}
-              <th className="px-4 py-3">Container Size / Tier</th>
-              <th className="px-4 py-3">Route &amp; Carrier</th>
-              <th className="px-4 py-3 text-right">Quoted Price</th>
-              <th className="px-4 py-3">Sailing Days / ETA</th>
-              <th className="px-4 py-3">Status &amp; Negotiation</th>
-              <th className="px-4 py-3 text-right">Actions</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
+        <div className="sf-table-scroll">
+          <table className="w-full text-left border-collapse text-[13px]">
+            <thead className="bg-[#F6F8FC] text-xs font-semibold text-[#64748B] border-b border-[#E2E8F0]">
+              <tr>
+                <th className="px-4 py-3">Quote Ref &amp; Mode</th>
+                {isStaff && <th className="px-4 py-3">Supplier</th>}
+                <th className="px-4 py-3">Container Size / Tier</th>
+                <th className="px-4 py-3">Route &amp; Carrier</th>
+                <th className="px-4 py-3 text-right">Quoted Price</th>
+                <th className="px-4 py-3">Sailing Days / ETA</th>
+                <th className="px-4 py-3">Status &amp; Negotiation</th>
+                <th className="px-4 py-3 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EEF2F6]">
             {filteredQuotes.map((q) => {
               const isAir = q.freight_mode === 'Air Freight';
               const poRef = poRefById(q.linked_po_id);
@@ -594,11 +562,12 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
           </tbody>
         </table>
       </div>
+      </SurfaceCard>
 
       {/* Supplier Create / Revise Quote Modal */}
       {showQuoteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3">
               <div>
                 <h2 className="text-lg font-bold text-[#0F172A]">
@@ -852,8 +821,8 @@ export const FreightQuotesView: React.FC<FreightQuotesViewProps> = ({
 
       {/* Importer Negotiate / Decline Modal */}
       {reviewModalQuote && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-          <div className="w-full max-w-lg rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="w-full max-w-lg rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3">
               <div>
                 <h2 className="text-lg font-bold text-[#0F172A]">

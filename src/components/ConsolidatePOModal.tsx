@@ -12,6 +12,7 @@ import {
   getTransferredRfqLineIds,
 } from '../lib/rfqConsolidation';
 import type { CatalogueProduct, CurrencyCode, POLine, SFRecord, Supplier } from '../lib/types';
+import { SFBanner, SFButton } from './ui/SupplyFlowUI';
 
 const CURRENCIES: CurrencyCode[] = ['USD', 'NZD', 'CNY'];
 
@@ -143,24 +144,28 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
       .reduce((sum, g) => sum + g.lineCount, 0);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 p-4">
-      <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4">
-        <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+      <div className="max-h-[90vh] w-full max-w-5xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-2xl space-y-4">
+        <div className="flex items-start justify-between gap-4 border-b border-[#EEF2F6] pb-3.5">
           <div>
             <h2 className="text-xl font-bold text-[#0F172A]">Consolidate Approved RFQs into One Purchase Order</h2>
-            <p className="text-xs text-[#64748B]">
+            <p className="mt-0.5 text-xs text-[#64748B]">
               Combine lines held for consolidation across multiple RFQs for the same supplier and currency into one PO. Already-transferred lines are automatically excluded.
             </p>
           </div>
-          <button onClick={onClose} className="rounded-lg border border-[#CBD5E1] p-1.5 text-[#64748B] hover:text-[#0F172A] cursor-pointer">
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1.5 text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A] cursor-pointer"
+          >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {heldGroups.length > 0 && (
-          <div className="rounded-xl border border-[#BFDBFE] bg-blue-50/60 px-4 py-3 space-y-2">
+          <div className="rounded-xl border border-[#BFDBFE] bg-[#EFF6FF]/70 px-4 py-3 space-y-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#1E3A8A]">
-              <Layers className="h-3.5 w-3.5 text-[#1D5CF0]" />
+              <Layers className="h-3.5 w-3.5 text-[#1660F6]" />
               <span>Held for Consolidation ({heldGroups.reduce((s, g) => s + g.lineCount, 0)} line(s) ready across {heldGroups.length} supplier/currency group(s))</span>
             </div>
             <div className="flex flex-wrap gap-2">
@@ -171,10 +176,10 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
                     key={`${g.supplier_id}-${g.currency}`}
                     type="button"
                     onClick={() => handlePickGroup(g.supplier_id, g.currency)}
-                    className={`rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                    className={`rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                       isSelected
-                        ? 'border-[#1D5CF0] bg-[#1D5CF0] text-white'
-                        : 'border-[#BFDBFE] bg-white text-[#1E3A8A] hover:bg-blue-50'
+                        ? 'border-[#1660F6] bg-[#1660F6] text-white'
+                        : 'border-[#BFDBFE] bg-white text-[#1E3A8A] hover:bg-[#EFF6FF]'
                     }`}
                   >
                     {supplierNameById.get(g.supplier_id) || g.supplier_id} · {g.currency} ({g.lineCount} line{g.lineCount === 1 ? '' : 's'} / {g.rfqCount} RFQ{g.rfqCount === 1 ? '' : 's'})
@@ -185,11 +190,7 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
           </div>
         )}
 
-        {skuError && (
-          <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs font-medium text-red-700">
-            {skuError}
-          </div>
-        )}
+        {skuError && <SFBanner tone="error">{skuError}</SFBanner>}
 
         <form
           onSubmit={(e) => {
@@ -349,9 +350,9 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
             </label>
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-[#E2E8F0]">
+          <div className="sf-table-scroll rounded-xl border border-[#E2E8F0]">
             <table className="w-full text-left border-collapse text-xs">
-              <thead className="bg-[#F8FAFC] text-[#475569] border-b border-[#E2E8F0]">
+              <thead className="bg-[#F6F8FC] text-[#64748B] font-semibold border-b border-[#E2E8F0]">
                 <tr>
                   <th className="px-3 py-2.5 w-10">
                     <input
@@ -532,17 +533,17 @@ export const ConsolidatePOModal: React.FC<ConsolidatePOModalProps> = ({
             </table>
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-[#F6F8FC] px-4 py-3">
             <span className="text-xs font-mono-tabular font-semibold text-[#0F172A]">
               Selected: {selectedItems.length} line(s) across {new Set(selectedItems.map((i) => i.rfq.id)).size} RFQ(s) · Currency: {currency} · Total: {moneyText(totalCents, currency)}
             </span>
-            <button
+            <SFButton
               type="submit"
+              variant="primary"
               disabled={selectedItems.length === 0 || submitting}
-              className="rounded-lg bg-[#1D5CF0] px-4 py-2 text-xs font-semibold text-white hover:bg-[#174CD0] disabled:opacity-45 cursor-pointer"
             >
               {submitting ? 'Creating PO...' : `Create Consolidated PO (${selectedItems.length} lines)`}
-            </button>
+            </SFButton>
           </div>
         </form>
       </div>

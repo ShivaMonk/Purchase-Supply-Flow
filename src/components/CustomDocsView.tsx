@@ -38,6 +38,15 @@ import type {
   Supplier,
 } from '../lib/types';
 import { AuthorizedIframe, AuthorizedImage, AuthorizedVideo } from './AuthorizedMedia';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  TableToolbar,
+} from './ui/SupplyFlowUI';
 
 const DOC_CATEGORIES: CustomDocCategory[] = [
   'Draft Bill of Lading',
@@ -700,33 +709,58 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
     </>
   );
 
+  const approvedDocsCount = useMemo(
+    () => documents.filter((d) => d.review_status === 'Approved').length,
+    [documents],
+  );
+  const pendingReviewDocsCount = useMemo(
+    () => documents.filter((d) => d.review_status !== 'Approved' && d.review_status !== 'Corrections Requested').length,
+    [documents],
+  );
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-[#0F172A]">Custom Docs &amp; Draft Bills of Lading</h1>
-          <p className="text-sm text-[#475569]">
-            {isStaff
-              ? 'Download, approve, or request corrections on export & customs documents uploaded by suppliers, and download auto-generated Draft Excel Bills of Lading once container details are confirmed by both parties.'
-              : 'Upload all export & customs documents for your shipments and purchase orders, fix and re-upload any document flagged for correction, and download auto-generated Draft Excel Bills of Lading.'}
-          </p>
-        </div>
+      <PageHeader
+        title="Customs & Documents"
+        subtitle={
+          isStaff
+            ? 'Download, approve, or request corrections on export & customs documents uploaded by suppliers, and download auto-generated Draft Excel Bills of Lading.'
+            : 'Upload export & customs documents for your shipments and purchase orders, fix flagged documents, and download Draft Excel Bills of Lading.'
+        }
+      />
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <SummaryCard
+          label="Total Documents"
+          value={documents.length}
+          sublabel={`${confirmedShipments.length} confirmed B/L shipment${confirmedShipments.length === 1 ? '' : 's'}`}
+          icon={<FileText className="h-5 w-5" />}
+          tone="blue"
+        />
+        <SummaryCard
+          label="Approved"
+          value={approvedDocsCount}
+          icon={<CheckCircle2 className="h-5 w-5" />}
+          tone="emerald"
+        />
+        <SummaryCard
+          label="Pending Review"
+          value={pendingReviewDocsCount}
+          icon={<FolderOpen className="h-5 w-5" />}
+          tone={pendingReviewDocsCount > 0 ? 'amber' : 'slate'}
+        />
+        <SummaryCard
+          label="Needs Correction"
+          value={correctionsNeededDocs.length}
+          icon={<AlertTriangle className="h-5 w-5" />}
+          tone={correctionsNeededDocs.length > 0 ? 'rose' : 'slate'}
+        />
       </div>
 
       {downloadError && (
-        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-800">
-          <span className="inline-flex items-center gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
-            {downloadError}
-          </span>
-          <button
-            type="button"
-            onClick={() => setDownloadError('')}
-            className="text-red-700 hover:text-red-900 cursor-pointer"
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-        </div>
+        <SFBanner tone="error" onDismiss={() => setDownloadError('')}>
+          {downloadError}
+        </SFBanner>
       )}
 
       {/* Supplier Action Banner: Documents Requiring Correction */}
@@ -810,11 +844,11 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
 
       {/* Multi-Row Upload Custom Documents Form (Supplier Portal Only) */}
       {!isStaff && canUpload && (
-        <form onSubmit={handleUploadSubmit} className="rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+        <form onSubmit={handleUploadSubmit} className="sf-card p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#EEF2F6] pb-3">
             <div className="flex items-center gap-2">
-              <Upload className="h-4 w-4 text-[#1D5CF0]" />
-              <h2 className="text-base font-semibold text-[#0F172A]">Upload Custom Documents</h2>
+              <Upload className="h-4 w-4 text-[#1660F6]" />
+              <h2 className="text-base font-bold text-[#0F172A]">Upload Custom Documents</h2>
             </div>
             <span className="text-[11px] text-[#64748B]">
               All file types accepted · Max 50 MB per file (500 MB for video)
@@ -1055,95 +1089,92 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
       )}
 
       {/* Filter & Search Bar */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative flex-1 min-w-[220px] max-w-md">
-          <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by PO number, shipment ref, container no., filename..."
-            className="w-full rounded-lg border border-[#CBD5E1] bg-white pl-9 pr-3 py-2 text-sm"
-          />
-        </div>
-
-        <select
-          value={recordFilter}
-          onChange={(e) => setRecordFilter(e.target.value)}
-          aria-label="Filter by Purchase Order or Shipment"
-          className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] max-w-xs"
+      <SurfaceCard className="overflow-hidden">
+        <TableToolbar
+          searchValue={search}
+          onSearchChange={setSearch}
+          searchPlaceholder="Search by PO number, shipment ref, container no., filename..."
+          className="border-b-0"
         >
-          <option value="ALL">All POs &amp; Shipments ({documents.length} docs)</option>
-          {purchaseOrders.length > 0 && (
-            <optgroup label="Purchase Orders (includes linked shipments)">
-              {purchaseOrders.map((po) => {
-                const count = docCountByRecordId.get(po.id) || 0;
-                return (
-                  <option key={po.id} value={po.id}>
-                    {po.reference} — {supplierName(po.supplier_id)} ({count} {count === 1 ? 'doc' : 'docs'})
-                  </option>
-                );
-              })}
-            </optgroup>
-          )}
-          {shipments.length > 0 && (
-            <optgroup label="Shipments">
-              {shipments.map((shp) => {
-                const count = docCountByRecordId.get(shp.id) || 0;
-                return (
-                  <option key={shp.id} value={shp.id}>
-                    {shp.reference} — {supplierName(shp.supplier_id)} ({count} {count === 1 ? 'doc' : 'docs'})
-                  </option>
-                );
-              })}
-            </optgroup>
-          )}
-        </select>
-
-        <select
-          value={catFilter}
-          onChange={(e) => setCatFilter(e.target.value)}
-          className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
-        >
-          <option value="ALL">All Document Categories</option>
-          {DOC_CATEGORIES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-          className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
-        >
-          <option value="ALL">All Review Statuses</option>
-          <option value="Uploaded">Pending Review (Uploaded)</option>
-          <option value="Corrections Requested">Corrections Requested</option>
-          <option value="Approved">Approved</option>
-        </select>
-
-        <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-white p-0.5 text-xs font-medium">
-          <button
-            type="button"
-            onClick={() => setViewMode('grouped')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 cursor-pointer ${
-              viewMode === 'grouped' ? 'bg-[#1D5CF0] text-white' : 'text-[#475569] hover:bg-slate-50'
-            }`}
+          <select
+            value={recordFilter}
+            onChange={(e) => setRecordFilter(e.target.value)}
+            aria-label="Filter by Purchase Order or Shipment"
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] max-w-xs"
           >
-            <Layers className="h-3.5 w-3.5" /> By PO / Shipment
-          </button>
-          <button
-            type="button"
-            onClick={() => setViewMode('table')}
-            className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 cursor-pointer ${
-              viewMode === 'table' ? 'bg-[#1D5CF0] text-white' : 'text-[#475569] hover:bg-slate-50'
-            }`}
+            <option value="ALL">All POs &amp; Shipments ({documents.length} docs)</option>
+            {purchaseOrders.length > 0 && (
+              <optgroup label="Purchase Orders (includes linked shipments)">
+                {purchaseOrders.map((po) => {
+                  const count = docCountByRecordId.get(po.id) || 0;
+                  return (
+                    <option key={po.id} value={po.id}>
+                      {po.reference} — {supplierName(po.supplier_id)} ({count} {count === 1 ? 'doc' : 'docs'})
+                    </option>
+                  );
+                })}
+              </optgroup>
+            )}
+            {shipments.length > 0 && (
+              <optgroup label="Shipments">
+                {shipments.map((shp) => {
+                  const count = docCountByRecordId.get(shp.id) || 0;
+                  return (
+                    <option key={shp.id} value={shp.id}>
+                      {shp.reference} — {supplierName(shp.supplier_id)} ({count} {count === 1 ? 'doc' : 'docs'})
+                    </option>
+                  );
+                })}
+              </optgroup>
+            )}
+          </select>
+
+          <select
+            value={catFilter}
+            onChange={(e) => setCatFilter(e.target.value)}
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
           >
-            <List className="h-3.5 w-3.5" /> Table
-          </button>
-        </div>
-      </div>
+            <option value="ALL">All Document Categories</option>
+            {DOC_CATEGORIES.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+            className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
+          >
+            <option value="ALL">All Review Statuses</option>
+            <option value="Uploaded">Pending Review (Uploaded)</option>
+            <option value="Corrections Requested">Corrections Requested</option>
+            <option value="Approved">Approved</option>
+          </select>
+
+          <div className="inline-flex rounded-lg border border-[#CBD5E1] bg-[#F8FAFC] p-0.5 text-xs font-medium">
+            <button
+              type="button"
+              onClick={() => setViewMode('grouped')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 cursor-pointer ${
+                viewMode === 'grouped' ? 'bg-[#1660F6] text-white' : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <Layers className="h-3.5 w-3.5" /> By PO / Shipment
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('table')}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1.5 cursor-pointer ${
+                viewMode === 'table' ? 'bg-[#1660F6] text-white' : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" /> Table
+            </button>
+          </div>
+        </TableToolbar>
+      </SurfaceCard>
 
       {/* Active PO / Shipment Filter Banner */}
       {activeFilterRecord && (
@@ -1190,8 +1221,8 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
             const pendingCount = group.docs.length - approvedCount - fixCount;
 
             return (
-              <div key={group.key} className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-white">
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3">
+              <SurfaceCard key={group.key} className="overflow-hidden">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] bg-[#F6F8FC] px-5 py-3.5">
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
@@ -1323,17 +1354,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                             </div>
                           </td>
                           <td className="px-4 py-2.5">
-                            <span
-                              className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${
-                                doc.review_status === 'Approved'
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : doc.review_status === 'Corrections Requested'
-                                  ? 'bg-red-50 text-red-700 border border-red-200'
-                                  : 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
-                              }`}
-                            >
-                              {doc.review_status}
-                            </span>
+                            <StatusBadge status={doc.review_status} />
                             {doc.review_notes && (
                               <div className="mt-1 max-w-xs text-[11px] text-red-700 whitespace-normal">
                                 <strong>Correction needed:</strong> {doc.review_notes}
@@ -1394,25 +1415,26 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                     </tbody>
                   </table>
                 </div>
-              </div>
+              </SurfaceCard>
             );
           })}
 
           {groupedDocs.length === 0 && (
-            <div className="rounded-xl border border-[#E2E8F0] bg-white px-4 py-8 text-center text-sm text-[#64748B]">
+            <SurfaceCard className="px-4 py-10 text-center text-sm text-[#64748B]">
               {activeFilterRecord
                 ? `No custom documents uploaded yet for ${activeFilterRecord.reference} (${activeFilterRecord.kind}).`
                 : isStaff
                 ? 'No custom documents match this filter. Supplier uploads and both-party confirmed Draft Excel Bills of Lading will appear here grouped by PO or Shipment.'
                 : 'No custom documents uploaded yet. Use the upload form above or confirm a container to auto-generate a Draft Excel B/L.'}
-            </div>
+            </SurfaceCard>
           )}
         </div>
       ) : (
         /* Documents Flat Table View */
-        <div className="overflow-x-auto rounded-xl border border-[#E2E8F0] bg-white">
+        <SurfaceCard className="overflow-hidden">
+          <div className="sf-table-scroll">
           <table className="w-full text-left border-collapse text-[13px]">
-            <thead className="bg-[#F8FAFC] text-[11px] font-semibold text-[#475569] border-b border-[#E2E8F0]">
+            <thead className="bg-[#F6F8FC] text-[11px] font-semibold text-[#64748B] border-b border-[#E2E8F0]">
               <tr>
                 <th className="px-4 py-2.5">Category</th>
                 <th className="px-4 py-2.5">Title &amp; File</th>
@@ -1498,17 +1520,7 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
                       </div>
                     </td>
                     <td className="px-4 py-2.5">
-                      <span
-                        className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${
-                          doc.review_status === 'Approved'
-                            ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                            : doc.review_status === 'Corrections Requested'
-                            ? 'bg-red-50 text-red-700 border border-red-200'
-                            : 'bg-[#F1F5F9] text-[#334155] border border-[#E2E8F0]'
-                        }`}
-                      >
-                        {doc.review_status}
-                      </span>
+                      <StatusBadge status={doc.review_status} />
                       {doc.review_notes && (
                         <div className="mt-1 max-w-xs text-[11px] text-red-700 whitespace-normal">
                           <strong>Correction needed:</strong> {doc.review_notes}
@@ -1580,7 +1592,8 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
               )}
             </tbody>
           </table>
-        </div>
+          </div>
+        </SurfaceCard>
       )}
 
       {/* Document Preview & Supplier Fix / Re-upload Modal */}
@@ -1597,8 +1610,8 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
         const needsFix = activeDoc.review_status === 'Corrections Requested';
 
         return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/60 p-4">
-            <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-xl">
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+            <div className="max-h-[92vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-4 shadow-2xl">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#E2E8F0] pb-3.5">
                 <div>
                   <div className="flex flex-wrap items-center gap-2 text-xs text-[#64748B]">
@@ -1845,8 +1858,8 @@ export const CustomDocsView: React.FC<CustomDocsViewProps> = ({
 
       {/* Importer Request Correction Modal */}
       {correctionDoc && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F172A]/55 p-4">
-          <div className="w-full max-w-md rounded-xl border border-[#E2E8F0] bg-white p-5 space-y-3 shadow-xl">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 backdrop-blur-[1px] p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[#E2E8F0] bg-white p-6 space-y-3 shadow-2xl">
             <div>
               <h3 className="text-base font-bold text-[#0F172A]">Request Document Correction</h3>
               <p className="text-xs text-[#475569] mt-0.5">

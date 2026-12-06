@@ -2,19 +2,27 @@
 
 @layer base {
   :root {
-    --bg-shell-dark: #0d1b36;
-    --bg-shell-hover: #172b52;
+    --bg-shell-dark: #0b1a33;
+    --bg-shell-elevated: #122444;
+    --bg-shell-hover: #172d54;
     --bg-canvas: #eef3fa;
     --bg-surface: #ffffff;
     --bg-surface-subtle: #f8fafc;
-    --bg-table-head: #f8fafc;
+    --bg-table-head: #f6f8fc;
     --border-hairline: #e2e8f0;
+    --border-input: #d5dfec;
     --border-strong: #cbd5e1;
     --text-ink: #0f172a;
+    --text-secondary: #334155;
     --text-muted: #64748b;
-    --accent-primary: #1d5cf0;
-    --accent-primary-hover: #174cd0;
+    --accent-primary: #1660f6;
+    --accent-primary-hover: #1250d4;
     --accent-soft: #eff6ff;
+    --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.02);
+  }
+
+  html {
+    -webkit-text-size-adjust: 100%;
   }
 
   body {
@@ -22,6 +30,7 @@
     color: var(--text-ink);
     font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
     line-height: 1.5;
   }
 
@@ -29,10 +38,11 @@
     font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans SC', system-ui, sans-serif;
     letter-spacing: -0.02em;
     color: var(--text-ink);
+    text-wrap: balance;
   }
 
   input, select, textarea {
-    border-radius: 8px;
+    border-radius: 10px;
     transition: border-color 150ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 150ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease;
   }
 
@@ -45,6 +55,10 @@
     outline-offset: 2px;
   }
 
+  table {
+    border-collapse: collapse;
+  }
+
   table thead {
     background-color: var(--bg-table-head);
     border-bottom: 1px solid var(--border-hairline);
@@ -53,7 +67,8 @@
   table th {
     font-family: 'Plus Jakarta Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
     font-weight: 600;
-    letter-spacing: 0.01em;
+    font-size: 12px;
+    letter-spacing: 0.005em;
     color: #475569;
   }
 
@@ -63,7 +78,7 @@
   }
 
   table tbody tr:hover {
-    background-color: #f8fafc;
+    background-color: #f8fafd;
   }
 }
 
@@ -81,15 +96,37 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Smooth modern surface geometry across all views */
+/* Unified card & surface elevation tokens matching the SupplyFlow design system */
+.sf-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+}
+
+.sf-table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Harmonize any legacy sharp-corner tokens inside the shell into the SupplyFlow radius scale */
 .sf-shell .rounded-\[4px\] {
-  border-radius: 12px;
+  border-radius: 16px;
 }
 
 .sf-shell .rounded-\[3px\] {
-  border-radius: 8px;
+  border-radius: 10px;
 }
 
 .sf-shell .rounded-\[2px\] {
   border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

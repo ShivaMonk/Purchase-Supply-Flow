@@ -66,6 +66,15 @@ import type {
   SupplierCreditRecord,
   UserProfile,
 } from '../lib/types';
+import {
+  PageHeader,
+  SFBanner,
+  SFButton,
+  StatusBadge,
+  SummaryCard,
+  SurfaceCard,
+  UnderlineTabs,
+} from './ui/SupplyFlowUI';
 
 type LandedCostTab =
   | 'overview'
@@ -665,24 +674,24 @@ export function LandedCostView({
     const isEst = mode === 'estimated';
 
     return (
-      <div className="rounded-xl border border-slate-200 bg-white shadow-sm">
+      <SurfaceCard className="overflow-hidden">
         {/* Table Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#EEF2F6] px-5 py-4 bg-white">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search SKU, product, PO, supplier..."
-                className="w-64 rounded-lg border border-slate-200 bg-slate-50 py-1.5 pl-9 pr-3 text-sm text-slate-800 focus:border-[#1D5CF0] focus:bg-white focus:outline-none"
+                className="w-64 rounded-xl border border-[#D5DFEC] bg-white py-2 pl-9 pr-3 text-sm text-[#0F172A] focus:border-[#1660F6] focus:outline-none"
               />
             </div>
             <select
               value={supplierFilter}
               onChange={(e) => setSupplierFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
             >
               <option value="ALL">All Suppliers ({shipmentSuppliersList.length})</option>
               {shipmentSuppliersList.map(([id, name]) => (
@@ -694,7 +703,7 @@ export function LandedCostView({
             <select
               value={poFilter}
               onChange={(e) => setPoFilter(e.target.value)}
-              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm text-slate-700"
+              className="rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-medium text-[#334155]"
             >
               <option value="ALL">All POs ({shipmentPosList.length})</option>
               {shipmentPosList.map(([id, info]) => (
@@ -704,18 +713,19 @@ export function LandedCostView({
               ))}
             </select>
           </div>
-          <div className="flex items-center gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-2 text-xs text-[#64748B]">
             <span>
-              Showing <strong className="text-slate-800">{filteredLines.length}</strong> of{' '}
-              <strong className="text-slate-800">{summary.lines.length}</strong> SKU line(s)
+              Showing <strong className="text-[#0F172A]">{filteredLines.length}</strong> of{' '}
+              <strong className="text-[#0F172A]">{summary.lines.length}</strong> SKU line(s)
             </span>
             {selectedLineIds.size > 0 && (
-              <span className="rounded-md bg-blue-50 px-2 py-1 font-medium text-[#1D5CF0]">
+              <span className="rounded-md bg-[#EFF6FF] px-2 py-1 font-semibold text-[#1660F6]">
                 {selectedLineIds.size} selected
               </span>
             )}
-            <button
-              type="button"
+            <SFButton
+              variant="secondary"
+              size="sm"
               onClick={() =>
                 exportLandedCostCSV(
                   summary,
@@ -725,19 +735,18 @@ export function LandedCostView({
                   selectedLineIds.size > 0 ? 'Selected' : isEst ? 'Estimated' : 'Final',
                 )
               }
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
             >
               <Download className="h-3.5 w-3.5" />
               Export CSV
-            </button>
+            </SFButton>
           </div>
         </div>
 
         {/* 27-Column Responsive Table */}
-        <div className="overflow-x-auto">
+        <div className="sf-table-scroll">
           <table className="w-full min-w-[2450px] border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wide text-slate-600">
+              <tr className="border-b border-[#E2E8F0] bg-[#F6F8FC] text-[11px] font-semibold text-[#64748B]">
                 <th className="sticky left-0 z-10 w-10 bg-slate-50 px-3 py-3 text-center">
                   <input
                     type="checkbox"
@@ -1014,47 +1023,33 @@ export function LandedCostView({
             )}
           </table>
         </div>
-      </div>
+      </SurfaceCard>
     );
   };
 
   return (
-    <div className="space-y-5">
-      {/* Top Header & Confidentiality Banner */}
-      <div className="flex flex-wrap items-start justify-between gap-4 rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div>
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#1D5CF0] text-white shadow-sm">
-              <Calculator className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold text-slate-900">Landed Cost Calculator</h1>
-                <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
-                  <Lock className="h-3 w-3 text-[#1D5CF0]" /> Importer Confidential
-                </span>
-                {isLockedFinalised && (
-                  <span className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
-                    <CheckCircle2 className="h-3 w-3" /> Finalised (Rev #{persistedSheet?.finalised_revision || 1})
-                  </span>
-                )}
-              </div>
-              <p className="text-sm text-slate-500">
-                Multi-supplier container landed cost allocation, NZD FX conversion, GST separation, SKU cost history & margin pricing.
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="flex flex-col">
-            <label className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-              Select Shipment / Container
-            </label>
+    <div className="space-y-6">
+      <PageHeader
+        title={
+          <span className="inline-flex flex-wrap items-center gap-2.5">
+            <span>Landed Cost</span>
+            <StatusBadge status="Importer Confidential" tone="slate" />
+            {isLockedFinalised && (
+              <StatusBadge
+                status={`Finalised (Rev #${persistedSheet?.finalised_revision || 1})`}
+                tone="emerald"
+              />
+            )}
+          </span>
+        }
+        subtitle="Multi-supplier container landed cost allocation, NZD FX conversion, GST separation, SKU cost history & margin pricing."
+        actions={
+          <>
             <select
+              aria-label="Select Shipment / Container"
               value={effectiveShipmentId}
               onChange={(e) => handleSelectShipment(e.target.value)}
-              className="min-w-[280px] rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-900 focus:border-[#1D5CF0] focus:outline-none"
+              className="min-w-[260px] rounded-lg border border-[#CBD5E1] bg-white px-3 py-2 text-xs font-semibold text-[#0F172A] focus:border-[#1660F6] focus:outline-none"
             >
               {shipments.length === 0 ? (
                 <option value="">No shipments available</option>
@@ -1071,80 +1066,48 @@ export function LandedCostView({
                 })
               )}
             </select>
-          </div>
-          <div className="pt-5">
-            <button
-              type="button"
+            <SFButton
+              variant="primary"
               disabled={!activeShipment || isLockedFinalised}
               onClick={() => openAddExpenseModal(activeTab === 'estimated' ? 'Estimated' : 'Final')}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#1D5CF0] px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Plus className="h-4 w-4" /> Add Expense
-            </button>
-          </div>
-        </div>
-      </div>
+            </SFButton>
+          </>
+        }
+      />
 
-      {/* 7-Tab Navigation */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-sm">
-        {TABS.map((t) => {
-          const active = activeTab === t.id;
-          return (
-            <button
-              key={t.id}
-              type="button"
-              onClick={() => setActiveTab(t.id)}
-              className={`rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${
-                active
-                  ? 'bg-[#1D5CF0] text-white shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              {t.label}
-              {t.id === 'expenses' && activeExpenses.length > 0 && (
-                <span
-                  className={`ml-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
-                    active ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
-                  }`}
-                >
-                  {activeExpenses.length}
-                </span>
-              )}
-              {t.id === 'history' && skuCostHistory.length > 0 && (
-                <span
-                  className={`ml-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-semibold ${
-                    active ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
-                  }`}
-                >
-                  {skuCostHistory.length}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
+      {/* 7-Tab Underline Navigation */}
+      <UnderlineTabs
+        tabs={TABS.map((t) => ({
+          key: t.id,
+          label: t.label,
+          count:
+            t.id === 'expenses' && activeExpenses.length > 0
+              ? activeExpenses.length
+              : t.id === 'history' && skuCostHistory.length > 0
+              ? skuCostHistory.length
+              : undefined,
+        }))}
+        activeKey={activeTab}
+        onChange={setActiveTab}
+      />
 
       {!activeShipment || !summary || !effectiveSheet ? (
-        <div className="rounded-xl border border-slate-200 bg-white p-12 text-center text-slate-500">
+        <SurfaceCard className="p-12 text-center text-sm text-[#64748B]">
           Create or select a Shipment / Container in the Shipments module to begin calculating landed costs.
-        </div>
+        </SurfaceCard>
       ) : (
         <>
           {/* Warnings Banner (Zero CBM fallback / Manual mismatch) */}
           {summary.warnings.length > 0 && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-              <div className="flex items-start gap-2.5">
-                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
-                <div className="space-y-1">
-                  <div className="font-semibold">Calculation Notices ({summary.warnings.length})</div>
-                  <ul className="list-disc pl-4 text-xs text-amber-800">
-                    {summary.warnings.map((w, i) => (
-                      <li key={i}>{w}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
-            </div>
+            <SFBanner tone="warning" title={`Calculation Notices (${summary.warnings.length})`}>
+              <ul className="list-disc pl-4 space-y-0.5">
+                {summary.warnings.map((w, i) => (
+                  <li key={i}>{w}</li>
+                ))}
+              </ul>
+            </SFBanner>
           )}
 
           {/* ================================================================= */}
@@ -1153,64 +1116,43 @@ export function LandedCostView({
           {activeTab === 'overview' && (
             <div className="space-y-5">
               {/* Top KPI Row */}
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="text-xs font-medium text-slate-500">Product Purchase (Final FX)</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-slate-900">
-                    {fmtNzd(summary.total_final_purchase_nzd)}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    {summary.lines.length} SKU lines · {shipmentPosList.length} PO(s) · {shipmentSuppliersList.length} supplier(s)
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="text-xs font-medium text-slate-500">Estimated Landed Cost</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-blue-700">
-                    {fmtNzd(summary.total_estimated_landed_nzd)}
-                  </div>
-                  <div className="mt-1 text-xs text-slate-500">
-                    Est. Expenses: {fmtNzd(summary.total_estimated_expenses_nzd)}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-emerald-800">Final Landed Cost (Inventory)</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-emerald-900">
-                    {fmtNzd(summary.total_final_landed_nzd)}
-                  </div>
-                  <div className="mt-1 text-xs text-emerald-700">
-                    Final Expenses: {fmtNzd(summary.total_final_expenses_nzd)}
-                    {summary.total_credits_nzd > 0 ? ` · Credits: -${fmtNzd(summary.total_credits_nzd)}` : ''}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 shadow-sm">
-                  <div className="text-xs font-semibold text-indigo-800">Recoverable GST (Excluded)</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-indigo-900">
-                    {fmtNzd(summary.total_final_recoverable_gst_nzd)}
-                  </div>
-                  <div className="mt-1 text-xs text-indigo-700">
-                    Excluded from inventory valuation · Non-rec GST: {fmtNzd(summary.total_final_non_recoverable_gst_nzd)}
-                  </div>
-                </div>
-
-                <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-                  <div className="text-xs font-medium text-slate-500">Landed Cost Uplift & Recon</div>
-                  <div className="mt-1 text-xl font-bold tabular-nums text-slate-900">
-                    {summary.total_final_purchase_nzd > 0
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+                <SummaryCard
+                  label="Product Purchase (Final FX)"
+                  value={fmtNzd(summary.total_final_purchase_nzd)}
+                  sublabel={`${summary.lines.length} SKUs · ${shipmentPosList.length} PO(s) · ${shipmentSuppliersList.length} supplier(s)`}
+                  icon={<Calculator className="h-5 w-5" />}
+                  tone="blue"
+                />
+                <SummaryCard
+                  label="Final Landed Cost (Inventory)"
+                  value={fmtNzd(summary.total_final_landed_nzd)}
+                  sublabel={`Final Expenses: ${fmtNzd(summary.total_final_expenses_nzd)}${summary.total_credits_nzd > 0 ? ` · Credits: -${fmtNzd(summary.total_credits_nzd)}` : ''}`}
+                  icon={<CheckCircle2 className="h-5 w-5" />}
+                  tone="emerald"
+                />
+                <SummaryCard
+                  label="Recoverable GST (Excluded)"
+                  value={fmtNzd(summary.total_final_recoverable_gst_nzd)}
+                  sublabel={`Non-rec GST: ${fmtNzd(summary.total_final_non_recoverable_gst_nzd)}`}
+                  icon={<FileSpreadsheet className="h-5 w-5" />}
+                  tone="amber"
+                />
+                <SummaryCard
+                  label="Landed Uplift & Reconciliation"
+                  value={
+                    summary.total_final_purchase_nzd > 0
                       ? `+${round2(
                           ((summary.total_final_landed_nzd - summary.total_final_purchase_nzd) /
                             summary.total_final_purchase_nzd) *
                             100,
                         ).toFixed(1)}%`
-                      : '0.0%'}
-                  </div>
-                  <div className="mt-1 flex items-center gap-1 text-xs font-medium text-emerald-700">
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    Reconciled Δ {fmtNzd(Math.abs(summary.reconciliation_delta_nzd))}
-                  </div>
-                </div>
+                      : '0.0%'
+                  }
+                  sublabel={`Est: ${fmtNzd(summary.total_estimated_landed_nzd)} · Δ ${fmtNzd(Math.abs(summary.reconciliation_delta_nzd))}`}
+                  icon={<TrendingUp className="h-5 w-5" />}
+                  tone="slate"
+                />
               </div>
 
               {/* Cost Breakdown by Expense Bucket + Shipment Consolidation Context */}
@@ -2563,8 +2505,8 @@ function ExpenseEditorModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1A33]/55 p-4 backdrop-blur-[1px]">
+      <div className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[#E2E8F0] bg-white shadow-2xl">
         <div className="flex items-center justify-between border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="text-base font-bold text-slate-900">
