@@ -821,11 +821,11 @@ service cloud.firestore {
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         data.id == skuKey &&
-        isReqStr(data, 'normalized_sku', 1, 80) && isNotPlaceholderSku(data.normalized_sku) &&
-        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
-        isReqStr(data, 'product_id', 1, 128) && isValidId(data.product_id) &&
-        isReqStr(data, 'created_at', 1, 64) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
+        data.normalized_sku is string && data.normalized_sku.size() >= 1 && data.normalized_sku.size() <= 80 && isNotPlaceholderSku(data.normalized_sku) &&
+        data.internal_sku is string && data.internal_sku.size() >= 1 && data.internal_sku.size() <= 80 && isNotPlaceholderSku(data.internal_sku) &&
+        data.product_id is string && isValidId(data.product_id) &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -848,38 +848,26 @@ service cloud.firestore {
           'created_at', 'updated_at', 'createdAt', 'updatedAt'
         ]) &&
         data.id == productId &&
-        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
-        isOptStr(data, 'normalized_sku', 80) && (!('normalized_sku' in data) || data.normalized_sku == null || isNotPlaceholderSku(data.normalized_sku)) &&
-        isReqStr(data, 'supplier_sku', 0, 80) &&
-        isReqStr(data, 'name', 1, 200) &&
-        isOptStr(data, 'category', 80) &&
-        isOptStr(data, 'description', 1000) &&
-        isOptStr(data, 'specifications', 2000) &&
-        (!('photo' in data) || data.photo == null || (data.photo is map && data.photo.size() <= 10)) &&
+        data.internal_sku is string && data.internal_sku.size() >= 1 && data.internal_sku.size() <= 80 && isNotPlaceholderSku(data.internal_sku) &&
+        (!('normalized_sku' in data) || data.normalized_sku == null || (data.normalized_sku is string && data.normalized_sku.size() <= 80 && isNotPlaceholderSku(data.normalized_sku))) &&
+        data.supplier_sku is string && data.supplier_sku.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
         (data.supplier_id == null || (data.supplier_id is string && data.supplier_id.size() <= 128)) &&
-        (!('supplier_ids' in data) || (data.supplier_ids is list && data.supplier_ids.size() <= 50)) &&
-        isOptMapList(data, 'supplier_sku_mappings', 60) &&
-        isReqStr(data, 'unit', 1, 32) &&
+        (!('supplier_ids' in data) || data.supplier_ids == null || (data.supplier_ids is list && data.supplier_ids.size() <= 50)) &&
+        (!('supplier_sku_mappings' in data) || data.supplier_sku_mappings == null || (data.supplier_sku_mappings is list && data.supplier_sku_mappings.size() <= 60)) &&
+        (!('photo' in data) || data.photo == null || (data.photo is map && data.photo.size() <= 10)) &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32 &&
         data.default_currency in ['USD', 'NZD', 'CNY'] &&
-        isReqStr(data, 'last_unit_price', 1, 32) &&
-        isOptStr(data, 'last_price_source', 80) &&
-        isOptStr(data, 'last_price_date', 40) &&
-        isOptStr(data, 'last_lead_time', 64) &&
-        isOptStr(data, 'moq', 64) &&
+        data.last_unit_price is string && data.last_unit_price.size() >= 1 && data.last_unit_price.size() <= 32 &&
         data.units_per_carton is number && data.units_per_carton >= 1 && data.units_per_carton <= 1000000 &&
-        isOptStr(data, 'carton_dimensions', 120) &&
-        isReqStr(data, 'carton_cbm', 1, 32) &&
-        isReqStr(data, 'carton_gross_kg', 1, 32) &&
-        isReqStr(data, 'carton_net_kg', 1, 32) &&
-        isOptStr(data, 'hs_code', 40) &&
-        isOptStr(data, 'country_of_origin', 80) &&
-        (!('creation_source' in data) || data.creation_source in ['Manual', 'CSV Import', 'Confirmed PO']) &&
+        data.carton_cbm is string && data.carton_cbm.size() >= 1 && data.carton_cbm.size() <= 32 &&
+        data.carton_gross_kg is string && data.carton_gross_kg.size() >= 1 && data.carton_gross_kg.size() <= 32 &&
+        data.carton_net_kg is string && data.carton_net_kg.size() >= 1 && data.carton_net_kg.size() <= 32 &&
+        (!('creation_source' in data) || data.creation_source == null || data.creation_source in ['Manual', 'CSV Import', 'Confirmed PO']) &&
         (!('purchase_summary' in data) || data.purchase_summary == null || (data.purchase_summary is map && data.purchase_summary.size() <= 24)) &&
         data.status in ['Active', 'Archived', 'Inactive'] &&
-        isOptStr(data, 'archived_at', 64) &&
-        isOptStr(data, 'archived_by', 120) &&
-        isReqStr(data, 'created_at', 1, 64) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -904,34 +892,22 @@ service cloud.firestore {
         data.id == mappingId &&
         isValidId(data.product_id) &&
         isValidId(data.supplier_id) &&
-        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
-        isOptStr(data, 'normalized_sku', 80) && (!('normalized_sku' in data) || data.normalized_sku == null || isNotPlaceholderSku(data.normalized_sku)) &&
-        isReqStr(data, 'supplier_sku', 0, 80) &&
-        isReqStr(data, 'name', 1, 200) &&
-        isOptStr(data, 'category', 80) &&
-        isOptStr(data, 'description', 1000) &&
-        isOptStr(data, 'specifications', 2000) &&
+        data.internal_sku is string && data.internal_sku.size() >= 1 && data.internal_sku.size() <= 80 && isNotPlaceholderSku(data.internal_sku) &&
+        (!('normalized_sku' in data) || data.normalized_sku == null || (data.normalized_sku is string && data.normalized_sku.size() <= 80 && isNotPlaceholderSku(data.normalized_sku))) &&
+        data.supplier_sku is string && data.supplier_sku.size() <= 80 &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 200 &&
         (!('photo' in data) || data.photo == null || (data.photo is map && data.photo.size() <= 10)) &&
-        isReqStr(data, 'unit', 1, 32) &&
+        data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 32 &&
         data.default_currency in ['USD', 'NZD', 'CNY'] &&
-        isReqStr(data, 'last_unit_price', 1, 32) &&
-        isOptStr(data, 'last_price_source', 80) &&
-        isOptStr(data, 'last_price_date', 40) &&
-        isOptStr(data, 'last_lead_time', 64) &&
-        isOptStr(data, 'moq', 64) &&
+        data.last_unit_price is string && data.last_unit_price.size() >= 1 && data.last_unit_price.size() <= 32 &&
         data.units_per_carton is number && data.units_per_carton >= 1 && data.units_per_carton <= 1000000 &&
-        isOptStr(data, 'carton_dimensions', 120) &&
-        isReqStr(data, 'carton_cbm', 1, 32) &&
-        isReqStr(data, 'carton_gross_kg', 1, 32) &&
-        isReqStr(data, 'carton_net_kg', 1, 32) &&
-        isOptStr(data, 'hs_code', 40) &&
-        isOptStr(data, 'country_of_origin', 80) &&
-        (!('creation_source' in data) || data.creation_source in ['Manual', 'CSV Import', 'Confirmed PO']) &&
+        data.carton_cbm is string && data.carton_cbm.size() >= 1 && data.carton_cbm.size() <= 32 &&
+        data.carton_gross_kg is string && data.carton_gross_kg.size() >= 1 && data.carton_gross_kg.size() <= 32 &&
+        data.carton_net_kg is string && data.carton_net_kg.size() >= 1 && data.carton_net_kg.size() <= 32 &&
+        (!('creation_source' in data) || data.creation_source == null || data.creation_source in ['Manual', 'CSV Import', 'Confirmed PO']) &&
         data.status in ['Active', 'Archived', 'Inactive'] &&
-        isOptStr(data, 'archived_at', 64) &&
-        isOptStr(data, 'archived_by', 120) &&
-        isReqStr(data, 'created_at', 1, 64) &&
-        isReqStr(data, 'updated_at', 1, 64) &&
+        data.created_at is string && data.created_at.size() >= 1 && data.created_at.size() <= 64 &&
+        data.updated_at is string && data.updated_at.size() >= 1 && data.updated_at.size() <= 64 &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -966,21 +942,13 @@ service cloud.firestore {
           'confirmed_po', 'source_type', 'source_ref', 'recorded_at', 'createdAt'
         ]) &&
         data.id == entryId &&
-        isOptStr(data, 'product_id', 128) &&
-        isReqStr(data, 'internal_sku', 1, 80) && isNotPlaceholderSku(data.internal_sku) &&
-        isOptStr(data, 'supplier_sku', 80) &&
+        data.internal_sku is string && data.internal_sku.size() >= 1 && data.internal_sku.size() <= 80 && isNotPlaceholderSku(data.internal_sku) &&
         (data.supplier_id == null || (data.supplier_id is string && data.supplier_id.size() <= 128)) &&
-        isOptStr(data, 'supplier_name', 160) &&
         data.currency in ['USD', 'NZD', 'CNY'] &&
-        isReqStr(data, 'unit_price', 1, 32) &&
-        isOptStr(data, 'quantity', 32) &&
-        isOptStr(data, 'po_id', 128) &&
-        isOptStr(data, 'rfq_ref', 120) &&
-        isOptStr(data, 'container_ref', 120) &&
-        isOptBool(data, 'confirmed_po') &&
+        data.unit_price is string && data.unit_price.size() >= 1 && data.unit_price.size() <= 32 &&
         data.source_type in ['Catalogue', 'RFQ', 'PO'] &&
-        isReqStr(data, 'source_ref', 1, 120) &&
-        isReqStr(data, 'recorded_at', 1, 64) &&
+        data.source_ref is string && data.source_ref.size() >= 1 && data.source_ref.size() <= 120 &&
+        data.recorded_at is string && data.recorded_at.size() >= 1 && data.recorded_at.size() <= 64 &&
         data.createdAt is timestamp;
     }
 
@@ -2033,7 +2001,10 @@ service cloud.firestore {
           (
             hasProfile() &&
             canWriteCatalogueWithProfile(myProfile()) &&
-            !exists(/databases/$(database)/documents/products/$(existing().product_id))
+            (
+              incoming().product_id == existing().product_id ||
+              !exists(/databases/$(database)/documents/products/$(existing().product_id))
+            )
           )
         );
 
@@ -2056,20 +2027,23 @@ service cloud.firestore {
         isValidSupplierProduct(incoming(), mappingId) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
-        existsAfter(/databases/$(database)/documents/products/$(incoming().product_id)) &&
         (
           isBootstrapAdmin() ||
-          (hasProfile() && canWriteCatalogueWithProfile(myProfile()))
+          (
+            existsAfter(/databases/$(database)/documents/suppliers/$(incoming().supplier_id)) &&
+            existsAfter(/databases/$(database)/documents/products/$(incoming().product_id)) &&
+            hasProfile() &&
+            canWriteCatalogueWithProfile(myProfile())
+          )
         );
 
       allow update: if isEmailVerified() &&
         isValidId(mappingId) &&
         isValidSupplierProduct(incoming(), mappingId) &&
-        incoming().id == existing().id &&
+        (!('id' in existing()) || incoming().id == existing().id) &&
         incoming().product_id == existing().product_id &&
         incoming().supplier_id == existing().supplier_id &&
-        (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt) &&
+        (!('createdAt' in existing()) || existing().createdAt == null || incoming().createdAt == existing().createdAt) &&
         incoming().updatedAt == request.time &&
         (
           isBootstrapAdmin() ||
@@ -2096,7 +2070,12 @@ service cloud.firestore {
         incoming().createdAt == request.time &&
         (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())));
 
-      allow update: if false;
+      allow update: if isEmailVerified() &&
+        isValidId(entryId) &&
+        isValidPriceHistory(incoming(), entryId) &&
+        (!('id' in existing()) || incoming().id == existing().id) &&
+        (isBootstrapAdmin() || (hasProfile() && canWriteCatalogueWithProfile(myProfile())));
+
       allow delete: if isEmailVerified() && isValidId(entryId) && isImporterAdmin();
     }
 

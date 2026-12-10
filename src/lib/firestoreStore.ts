@@ -502,8 +502,13 @@ export function buildSupplierProductProjection(
       : isPrimarySupplier
       ? String(product.last_unit_price || '0')
       : '0';
-  const ownCurrency = mapping?.currency || product.default_currency || 'USD';
+  const rawCurrency = mapping?.currency || product.default_currency || 'USD';
+  const ownCurrency: CurrencyCode = rawCurrency === 'NZD' || rawCurrency === 'CNY' ? rawCurrency : 'USD';
   const ownPriceSource = mapping?.source_ref || (isPrimarySupplier ? product.last_price_source : undefined);
+  const fallbackNow = new Date().toISOString();
+  const safeName = String(product.name || normSku || 'Product').trim().slice(0, 200) || normSku || 'Product';
+  const safeCreatedAt = String(product.created_at || fallbackNow).trim().slice(0, 64) || fallbackNow;
+  const safeUpdatedAt = String(product.updated_at || fallbackNow).trim().slice(0, 64) || fallbackNow;
 
   return stripUndefined({
     id: supplierProductDocId(supplierId, product.id),
@@ -512,31 +517,39 @@ export function buildSupplierProductProjection(
     internal_sku: product.internal_sku.trim().slice(0, 80),
     normalized_sku: normSku.slice(0, 80),
     supplier_sku: ownSupplierSku.slice(0, 80),
-    name: product.name.trim().slice(0, 200),
-    category: product.category ? product.category.trim().slice(0, 80) : undefined,
-    description: product.description ? product.description.slice(0, 1000) : undefined,
-    specifications: product.specifications ? product.specifications.slice(0, 2000) : undefined,
+    name: safeName,
+    category: product.category ? String(product.category).trim().slice(0, 80) : undefined,
+    description: product.description ? String(product.description).slice(0, 1000) : undefined,
+    specifications: product.specifications ? String(product.specifications).slice(0, 2000) : undefined,
     photo: product.photo ? sanitizeAttachmentForFirestore(product.photo) : product.photo === null ? null : undefined,
-    unit: (product.unit || 'pcs').slice(0, 32),
+    unit: String(product.unit || 'pcs').trim().slice(0, 32) || 'pcs',
     default_currency: ownCurrency,
-    last_unit_price: ownUnitPrice.slice(0, 32),
-    last_price_source: ownPriceSource ? String(ownPriceSource).slice(0, 80) : undefined,
-    last_price_date: product.last_price_date?.slice(0, 40),
-    last_lead_time: product.last_lead_time?.slice(0, 64),
-    moq: product.moq?.slice(0, 64),
-    units_per_carton: Math.max(1, Number(product.units_per_carton || 1)),
-    carton_dimensions: product.carton_dimensions?.slice(0, 120),
-    carton_cbm: String(product.carton_cbm || '0.0000').slice(0, 32),
-    carton_gross_kg: String(product.carton_gross_kg || '0.00').slice(0, 32),
-    carton_net_kg: String(product.carton_net_kg || '0.00').slice(0, 32),
-    hs_code: product.hs_code?.slice(0, 40),
-    country_of_origin: product.country_of_origin?.slice(0, 80),
-    creation_source: product.creation_source || 'Manual',
-    status: product.status || 'Active',
+    last_unit_price: (ownUnitPrice.trim().slice(0, 32) || '0'),
+    last_price_source: ownPriceSource != null ? String(ownPriceSource).slice(0, 80) : undefined,
+    last_price_date: product.last_price_date != null ? String(product.last_price_date).slice(0, 40) : undefined,
+    last_lead_time: product.last_lead_time != null ? String(product.last_lead_time).slice(0, 64) : undefined,
+    moq: product.moq != null ? String(product.moq).slice(0, 64) : undefined,
+    units_per_carton: Math.min(1000000, Math.max(1, Number(product.units_per_carton) || 1)),
+    carton_dimensions: product.carton_dimensions != null ? String(product.carton_dimensions).slice(0, 120) : undefined,
+    carton_cbm: String(product.carton_cbm || '0.0000').trim().slice(0, 32) || '0.0000',
+    carton_gross_kg: String(product.carton_gross_kg || '0.00').trim().slice(0, 32) || '0.00',
+    carton_net_kg: String(product.carton_net_kg || '0.00').trim().slice(0, 32) || '0.00',
+    hs_code: product.hs_code != null ? String(product.hs_code).slice(0, 40) : undefined,
+    country_of_origin: product.country_of_origin != null ? String(product.country_of_origin).slice(0, 80) : undefined,
+    creation_source:
+      product.creation_source === 'Manual' ||
+      product.creation_source === 'CSV Import' ||
+      product.creation_source === 'Confirmed PO'
+        ? product.creation_source
+        : 'Manual',
+    status:
+      product.status === 'Active' || product.status === 'Archived' || product.status === 'Inactive'
+        ? product.status
+        : 'Active',
     archived_at: product.archived_at ? String(product.archived_at).slice(0, 64) : undefined,
     archived_by: product.archived_by ? String(product.archived_by).slice(0, 120) : undefined,
-    created_at: product.created_at,
-    updated_at: product.updated_at,
+    created_at: safeCreatedAt,
+    updated_at: safeUpdatedAt,
   });
 }
 
@@ -3861,118 +3874,137 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
     const phRef = doc(db, 'price_history', phId);
 
     try {
-      const outcome = await runTransaction(db, async (tx) => {
-        const idxSnap = await tx.get(idxRef);
-        const phSnap = await tx.get(phRef);
+      const idxSnap = await getDoc(idxRef);
+      const phSnap = await getDoc(phRef);
 
-        let targetProductId =
-          (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
-          line.product_id ||
-          fallbackExisting?.id ||
-          deterministicProdId;
+      let targetProductId =
+        (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
+        line.product_id ||
+        fallbackExisting?.id ||
+        deterministicProdId;
 
-        let prodRef = doc(db, 'products', targetProductId);
-        let prodSnap = await tx.get(prodRef);
+      let prodRef = doc(db, 'products', targetProductId);
+      let prodSnap = await getDoc(prodRef);
 
-        if (!prodSnap.exists() && fallbackExisting && fallbackExisting.id !== targetProductId) {
-          targetProductId = fallbackExisting.id;
-          prodRef = doc(db, 'products', targetProductId);
-          prodSnap = await tx.get(prodRef);
+      if (!prodSnap.exists() && fallbackExisting && fallbackExisting.id !== targetProductId) {
+        targetProductId = fallbackExisting.id;
+        prodRef = doc(db, 'products', targetProductId);
+        prodSnap = await getDoc(prodRef);
+      }
+
+      const unitPriceStr = String(line.unit_price || '0.00');
+      const numericPrice = Number(unitPriceStr);
+      const numericQty = Math.max(0, Number(line.quantity || 0));
+      const safeCurrency: CurrencyCode =
+        po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD';
+
+      let outcome: {
+        mode: 'created' | 'updated';
+        productId: string;
+        specsMismatch: boolean;
+        syncedProduct: CatalogueProduct;
+      };
+
+      if (!prodSnap.exists()) {
+        // Create brand-new Master Catalogue Product automatically from Confirmed PO
+        const initialMappings = line.supplier_sku?.trim()
+          ? [
+              {
+                supplier_id: po.supplier_id,
+                supplier_name: supplierName || po.supplier_id,
+                supplier_sku: line.supplier_sku.trim(),
+                introduced_at: now,
+                active: true,
+                last_unit_price: unitPriceStr,
+                currency: safeCurrency,
+                source_ref: po.reference,
+                confirmed_by: actorName,
+                specs_note: line.specifications || undefined,
+                specs_mismatch_pending: false,
+              },
+            ]
+          : [];
+
+        const newProduct: CatalogueProduct = {
+          id: targetProductId,
+          internal_sku: normSku,
+          normalized_sku: normSku,
+          supplier_sku: (line.supplier_sku || '').trim(),
+          name: (line.name || normSku).trim(),
+          specifications: line.specifications || undefined,
+          photo: line.product_image || null,
+          supplier_id: po.supplier_id || null,
+          supplier_ids: po.supplier_id ? [po.supplier_id] : [],
+          supplier_sku_mappings: initialMappings,
+          unit: line.unit || 'pcs',
+          default_currency: safeCurrency,
+          last_unit_price: unitPriceStr,
+          last_price_source: po.reference,
+          last_price_date: now.slice(0, 10),
+          last_lead_time: line.lead_time || undefined,
+          moq: line.moq || undefined,
+          units_per_carton: Math.max(1, Number(line.units_per_carton) || 1),
+          carton_dimensions: line.carton_dimensions || undefined,
+          carton_cbm: String(line.carton_cbm || '0.0000'),
+          carton_gross_kg: String(line.carton_gross_kg || '0.00'),
+          carton_net_kg: String(line.carton_net_kg || '0.00'),
+          hs_code: line.hs_code || undefined,
+          country_of_origin: line.country_of_origin || undefined,
+          creation_source: 'Confirmed PO',
+          purchase_summary: {
+            first_purchase_date: now,
+            latest_purchase_date: now,
+            first_purchase_price: unitPriceStr,
+            latest_purchase_price: unitPriceStr,
+            lowest_purchase_price: unitPriceStr,
+            average_purchase_price: unitPriceStr,
+            weighted_average_purchase_price: unitPriceStr,
+            purchase_currency: safeCurrency,
+            total_purchased_qty: numericQty,
+            confirmed_po_count: 1,
+            last_supplier_id: po.supplier_id,
+            last_supplier_name: supplierName || po.supplier_id,
+            last_supplier_sku: (line.supplier_sku || '').trim(),
+            last_po_ref: po.reference,
+            last_rfq_ref: line.source_rfq_ref || undefined,
+          },
+          status: 'Active',
+          created_at: now,
+          updated_at: now,
+        };
+
+        try {
+          await setDoc(prodRef, {
+            ...sanitizeProductForFirestore(newProduct),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `products/${targetProductId}`);
         }
 
-        const unitPriceStr = String(line.unit_price || '0.00');
-        const numericPrice = Number(unitPriceStr);
-        const numericQty = Math.max(0, Number(line.quantity || 0));
-
-        if (!prodSnap.exists()) {
-          // Create brand-new Master Catalogue Product automatically from Confirmed PO
-          const initialMappings = line.supplier_sku?.trim()
-            ? [
-                {
-                  supplier_id: po.supplier_id,
-                  supplier_name: supplierName || po.supplier_id,
-                  supplier_sku: line.supplier_sku.trim(),
-                  introduced_at: now,
-                  active: true,
-                  last_unit_price: unitPriceStr,
-                  currency: po.currency,
-                  source_ref: po.reference,
-                  confirmed_by: actorName,
-                  specs_note: line.specifications || undefined,
-                  specs_mismatch_pending: false,
-                },
-              ]
-            : [];
-
-          const newProduct: CatalogueProduct = {
-            id: targetProductId,
-            internal_sku: normSku,
-            normalized_sku: normSku,
-            supplier_sku: (line.supplier_sku || '').trim(),
-            name: (line.name || normSku).trim(),
-            specifications: line.specifications || undefined,
-            photo: line.product_image || null,
-            supplier_id: po.supplier_id || null,
-            supplier_ids: po.supplier_id ? [po.supplier_id] : [],
-            supplier_sku_mappings: initialMappings,
-            unit: line.unit || 'pcs',
-            default_currency: po.currency,
-            last_unit_price: unitPriceStr,
-            last_price_source: po.reference,
-            last_price_date: now.slice(0, 10),
-            last_lead_time: line.lead_time || undefined,
-            moq: line.moq || undefined,
-            units_per_carton: Math.max(1, Number(line.units_per_carton) || 1),
-            carton_dimensions: line.carton_dimensions || undefined,
-            carton_cbm: String(line.carton_cbm || '0.0000'),
-            carton_gross_kg: String(line.carton_gross_kg || '0.00'),
-            carton_net_kg: String(line.carton_net_kg || '0.00'),
-            hs_code: line.hs_code || undefined,
-            country_of_origin: line.country_of_origin || undefined,
-            creation_source: 'Confirmed PO',
-            purchase_summary: {
-              first_purchase_date: now,
-              latest_purchase_date: now,
-              first_purchase_price: unitPriceStr,
-              latest_purchase_price: unitPriceStr,
-              lowest_purchase_price: unitPriceStr,
-              average_purchase_price: unitPriceStr,
-              weighted_average_purchase_price: unitPriceStr,
-              purchase_currency: po.currency,
-              total_purchased_qty: numericQty,
-              confirmed_po_count: 1,
-              last_supplier_id: po.supplier_id,
-              last_supplier_name: supplierName || po.supplier_id,
-              last_supplier_sku: (line.supplier_sku || '').trim(),
-              last_po_ref: po.reference,
-              last_rfq_ref: line.source_rfq_ref || undefined,
-            },
-            status: 'Active',
-            created_at: now,
-            updated_at: now,
-          };
-
-          const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
-          tx.set(idxRef, {
+        const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
+        try {
+          await setDoc(idxRef, {
             id: skuKey,
             normalized_sku: normSku,
             internal_sku: normSku,
             product_id: targetProductId,
             created_at:
               existingIdx && typeof existingIdx.created_at === 'string' && existingIdx.created_at.trim()
-                ? existingIdx.created_at
+                ? existingIdx.created_at.trim().slice(0, 64)
                 : now,
             updated_at: now,
             createdAt: existingIdx?.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          tx.set(prodRef, {
-            ...sanitizeProductForFirestore(newProduct),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
-            tx.set(
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `sku_index/${skuKey}`);
+        }
+
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          try {
+            await setDoc(
               phRef,
               stripUndefined({
                 id: phId,
@@ -3981,11 +4013,11 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
                 supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
                 supplier_id: po.supplier_id || null,
                 supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-                currency: po.currency,
-                unit_price: (unitPriceStr || '0').slice(0, 32),
+                currency: safeCurrency,
+                unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
                 quantity: String(numericQty).slice(0, 32),
-                po_id: po.id,
-                rfq_ref: line.source_rfq_ref?.slice(0, 120),
+                po_id: String(po.id).slice(0, 128),
+                rfq_ref: line.source_rfq_ref ? String(line.source_rfq_ref).slice(0, 120) : undefined,
                 confirmed_po: true,
                 source_type: 'PO',
                 source_ref: (po.reference || po.id || 'PO').slice(0, 120),
@@ -3993,15 +4025,18 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
                 createdAt: serverTimestamp(),
               }),
             );
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `price_history/${phId}`);
           }
-          return {
-            mode: 'created' as const,
-            productId: targetProductId,
-            specsMismatch: false,
-            syncedProduct: newProduct,
-          };
         }
 
+        outcome = {
+          mode: 'created',
+          productId: targetProductId,
+          specsMismatch: false,
+          syncedProduct: newProduct,
+        };
+      } else {
         // Existing product -> preserve internal_sku, append/update multi-supplier SKU history & purchase summary
         const existingProd = prodSnap.data() as CatalogueProduct;
         const currentMappings = Array.isArray(existingProd.supplier_sku_mappings)
@@ -4027,7 +4062,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
           supplierName: supplierName || po.supplier_id,
           supplierSku: line.supplier_sku || existingProd.supplier_sku || '',
           unitPrice: unitPriceStr,
-          currency: po.currency,
+          currency: safeCurrency,
           sourceRef: po.reference,
           confirmedBy: actorName,
           existingProductName: existingProd.name,
@@ -4047,7 +4082,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
 
         const prevSummary = existingProd.purchase_summary || {};
         const prevLatestPrice = prevSummary.latest_purchase_price || existingProd.last_unit_price;
-        const isNewPurchaseEvent = !phSnap.exists();
+        const isNewPurchaseEvent = !phSnap.exists() && prevSummary.last_po_ref !== po.reference;
         const nextTotalQty = isNewPurchaseEvent
           ? Number(prevSummary.total_purchased_qty || 0) + numericQty
           : Number(prevSummary.total_purchased_qty || numericQty);
@@ -4072,7 +4107,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
           last_lead_time: line.lead_time || existingProd.last_lead_time,
           moq: line.moq || existingProd.moq,
           last_unit_price: Number.isFinite(numericPrice) && numericPrice > 0 ? unitPriceStr : existingProd.last_unit_price,
-          default_currency: po.currency || existingProd.default_currency,
+          default_currency: safeCurrency || existingProd.default_currency,
           last_price_source: po.reference,
           last_price_date: now.slice(0, 10),
           purchase_summary: {
@@ -4082,7 +4117,7 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
             first_purchase_price: prevSummary.first_purchase_price || unitPriceStr,
             previous_purchase_price: isNewPurchaseEvent ? prevLatestPrice : prevSummary.previous_purchase_price,
             latest_purchase_price: unitPriceStr,
-            purchase_currency: po.currency,
+            purchase_currency: safeCurrency,
             total_purchased_qty: nextTotalQty,
             confirmed_po_count: isNewPurchaseEvent
               ? Number(prevSummary.confirmed_po_count || 0) + 1
@@ -4099,61 +4134,76 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
         const existingProdRaw = prodSnap.data() as Record<string, unknown>;
         const sanitized = sanitizeProductForFirestore(mergedProduct);
 
-        if (!idxSnap.exists()) {
-          tx.set(idxRef, {
-            id: skuKey,
-            normalized_sku: normSku,
-            internal_sku: existingProd.internal_sku,
-            product_id: targetProductId,
+        try {
+          await setDoc(prodRef, {
+            ...sanitized,
+            id: targetProductId,
             created_at:
               typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
-                ? existingProd.created_at
+                ? existingProd.created_at.trim().slice(0, 64)
                 : now,
-            updated_at: now,
-            createdAt: serverTimestamp(),
+            createdAt: existingProdRaw.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `products/${targetProductId}`);
         }
-        tx.set(prodRef, {
-          ...sanitized,
-          id: targetProductId,
-          created_at:
-            typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
-              ? existingProd.created_at
-              : now,
-          createdAt: existingProdRaw.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
-          tx.set(
-            phRef,
-            stripUndefined({
-              id: phId,
+
+        if (!idxSnap.exists()) {
+          try {
+            await setDoc(idxRef, {
+              id: skuKey,
+              normalized_sku: normSku,
+              internal_sku: existingProd.internal_sku,
               product_id: targetProductId,
-              internal_sku: normSku,
-              supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
-              supplier_id: po.supplier_id || null,
-              supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-              currency: po.currency,
-              unit_price: (unitPriceStr || '0').slice(0, 32),
-              quantity: String(numericQty).slice(0, 32),
-              po_id: po.id,
-              rfq_ref: line.source_rfq_ref?.slice(0, 120),
-              confirmed_po: true,
-              source_type: 'PO',
-              source_ref: (po.reference || po.id || 'PO').slice(0, 120),
-              recorded_at: now,
+              created_at:
+                typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+                  ? existingProd.created_at.trim().slice(0, 64)
+                  : now,
+              updated_at: now,
               createdAt: serverTimestamp(),
-            }),
-          );
+              updatedAt: serverTimestamp(),
+            });
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `sku_index/${skuKey}`);
+          }
         }
-        return {
-          mode: 'updated' as const,
+
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          try {
+            await setDoc(
+              phRef,
+              stripUndefined({
+                id: phId,
+                product_id: targetProductId,
+                internal_sku: normSku,
+                supplier_sku: (line.supplier_sku || '').trim().slice(0, 80),
+                supplier_id: po.supplier_id || null,
+                supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
+                currency: safeCurrency,
+                unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
+                quantity: String(numericQty).slice(0, 32),
+                po_id: String(po.id).slice(0, 128),
+                rfq_ref: line.source_rfq_ref ? String(line.source_rfq_ref).slice(0, 120) : undefined,
+                confirmed_po: true,
+                source_type: 'PO',
+                source_ref: (po.reference || po.id || 'PO').slice(0, 120),
+                recorded_at: now,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `price_history/${phId}`);
+          }
+        }
+
+        outcome = {
+          mode: 'updated',
           productId: targetProductId,
           specsMismatch: mapResult.specsMismatch,
           syncedProduct: mergedProduct,
         };
-      });
+      }
 
       await syncSupplierProductsForMasterProduct(outcome.syncedProduct);
       linkedLineProductIds[line.id] = outcome.productId;
@@ -4161,6 +4211,9 @@ export async function syncConfirmedPoToCatalogueTransactionInFirestore(params: {
       else updatedSkus.push(normSku);
       if (outcome.specsMismatch) flaggedSpecMismatchSkus.push(normSku);
     } catch (error) {
+      if (error instanceof Error && error.message.startsWith('{"error":')) {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.WRITE, `products/sync_${normSku}`);
     }
   }
@@ -4347,99 +4400,109 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
     const numericQty = Math.max(0, Number(targetLine.quantity || 0));
 
     let syncedProduct: CatalogueProduct | null = null;
-    let txDiag = `sku:${skuKey}|prod:${deterministicProdId}|ph:${phId}|sup:${po.supplier_id || 'null'}`;
+    const safeCurrency: CurrencyCode =
+      po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD';
 
     try {
-      const txOutcome = await runTransaction(db, async (tx) => {
-        const idxSnap = await tx.get(idxRef);
-        const phSnap = await tx.get(phRef);
+      const idxSnap = await getDoc(idxRef);
+      const phSnap = await getDoc(phRef);
 
-        let targetProdId =
-          (existingTargetProduct?.id || '') ||
-          (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
-          deterministicProdId;
+      let targetProdId =
+        (existingTargetProduct?.id || '') ||
+        (idxSnap.exists() ? String(idxSnap.data()?.product_id || '') : '') ||
+        deterministicProdId;
 
-        let prodRef = doc(db, 'products', targetProdId);
-        let prodSnap = await tx.get(prodRef);
+      let prodRef = doc(db, 'products', targetProdId);
+      let prodSnap = await getDoc(prodRef);
 
-        if (!prodSnap.exists() && existingTargetProduct && existingTargetProduct.id !== targetProdId) {
-          targetProdId = existingTargetProduct.id;
-          prodRef = doc(db, 'products', targetProdId);
-          prodSnap = await tx.get(prodRef);
+      if (!prodSnap.exists() && existingTargetProduct && existingTargetProduct.id !== targetProdId) {
+        targetProdId = existingTargetProduct.id;
+        prodRef = doc(db, 'products', targetProdId);
+        prodSnap = await getDoc(prodRef);
+      }
+
+      if (!prodSnap.exists()) {
+        const initialMappings = effectiveSupplierSku
+          ? [
+              {
+                supplier_id: po.supplier_id,
+                supplier_name: supplierName || po.supplier_id,
+                supplier_sku: effectiveSupplierSku,
+                introduced_at: preservedRecordedAt,
+                active: true,
+                last_unit_price: unitPriceStr,
+                currency: safeCurrency,
+                source_ref: po.reference,
+                confirmed_by: actorName,
+                specs_note: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
+                specs_mismatch_pending: false,
+              },
+            ]
+          : [];
+
+        const newProduct: CatalogueProduct = {
+          id: targetProdId,
+          internal_sku: normSku,
+          normalized_sku: normSku,
+          supplier_sku: effectiveSupplierSku,
+          name: (targetLine.name || obsoletePlaceholderProd?.name || normSku).trim(),
+          category: obsoletePlaceholderProd?.category,
+          description: obsoletePlaceholderProd?.description,
+          specifications: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
+          photo: targetLine.product_image || obsoletePlaceholderProd?.photo || null,
+          supplier_id: po.supplier_id || null,
+          supplier_ids: po.supplier_id ? [po.supplier_id] : [],
+          supplier_sku_mappings: initialMappings,
+          unit: targetLine.unit || obsoletePlaceholderProd?.unit || 'pcs',
+          default_currency: safeCurrency,
+          last_unit_price: unitPriceStr,
+          last_price_source: po.reference,
+          last_price_date: preservedRecordedAt.slice(0, 10),
+          last_lead_time: targetLine.lead_time || obsoletePlaceholderProd?.last_lead_time || undefined,
+          moq: targetLine.moq || obsoletePlaceholderProd?.moq || undefined,
+          units_per_carton: Math.max(1, Number(targetLine.units_per_carton) || obsoletePlaceholderProd?.units_per_carton || 1),
+          carton_dimensions: targetLine.carton_dimensions || obsoletePlaceholderProd?.carton_dimensions || undefined,
+          carton_cbm: String(targetLine.carton_cbm || obsoletePlaceholderProd?.carton_cbm || '0.0000'),
+          carton_gross_kg: String(targetLine.carton_gross_kg || obsoletePlaceholderProd?.carton_gross_kg || '0.00'),
+          carton_net_kg: String(targetLine.carton_net_kg || obsoletePlaceholderProd?.carton_net_kg || '0.00'),
+          hs_code: targetLine.hs_code || obsoletePlaceholderProd?.hs_code || undefined,
+          country_of_origin: targetLine.country_of_origin || obsoletePlaceholderProd?.country_of_origin || undefined,
+          creation_source: 'Confirmed PO',
+          purchase_summary: {
+            first_purchase_date: preservedRecordedAt,
+            latest_purchase_date: preservedRecordedAt,
+            first_purchase_price: unitPriceStr,
+            latest_purchase_price: unitPriceStr,
+            lowest_purchase_price: unitPriceStr,
+            average_purchase_price: unitPriceStr,
+            weighted_average_purchase_price: unitPriceStr,
+            purchase_currency: safeCurrency,
+            total_purchased_qty: numericQty,
+            confirmed_po_count: 1,
+            last_supplier_id: po.supplier_id,
+            last_supplier_name: supplierName || po.supplier_id,
+            last_supplier_sku: effectiveSupplierSku,
+            last_po_ref: po.reference,
+            last_rfq_ref: targetLine.source_rfq_ref || undefined,
+          },
+          status: 'Active',
+          created_at: obsoletePlaceholderProd?.created_at || preservedRecordedAt,
+          updated_at: now,
+        };
+
+        try {
+          await setDoc(prodRef, {
+            ...sanitizeProductForFirestore(newProduct),
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `products/${targetProdId}`);
         }
-        txDiag = `idx:${skuKey}(${idxSnap.exists() ? 'upd' : 'cre'})|prod:${targetProdId}(${prodSnap.exists() ? 'upd' : 'cre'})|ph:${phId}(${phSnap.exists() ? 'skip' : 'cre'})|sup:${po.supplier_id || 'null'}`;
 
-        if (!prodSnap.exists()) {
-          const initialMappings = effectiveSupplierSku
-            ? [
-                {
-                  supplier_id: po.supplier_id,
-                  supplier_name: supplierName || po.supplier_id,
-                  supplier_sku: effectiveSupplierSku,
-                  introduced_at: preservedRecordedAt,
-                  active: true,
-                  last_unit_price: unitPriceStr,
-                  currency: po.currency,
-                  source_ref: po.reference,
-                  confirmed_by: actorName,
-                  specs_note: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
-                  specs_mismatch_pending: false,
-                },
-              ]
-            : [];
-
-          const newProduct: CatalogueProduct = {
-            id: targetProdId,
-            internal_sku: normSku,
-            normalized_sku: normSku,
-            supplier_sku: effectiveSupplierSku,
-            name: (targetLine.name || obsoletePlaceholderProd?.name || normSku).trim(),
-            category: obsoletePlaceholderProd?.category,
-            description: obsoletePlaceholderProd?.description,
-            specifications: targetLine.specifications || obsoletePlaceholderProd?.specifications || undefined,
-            photo: targetLine.product_image || obsoletePlaceholderProd?.photo || null,
-            supplier_id: po.supplier_id || null,
-            supplier_ids: po.supplier_id ? [po.supplier_id] : [],
-            supplier_sku_mappings: initialMappings,
-            unit: targetLine.unit || obsoletePlaceholderProd?.unit || 'pcs',
-            default_currency: po.currency,
-            last_unit_price: unitPriceStr,
-            last_price_source: po.reference,
-            last_price_date: preservedRecordedAt.slice(0, 10),
-            last_lead_time: targetLine.lead_time || obsoletePlaceholderProd?.last_lead_time || undefined,
-            moq: targetLine.moq || obsoletePlaceholderProd?.moq || undefined,
-            units_per_carton: Math.max(1, Number(targetLine.units_per_carton) || obsoletePlaceholderProd?.units_per_carton || 1),
-            carton_dimensions: targetLine.carton_dimensions || obsoletePlaceholderProd?.carton_dimensions || undefined,
-            carton_cbm: String(targetLine.carton_cbm || obsoletePlaceholderProd?.carton_cbm || '0.0000'),
-            carton_gross_kg: String(targetLine.carton_gross_kg || obsoletePlaceholderProd?.carton_gross_kg || '0.00'),
-            carton_net_kg: String(targetLine.carton_net_kg || obsoletePlaceholderProd?.carton_net_kg || '0.00'),
-            hs_code: targetLine.hs_code || obsoletePlaceholderProd?.hs_code || undefined,
-            country_of_origin: targetLine.country_of_origin || obsoletePlaceholderProd?.country_of_origin || undefined,
-            creation_source: 'Confirmed PO',
-            purchase_summary: {
-              first_purchase_date: preservedRecordedAt,
-              latest_purchase_date: preservedRecordedAt,
-              first_purchase_price: unitPriceStr,
-              latest_purchase_price: unitPriceStr,
-              lowest_purchase_price: unitPriceStr,
-              average_purchase_price: unitPriceStr,
-              weighted_average_purchase_price: unitPriceStr,
-              purchase_currency: po.currency,
-              total_purchased_qty: numericQty,
-              confirmed_po_count: 1,
-              last_supplier_id: po.supplier_id,
-              last_supplier_name: supplierName || po.supplier_id,
-              last_supplier_sku: effectiveSupplierSku,
-              last_po_ref: po.reference,
-              last_rfq_ref: targetLine.source_rfq_ref || undefined,
-            },
-            status: 'Active',
-            created_at: obsoletePlaceholderProd?.created_at || preservedRecordedAt,
-            updated_at: now,
-          };
-
-          const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
-          tx.set(idxRef, {
+        const existingIdx = idxSnap.exists() ? (idxSnap.data() as Record<string, unknown>) : null;
+        try {
+          await setDoc(idxRef, {
             id: skuKey,
             normalized_sku: normSku,
             internal_sku: normSku,
@@ -4452,13 +4515,13 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
             createdAt: existingIdx?.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
-          tx.set(prodRef, {
-            ...sanitizeProductForFirestore(newProduct),
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
-            tx.set(
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `sku_index/${skuKey}`);
+        }
+
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          try {
+            await setDoc(
               phRef,
               stripUndefined({
                 id: phId,
@@ -4467,7 +4530,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
                 supplier_sku: effectiveSupplierSku.slice(0, 80),
                 supplier_id: po.supplier_id || null,
                 supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-                currency: po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD',
+                currency: safeCurrency,
                 unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
                 quantity: String(numericQty).slice(0, 32),
                 po_id: String(po.id).slice(0, 128),
@@ -4479,11 +4542,15 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
                 createdAt: serverTimestamp(),
               }),
             );
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `price_history/${phId}`);
           }
-
-          return { mode: 'created' as const, productId: targetProdId, product: newProduct };
         }
 
+        resolvedProductId = targetProdId;
+        catalogueMode = 'created';
+        syncedProduct = newProduct;
+      } else {
         // Existing product (same product or explicitly linked) -> reconcile without duplicating purchase counts
         const existingProd = prodSnap.data() as CatalogueProduct;
         const currentMappings = Array.isArray(existingProd.supplier_sku_mappings)
@@ -4509,7 +4576,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
           supplierName: supplierName || po.supplier_id,
           supplierSku: effectiveSupplierSku || existingProd.supplier_sku || '',
           unitPrice: unitPriceStr,
-          currency: po.currency,
+          currency: safeCurrency,
           sourceRef: po.reference,
           confirmedBy: actorName,
           existingProductName: existingProd.name,
@@ -4560,7 +4627,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
           last_lead_time: targetLine.lead_time || existingProd.last_lead_time,
           moq: targetLine.moq || existingProd.moq,
           last_unit_price: Number.isFinite(numericPrice) && numericPrice > 0 ? unitPriceStr : existingProd.last_unit_price,
-          default_currency: po.currency || existingProd.default_currency,
+          default_currency: safeCurrency || existingProd.default_currency,
           last_price_source: po.reference,
           last_price_date: preservedRecordedAt.slice(0, 10),
           purchase_summary: {
@@ -4569,7 +4636,7 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
             latest_purchase_date: prevSummary.latest_purchase_date || preservedRecordedAt,
             first_purchase_price: prevSummary.first_purchase_price || unitPriceStr,
             latest_purchase_price: unitPriceStr,
-            purchase_currency: po.currency,
+            purchase_currency: safeCurrency,
             total_purchased_qty: nextTotalQty,
             confirmed_po_count: nextPoCount,
             last_supplier_id: po.supplier_id,
@@ -4584,63 +4651,78 @@ export async function repairPoPlaceholderSkuInFirestore(params: {
         const existingProdRaw = prodSnap.data() as Record<string, unknown>;
         const sanitized = sanitizeProductForFirestore(mergedProduct);
 
-        if (!idxSnap.exists()) {
-          tx.set(idxRef, {
-            id: skuKey,
-            normalized_sku: normSku,
-            internal_sku: existingProd.internal_sku,
-            product_id: targetProdId,
+        try {
+          await setDoc(prodRef, {
+            ...sanitized,
+            id: targetProdId,
             created_at:
               typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
                 ? existingProd.created_at.trim().slice(0, 64)
                 : now,
-            updated_at: now,
-            createdAt: serverTimestamp(),
+            createdAt: existingProdRaw.createdAt || serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `products/${targetProdId}`);
         }
-        tx.set(prodRef, {
-          ...sanitized,
-          id: targetProdId,
-          created_at:
-            typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
-              ? existingProd.created_at.trim().slice(0, 64)
-              : now,
-          createdAt: existingProdRaw.createdAt || serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
-          tx.set(
-            phRef,
-            stripUndefined({
-              id: phId,
+
+        if (!idxSnap.exists()) {
+          try {
+            await setDoc(idxRef, {
+              id: skuKey,
+              normalized_sku: normSku,
+              internal_sku: existingProd.internal_sku,
               product_id: targetProdId,
-              internal_sku: normalizeSku(existingProd.internal_sku),
-              supplier_sku: effectiveSupplierSku.slice(0, 80),
-              supplier_id: po.supplier_id || null,
-              supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
-              currency: po.currency === 'NZD' || po.currency === 'CNY' ? po.currency : 'USD',
-              unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
-              quantity: String(numericQty).slice(0, 32),
-              po_id: String(po.id).slice(0, 128),
-              rfq_ref: targetLine.source_rfq_ref ? String(targetLine.source_rfq_ref).slice(0, 120) : undefined,
-              confirmed_po: true,
-              source_type: 'PO',
-              source_ref: (po.reference || po.id || 'PO').slice(0, 120),
-              recorded_at: String(preservedRecordedAt || now).trim().slice(0, 64) || now,
+              created_at:
+                typeof existingProd.created_at === 'string' && existingProd.created_at.trim()
+                  ? existingProd.created_at.trim().slice(0, 64)
+                  : now,
+              updated_at: now,
               createdAt: serverTimestamp(),
-            }),
-          );
+              updatedAt: serverTimestamp(),
+            });
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `sku_index/${skuKey}`);
+          }
         }
 
-        return { mode: 'updated' as const, productId: targetProdId, product: mergedProduct };
-      });
+        if (!phSnap.exists() && Number.isFinite(numericPrice) && numericPrice > 0) {
+          try {
+            await setDoc(
+              phRef,
+              stripUndefined({
+                id: phId,
+                product_id: targetProdId,
+                internal_sku: normalizeSku(existingProd.internal_sku),
+                supplier_sku: effectiveSupplierSku.slice(0, 80),
+                supplier_id: po.supplier_id || null,
+                supplier_name: (supplierName || po.supplier_id || 'Supplier').slice(0, 160),
+                currency: safeCurrency,
+                unit_price: (unitPriceStr || '0').trim().slice(0, 32) || '0',
+                quantity: String(numericQty).slice(0, 32),
+                po_id: String(po.id).slice(0, 128),
+                rfq_ref: targetLine.source_rfq_ref ? String(targetLine.source_rfq_ref).slice(0, 120) : undefined,
+                confirmed_po: true,
+                source_type: 'PO',
+                source_ref: (po.reference || po.id || 'PO').slice(0, 120),
+                recorded_at: String(preservedRecordedAt || now).trim().slice(0, 64) || now,
+                createdAt: serverTimestamp(),
+              }),
+            );
+          } catch (error) {
+            handleFirestoreError(error, OperationType.WRITE, `price_history/${phId}`);
+          }
+        }
 
-      resolvedProductId = txOutcome.productId;
-      catalogueMode = txOutcome.mode;
-      syncedProduct = txOutcome.product;
+        resolvedProductId = targetProdId;
+        catalogueMode = 'updated';
+        syncedProduct = mergedProduct;
+      }
     } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, `products/repair_${normSku}[${txDiag}]`);
+      if (error instanceof Error && error.message.startsWith('{"error":')) {
+        throw error;
+      }
+      handleFirestoreError(error, OperationType.WRITE, `products/repair_${normSku}`);
     }
 
     if (syncedProduct) {
